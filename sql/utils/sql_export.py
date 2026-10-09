@@ -87,8 +87,8 @@ def do_sql_export(export_id: int) -> dict:
     入参: export_id (SqlExportWorkflow.id)
     返回: dict {status, file_path, file_size, row_count, error_msg}
     """
+    import re
     from sql.models import SqlExportWorkflow
-    from common.config import SysConfig
     from sql.engines import get_engine
 
     export = SqlExportWorkflow.objects.get(id=export_id)
@@ -98,17 +98,39 @@ def do_sql_export(export_id: int) -> dict:
     export.status = 4
     export.save(update_fields=["status", "sys_time"])
 
-    config = SysConfig()
-    max_rows = int(config.get("max_export_rows") or 10000)
+    ## CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 用工单 max_rows 字段 @ 2026-10-09 @ mavis
+    ## 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
+    ## 业务: 10/9 18:25 阿达叔叔拍板按用户查询权限申请返回行数
+    ##       v0-beta 走 SysConfig.max_export_rows 全局 1万, v0.1 改用每工单 max_rows 字段
+    ##       兜底 10000 (兼容历史 / 异常)
+    max_rows = export.max_rows if export.max_rows and export.max_rows > 0 else 10000
 
     start_time = time.time()
     try:
         # 2. 跑 SQL
         engine = get_engine(instance=export.instance)
         full_sql = export.sql_content
+
+        # 2a. 注入 LIMIT N (按用户查询权限, 默认 max_rows)
+        #     仅当 SQL 中没有显式 LIMIT 时注入, 防止覆盖业务方原本的 LIMIT
+        #     注意: 只改 query 用的 final_sql, 不动 export.sql_content (详情页/通知邮件显示原 SQL)
+        sql_stripped = full_sql.rstrip().rstrip(";").rstrip()
+        if not re.search(r"\blimit\s+\d+", sql_stripped, re.IGNORECASE):
+            final_sql = sql_stripped + f" LIMIT {int(max_rows)}"
+            logger.info(
+                f"[do_sql_export] limit injected: {max_rows} rows "
+                f"(user max_rows={export.max_rows})"
+            )
+        else:
+            final_sql = full_sql
+            logger.info(
+                f"[do_sql_export] SQL already has LIMIT, keep as-is "
+                f"(user max_rows={export.max_rows})"
+            )
+
         result_set = engine.query(
             db_name=export.db_name,
-            sql=full_sql,
+            sql=final_sql,
             max_execution_time=max_rows * 1000,  # ms
         )
         if result_set.error:

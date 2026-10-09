@@ -988,6 +988,14 @@ class SqlExportWorkflow(models.Model, WorkflowAuditMixin):
     export_format = models.CharField(
         "导出格式", max_length=10, choices=EXPORT_FORMAT_CHOICES, default="csv"
     )
+    ## CUSTOM-MODIFIED: v0.1 (DBA-bug 18) max_rows 字段 @ 2026-10-09 @ mavis
+    ## 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
+    ## 业务: 10/9 18:25 阿达叔叔拍板按用户查询权限申请返回行数 (从 SQL 查询页 limit 继承)
+    ##       默认 10000 兜底, 范围 1-1000000
+    ##       do_sql_export 用这个值加 SQL LIMIT N 截断
+    max_rows = models.IntegerField(
+        "最大行数 (按用户查询权限)", default=10000
+    )
     audit_auth_groups = models.CharField(
         "审批权限组列表", max_length=255, blank=True, default=""
     )

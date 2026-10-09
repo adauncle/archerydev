@@ -57,16 +57,11 @@
                             <option value={{ sql.id }}>{{ sql.alias }}</option>
                         {% endfor %}
                     </select>
-                    <div class="form-group ">
-                        {% if storage_type %}
-                            {% if can_offline_download == 1 %}
-                                <button id="btn-exportsubmit" type="button" class="btn btn-default">
-                                    <span class="glyphicon glyphicon-plus" aria-hidden="true"></span>
-                                    提交导出工单
-                                </button>
-                            {% endif %}
-                        {% endif %}
-                    </div>
+                    {# CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 删除上游老"提交导出工单"按钮 @ 2026-10-09 @ mavis #}
+                    {# 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md #}
+                    {# 业务: 老按钮基于 can_offline_download, 跳老 /sqlexportsubmit/ 走 /api/v1/workflow/ is_offline_export=1 #}
+                    {#       v0.1 起所有导出工单走 SqlExportWorkflow (sqlexport_submit 权限), 新按钮在 SQL查询按钮旁 #}
+                    {#       老 URL /sqlexportsubmit/ 保留不破坏 bookmark #}
                     <textarea id="generateDesc" class="form-control" style="display: none;width: 70%;" placeholder="AI 查询描述" rows=1></textarea>
                     <input id="btn-generatesql" type="button" class="btn btn-info" style="display: none" value="生成SQL"/>
                     <button id="btn-openaiTooltip" type="button" class="btn" style="display: none" data-toggle="tooltip" title="仅此操作会与 AI 交互, 收集数据库类型、表结构以及输入框信息, 交给 AI 生成 SQL 并置于下面的语句框中" >
@@ -143,6 +138,14 @@
                                 <input id="btn-format" type="button" class="btn btn-info" value="美化"/>
                                 <input id="btn-explain" type="button" class="btn btn-warning" value="执行计划"/>
                                 <input id="btn-sqlquery" type="button" class="btn btn-success" value="SQL查询"/>
+                                {# CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 查询导出工单按钮 @ 2026-10-09 @ mavis #}
+                                {# 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md #}
+                                {# 业务: 在线查询页 SQL 写好后, 一键跳"新建导出工单"页, 实例/库/limit/SQL 预填 #}
+                                {# 权限: perms.sql.sqlexport_submit (替代上游 can_offline_download 旧依赖) #}
+                                {% if perms.sql.sqlexport_submit %}
+                                <input id="btn-sqlexport" type="button" class="btn btn-primary" value="查询导出工单"
+                                       title="将当前 SQL/实例/库/limit 带到新建导出工单页"/>
+                                {% endif %}
                             </div>
                             <div class="text-info">
                                 <li>支持注释行，可选择指定语句执行，默认执行第一条;</li>
@@ -706,21 +709,47 @@
             }
         );
 
-        const exportButton = document.getElementById('btn-exportsubmit');
-        if (exportButton) {
-            exportButton.addEventListener('click', function() {
-                    var sqlContent = editor.getValue();
-                    var select_sqlContent = editor.session.getTextRange(editor.getSelectionRange());
-                    if (select_sqlContent) {
-                        sqlContent = select_sqlContent
-                    }
-                    group_name = $("#group_name").val()
-                    instance_name = $("#instance_name").val()
-                    db_name = $("#db_name").val()
-                    sessionStorage.setItem('submitSqlContent', sqlContent);
-                    window.open('/sqlexportsubmit/?source=query', '_blank');
+        // CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新"查询导出工单"按钮 JS @ 2026-10-09 @ mavis
+        // 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
+        // 业务: 收集当前 SQL/实例/库/limit, base64(SQL) 走 GET URL, 跳 /sqlexportsubmit_v0/
+        //       上游老按钮 (依赖 can_offline_download) 已删除, 老 URL /sqlexportsubmit/ 保留
+        const btnSqlexport = document.getElementById('btn-sqlexport');
+        if (btnSqlexport) {
+            btnSqlexport.addEventListener('click', function() {
+                // 0. 实例/库校验 (跟 btn-sqlquery 同样的 sqlquery_validate)
+                if (!sqlquery_validate()) {
+                    return;
                 }
-            );
+                // 1. SQL: 优先用选中块, 否则整个 editor
+                var sqlContent = editor.getValue();
+                var selectedSql = editor.session.getTextRange(editor.getSelectionRange());
+                if (selectedSql) {
+                    sqlContent = selectedSql;
+                }
+                // 2. 收 instance_name / db_name / limit_num (下拉框当前值)
+                var instanceName = $('#instance_name').val() || '';
+                var dbName = $('#db_name').val() || '';
+                var limitNum = $('#limit_num').val() || '';
+                // limit=0 表示"max (最大限制行数)" - 映射到后端的 max_rows=不限, 默认 10000兜底
+                if (limitNum === '0' || limitNum === 'is-empty' || !limitNum) {
+                    limitNum = '';
+                }
+                // 3. SQL base64 编码 (URL 安全)
+                var sqlB64 = '';
+                try {
+                    sqlB64 = btoa(unescape(encodeURIComponent(sqlContent)));
+                } catch (e) {
+                    alert('SQL 编码失败: ' + e);
+                    return;
+                }
+                // 4. 拼 URL, 跳 /sqlexportsubmit_v0/ (v0 风格"新建导出工单"页)
+                var url = '/sqlexportsubmit_v0/?'
+                        + 'instance_name=' + encodeURIComponent(instanceName)
+                        + '&db_name=' + encodeURIComponent(dbName)
+                        + '&max_rows=' + encodeURIComponent(limitNum)
+                        + '&sql=' + encodeURIComponent(sqlB64);
+                window.location.href = url;
+            });
         }
 
         

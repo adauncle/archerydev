@@ -1,0 +1,221 @@
+{% extends "base.html" %}
+
+{# CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 2026-10-09 @ mavis
+   关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
+   业务: v0-alpha 只建了 SqlExportWorkflow 表 + sqlexportsubmit_create POST 端点, 缺创建页 form
+         v0.1 起新增 /sqlexportsubmit_v0/ 路径, 接收 GET URL 参数预填 (instance_name/db_name/max_rows/sql_base64)
+         form 提交走 POST /sqlexportsubmit_create/ (v0-alpha 端点 + max_rows 参数)
+         上游老 /sqlexportsubmit/ (34KB 模板) 保留不破坏 bookmark
+   风格: 跟 sqlexportworkflow_detail.html 一致 (Bootstrap 3 panel + table + btn + label) #}
+
+{% block content %}
+<div class="container-fluid" style="margin-top: 10px;">
+    <div class="panel panel-primary">
+        <div class="panel-heading">
+            <h3 class="panel-title">
+                <i class="fa fa-file-export"></i> 新建数据导出工单
+                <span style="margin-left: 20px; font-size: 12px; color: #d9edf7;">
+                    业务方填导出 SQL → 提交工单 → 审批通过 → 后台异步导出 → 邮件附件
+                </span>
+            </h3>
+        </div>
+        <div class="panel-body">
+            <form id="form-sqlexportsubmit-v0" method="post" action="/sqlexportsubmit_create/" class="form-horizontal">
+                {% csrf_token %}
+
+                <div class="form-group">
+                    <label for="title" class="col-sm-2 control-label">
+                        工单名称 <span style="color:red;">*</span>
+                    </label>
+                    <div class="col-sm-9">
+                        <input type="text" class="form-control" id="title" name="title"
+                               maxlength="50" required
+                               placeholder="例: 2026Q4 用户数据导出 (≤50 字符)"/>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="instance_name" class="col-sm-2 control-label">
+                        源实例 <span style="color:red;">*</span>
+                    </label>
+                    <div class="col-sm-9">
+                        <select id="instance_name" name="instance_name"
+                                class="form-control selectpicker" data-live-search="true"
+                                data-live-search-placeholder="搜索实例"
+                                title="请选择实例" required>
+                            {% for inst in instance_list %}
+                                <option value="{{ inst.instance_name }}"
+                                        {% if inst.instance_name == pre_instance_name %}selected{% endif %}>
+                                    {{ inst.instance_name }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                        <small class="text-muted">从 SQL 查询页继承, 可改</small>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="db_name" class="col-sm-2 control-label">
+                        源数据库 <span style="color:red;">*</span>
+                    </label>
+                    <div class="col-sm-9">
+                        <input type="text" class="form-control" id="db_name" name="db_name"
+                               maxlength="64" required value="{{ pre_db_name }}"
+                               placeholder="例: hly_accesscard"/>
+                        <small class="text-muted">从 SQL 查询页继承, 可改</small>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="max_rows" class="col-sm-2 control-label">
+                        最大行数 <span style="color:red;">*</span>
+                    </label>
+                    <div class="col-sm-9">
+                        <input type="number" class="form-control" id="max_rows" name="max_rows"
+                               min="1" max="1000000" required
+                               value="{{ pre_max_rows|default:10000 }}"
+                               style="display: inline-block; width: 200px;"/>
+                        <small class="text-muted" style="margin-left: 10px;">
+                            按用户在 SQL 查询页的查询权限申请 (留空用 10000 兜底)
+                        </small>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label class="col-sm-2 control-label">导出格式</label>
+                    <div class="col-sm-9">
+                        <label class="radio-inline">
+                            <input type="radio" name="export_format" value="csv" checked/> CSV
+                        </label>
+                        <label class="radio-inline">
+                            <input type="radio" name="export_format" value="xlsx"/> XLSX
+                        </label>
+                        <small class="text-muted" style="margin-left: 10px;">(都含 zip 压缩包)</small>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="audit_auth_groups" class="col-sm-2 control-label">
+                        审批组
+                    </label>
+                    <div class="col-sm-9">
+                        <select id="audit_auth_groups" name="audit_auth_groups"
+                                class="form-control selectpicker" data-live-search="true"
+                                title="不选 = auto_pass 无需审批" multiple>
+                            {% for g in auth_group_list %}
+                                <option value="{{ g.id }}">{{ g.name }}</option>
+                            {% endfor %}
+                        </select>
+                        <small class="text-muted">
+                            留空 = auto_pass (无审批组, 提交后立刻跑导出);
+                            选 1 个 = 单级审批; 选多个 = 顺序审批
+                        </small>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="sql_content" class="col-sm-2 control-label">
+                        导出 SQL <span style="color:red;">*</span>
+                    </label>
+                    <div class="col-sm-9">
+                        <textarea class="form-control" id="sql_content" name="sql_content"
+                                  rows="12" required
+                                  placeholder="SELECT ... FROM ...">{{ pre_sql_content }}</textarea>
+                        <small class="text-muted">
+                            从 SQL 查询页继承, 可改. 仅支持 SELECT (DELETE/UPDATE/INSERT 会被预检拒绝)
+                        </small>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <div class="col-sm-offset-2 col-sm-9">
+                        <button type="submit" class="btn btn-primary" id="btn-submit-v0">
+                            <i class="fa fa-paper-plane"></i> 提交工单
+                        </button>
+                        <a href="/sqlexportworkflow/" class="btn btn-default">返回列表</a>
+                        <span id="submit-msg" style="margin-left: 20px;"></span>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="panel panel-info">
+        <div class="panel-heading">
+            <h3 class="panel-title">业务流程</h3>
+        </div>
+        <div class="panel-body">
+            <ol>
+                <li>填好工单名 / 实例 / 库 / SQL / 最大行数 / 格式 (审批组可选)</li>
+                <li>点「提交工单」→ 后端预检 (SQL 语法 + SELECT only) → 写库 → 走审批流</li>
+                <li>无审批组 (auto_pass) → 立刻 status=2 审批通过 → 入异步任务 → 后台跑 SQL → 写 CSV/XLSX → 邮件附件给申请人</li>
+                <li>有审批组 → 审批人收到通知 → 审批通过 → 同样入异步任务</li>
+                <li>导出完成后, 在 <a href="/sqlexportworkflow/">数据导出工单列表</a> 可下载文件</li>
+            </ol>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block js %}
+{% load static %}
+<script>
+    // v0.1 新建导出工单 form 提交: 用 jQuery serialize + ajax 走 POST /sqlexportsubmit_create/
+    $(function () {
+        $('#form-sqlexportsubmit-v0').on('submit', function (e) {
+            e.preventDefault();
+            var $btn = $('#btn-submit-v0');
+            var $msg = $('#submit-msg');
+            $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> 提交中...');
+            $msg.text('').removeClass('text-danger text-success');
+
+            // audit_auth_groups 是 multiple select, 需要把数组转成逗号分隔字符串
+            var $form = $(this);
+            var formData = $form.serializeArray();
+            var data = {};
+            $.each(formData, function (_, kv) {
+                if (data[kv.name] !== undefined) {
+                    // multiple values -> 数组
+                    if (!Array.isArray(data[kv.name])) data[kv.name] = [data[kv.name]];
+                    data[kv.name].push(kv.value);
+                } else {
+                    data[kv.name] = kv.value;
+                }
+            });
+            // audit_auth_groups: 数组转逗号分隔字符串
+            if (Array.isArray(data.audit_auth_groups)) {
+                data.audit_auth_groups = data.audit_auth_groups.join(',');
+            } else if (data.audit_auth_groups === undefined) {
+                data.audit_auth_groups = '';
+            }
+            // max_rows: 空字符串 → 10000
+            if (!data.max_rows) data.max_rows = '10000';
+
+            $.ajax({
+                type: 'post',
+                url: '/sqlexportsubmit_create/',
+                data: data,
+                dataType: 'json',
+                success: function (resp) {
+                    if (resp.status === 0) {
+                        $msg.text('提交成功! 跳转到工单详情...').addClass('text-success');
+                        setTimeout(function () {
+                            window.location.href = '/sqlexportworkflow/' + resp.data.workflow_id + '/';
+                        }, 800);
+                    } else {
+                        $msg.text('提交失败: ' + resp.msg).addClass('text-danger');
+                        $btn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i> 提交工单');
+                    }
+                },
+                error: function (xhr) {
+                    var err = '网络错误';
+                    try { err = JSON.parse(xhr.responseText).msg || xhr.responseText; }
+                    catch (e) { err = xhr.responseText || err; }
+                    $msg.text('提交失败: ' + err).addClass('text-danger');
+                    $btn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i> 提交工单');
+                }
+            });
+        });
+    });
+</script>
+{% endblock js %}

@@ -1446,6 +1446,62 @@ def sqlexportsubmit(request):
     return render(request, "sqlexportsubmit.html", context)
 
 
+# CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建导出工单 (v0 风格) 页面 @ 2026-10-09 @ mavis
+# 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
+# 业务: v0-alpha 只建了 SqlExportWorkflow 表 + POST 端点, 缺创建页 form
+#       上游老 /sqlexportsubmit/ (34KB 模板 + /api/v1/workflow/ 老路径) 保留不破坏 bookmark
+#       v0.1 起新增 /sqlexportsubmit_v0/ 路径 (本 view), 接收 GET 参数预填
+#       接收: instance_name / db_name / max_rows / sql (base64 encoded utf-8)
+#       渲染: sql/templates/sqlexportsubmit_v0.html
+#       权限: sql.sqlexport_submit (跟老 sqlexportsubmit 一致)
+@permission_required("sql.sqlexport_submit", raise_exception=True)
+def sqlexportsubmit_v0(request):
+    """v0.1 新建数据导出工单页 (v0 风格, 独立 URL /sqlexportsubmit_v0/).
+
+    接收 GET URL 参数:
+        instance_name  源实例名 (从 SQL 查询页带过来, 可改)
+        db_name        源数据库 (从 SQL 查询页带过来, 可改)
+        max_rows       最大行数 (从 SQL 查询页的 limit 继承, 可改)
+        sql            导出 SQL 的 base64 编码 (从 SQL 查询页带过来, 可改)
+    """
+    import base64
+    user = request.user
+
+    # 1. 解码 GET URL 参数
+    pre_instance_name = (request.GET.get("instance_name") or "").strip()
+    pre_db_name = (request.GET.get("db_name") or "").strip()
+    pre_max_rows_raw = (request.GET.get("max_rows") or "").strip()
+    pre_sql_b64 = (request.GET.get("sql") or "").strip()
+    try:
+        pre_max_rows = int(pre_max_rows_raw) if pre_max_rows_raw else 10000
+    except ValueError:
+        pre_max_rows = 10000
+    pre_sql_content = ""
+    if pre_sql_b64:
+        try:
+            pre_sql_content = base64.b64decode(pre_sql_b64.encode("ascii")).decode("utf-8", errors="replace")
+        except Exception:
+            pre_sql_content = ""
+
+    # 2. 业务方可见的实例列表 (走 can_read 标签 + 用户关联资源组)
+    instance_qs = user_instances(user, tag_codes=["can_read"]).order_by("instance_name")
+    instance_list = [{"instance_name": i.instance_name} for i in instance_qs]
+
+    # 3. 审批组列表 (Django Group 表, 按用户可见)
+    auth_group_list = Group.objects.all().order_by("name")
+
+    # 4. 渲染 v0 风格新建页
+    context = {
+        "pre_instance_name": pre_instance_name,
+        "pre_db_name": pre_db_name,
+        "pre_max_rows": pre_max_rows,
+        "pre_sql_content": pre_sql_content,
+        "instance_list": instance_list,
+        "auth_group_list": auth_group_list,
+    }
+    return render(request, "sqlexportsubmit_v0.html", context)
+
+
 @permission_required("sql.sqlexport_submit", raise_exception=True)
 def sqlexport_pre_check(request):
     """数据导出提交前预检，按各引擎查询规则校验并统计导出行数。"""
@@ -1511,6 +1567,17 @@ def sqlexportsubmit_create(request):
     sql_content = (request.POST.get("sql_content") or "").strip()
     export_format = (request.POST.get("export_format") or "csv").strip().lower()
     audit_auth_groups = (request.POST.get("audit_auth_groups") or "").strip()
+    ## CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 接 max_rows 参数 @ 2026-10-09 @ mavis
+    ## 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
+    ## 业务: 10/9 18:25 阿达叔叔拍板 max_rows 按用户查询权限申请返回行数
+    ##       默认 10000 (兜底), 范围 1-1000000
+    max_rows_raw = (request.POST.get("max_rows") or "").strip()
+    try:
+        max_rows = int(max_rows_raw) if max_rows_raw else 10000
+    except ValueError:
+        max_rows = 10000
+    if max_rows < 1 or max_rows > 1000000:
+        return JsonResponse({"status": 1, "msg": "max_rows 必须在 1-1000000 之间"})
 
     # 1. 基础参数校验
     if not all([title, instance_name, db_name, sql_content]):
@@ -1562,6 +1629,7 @@ def sqlexportsubmit_create(request):
                 sql_content=sql_content,
                 export_format=export_format,
                 audit_auth_groups=audit_auth_groups_str,
+                max_rows=max_rows,  ## CUSTOM-MODIFIED: v0.1 max_rows @ 2026-10-09
                 status=0,  # 待审核
                 user_name=user.username,
                 user_display=(getattr(user, "display", "") or ""),
