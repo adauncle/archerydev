@@ -206,7 +206,12 @@ def sqlexportworkflow(request):
 ## CUSTOM-MODIFIED: v0 数据导出工单详情页 + 文件下载 @ 2026-10-09 @ mavis
 @permission_required("sql.sqlexport_submit", raise_exception=True)
 def sqlexportworkflow_detail(request, export_id):
-    """数据导出工单详情页 (v0 新增)."""
+    """数据导出工单详情页 (v0 新增).
+    v0.5 (DBA-bug 22) @ 2026-10-10: 中文显示审批人/当前审批组/下级审批组/审批组列表
+        - 从 Group 表查 group names (group_id -> name)
+        - 审批人为空时显示"待审批: <当前审批组名>"
+    """
+    from django.contrib.auth.models import Group as AuthGroup
     from sql.models import WorkflowAudit
     user = request.user
     try:
@@ -225,9 +230,60 @@ def sqlexportworkflow_detail(request, export_id):
         workflow_type=WorkflowType.SQL_EXPORT,
     ).first()
 
+    # v0.5: 审批组 id -> 中文名 字典 (供 template 用)
+    audit_group_names = {}  # {"6": "研发组长", "15": "副总", ...}
+    if audit and audit.audit_auth_groups:
+        try:
+            auth_ids = [int(x) for x in audit.audit_auth_groups.split(",") if x.strip()]
+            for aid in auth_ids:
+                try:
+                    audit_group_names[str(aid)] = AuthGroup.objects.get(id=aid).name
+                except AuthGroup.DoesNotExist:
+                    audit_group_names[str(aid)] = f"id={aid}"
+        except (ValueError, AttributeError):
+            pass
+
+    # v0.5: 审批人为空时显示"待审批: <当前审批组名>"
+    pending_auditor = ""
+    if audit and (not export.audit_user) and audit.current_audit and audit.current_audit != "-1":
+        pending_auditor = audit_group_names.get(audit.current_audit, f"id={audit.current_audit}")
+
+    # v0.5: 准备中文显示的审批字段 (current/next/audit_auth_groups)
+    current_audit_name = ""
+    if audit and audit.current_audit and audit.current_audit != "-1":
+        current_audit_name = audit_group_names.get(audit.current_audit, audit.current_audit)
+    next_audit_name = ""
+    if audit and audit.next_audit and audit.next_audit != "-1":
+        next_audit_name = audit_group_names.get(audit.next_audit, audit.next_audit)
+    # 审批组列表 "研发组长->副总" 形式
+    audit_flow_names = ""
+    if audit and audit.audit_auth_groups:
+        names_list = []
+        try:
+            for aid in [int(x) for x in audit.audit_auth_groups.split(",") if x.strip()]:
+                names_list.append(audit_group_names.get(str(aid), f"id={aid}"))
+        except (ValueError, AttributeError):
+            pass
+        audit_flow_names = "->".join(names_list) if names_list else "未配置审批流"
+    # SqlExportWorkflow.audit_auth_groups 也要转中文
+    export_audit_flow_names = ""
+    if export.audit_auth_groups:
+        names_list = []
+        try:
+            for aid in [int(x) for x in export.audit_auth_groups.split(",") if x.strip()]:
+                names_list.append(audit_group_names.get(str(aid), f"id={aid}"))
+        except (ValueError, AttributeError):
+            pass
+        export_audit_flow_names = "->".join(names_list) if names_list else "auto_pass (无需审批)"
+
     return render(request, "sqlexportworkflow_detail.html", {
         "export": export,
         "audit": audit,
+        "pending_auditor": pending_auditor,        # v0.5: 待审批人名 (如 "研发组长")
+        "current_audit_name": current_audit_name,  # v0.5: 当前审批组中文名
+        "next_audit_name": next_audit_name,        # v0.5: 下级审批组中文名
+        "audit_flow_names": audit_flow_names,      # v0.5: 审批组列表中文 "研发组长->副总"
+        "export_audit_flow_names": export_audit_flow_names,  # v0.5: SqlExportWorkflow.audit_auth_groups 中文
         "EXPORT_STATUS_CHOICES": SqlExportWorkflow.EXPORT_STATUS_CHOICES,
     })
 

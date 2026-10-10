@@ -43,11 +43,29 @@
                 </tr>
                 <tr>
                     <th>审批人</th>
-                    <td>{{ export.audit_user|default:"未审批" }}</td>
+                    <td>
+                        {# CUSTOM-MODIFIED: v0.5 (DBA-bug 22) 中文显示审批人 @ 2026-10-10 @ mavis #}
+                        {# 关联: docs/changelogs/2026-10-10_v0.5-detail-chinese-audit.md #}
+                        {# 业务: audit_user 有显示用户名; 无且 current_audit 有显示"待审批: <审批组名>" #}
+                        {% if export.audit_user %}
+                            {{ export.audit_user }}
+                        {% elif pending_auditor %}
+                            <span class="text-warning">待审批: {{ pending_auditor }}</span>
+                        {% else %}
+                            未审批
+                        {% endif %}
+                    </td>
                 </tr>
                 <tr>
                     <th>审批组</th>
-                    <td>{{ export.audit_auth_groups|default:"auto_pass (无需审批)" }}</td>
+                    <td>
+                        {# v0.5 中文显示 audit_auth_groups (id 列表 -> 名字列表 "->" 拼接) #}
+                        {% if export_audit_flow_names %}
+                            {{ export_audit_flow_names }}
+                        {% else %}
+                            auto_pass (无需审批)
+                        {% endif %}
+                    </td>
                 </tr>
                 <tr>
                     <th>创建时间</th>
@@ -127,15 +145,40 @@
                 </tr>
                 <tr>
                     <th>当前审批组</th>
-                    <td>{{ audit.current_audit }}</td>
+                    <td>
+                        {# v0.5 中文显示 current_audit #}
+                        {% if current_audit_name %}
+                            {{ current_audit_name }}
+                        {% elif audit.current_audit and audit.current_audit != "-1" %}
+                            {{ audit.current_audit }}
+                        {% else %}
+                            -
+                        {% endif %}
+                    </td>
                 </tr>
                 <tr>
                     <th>下级审批组</th>
-                    <td>{{ audit.next_audit|default:"-" }}</td>
+                    <td>
+                        {# v0.5 中文显示 next_audit #}
+                        {% if next_audit_name %}
+                            {{ next_audit_name }}
+                        {% elif audit.next_audit and audit.next_audit != "-1" %}
+                            {{ audit.next_audit }}
+                        {% else %}
+                            -
+                        {% endif %}
+                    </td>
                 </tr>
                 <tr>
                     <th>审批组列表</th>
-                    <td>{{ audit.audit_auth_groups|default:"auto_pass" }}</td>
+                    <td>
+                        {# v0.5 中文显示 audit_auth_groups 列表 (id list -> name list "->" 拼接) #}
+                        {% if audit_flow_names %}
+                            {{ audit_flow_names }}
+                        {% else %}
+                            auto_pass
+                        {% endif %}
+                    </td>
                 </tr>
             </table>
         </div>
