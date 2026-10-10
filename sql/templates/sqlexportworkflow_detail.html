@@ -1,8 +1,10 @@
 {% extends "base.html" %}
 
-{# CUSTOM-MODIFIED: v0 数据导出工单 (DBA-bug 17) 详情页 @ 2026-10-09 @ mavis
-   关联: docs/changelogs/2026-10-09_v0-sql-export-workflow.md
-   显示工单名/状态/SQL/审批人/下载链接, 走 SqlExportWorkflow + WorkflowAudit #}
+{% comment %}
+CUSTOM-MODIFIED: v0 数据导出工单 (DBA-bug 17) 详情页 @ 2026-10-09 @ mavis
+关联: docs/changelogs/2026-10-09_v0-sql-export-workflow.md
+显示工单名/状态/SQL/审批人/下载链接, 走 SqlExportWorkflow + WorkflowAudit
+{% endcomment %}
 
 {% block content %}
 <div class="container-fluid" style="margin-top: 10px;">
@@ -126,10 +128,6 @@
             {% endif %}
             <a href="/sqlexportworkflow/" class="btn btn-default">返回列表</a>
 
-            {# CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 审批按钮 @ 2026-10-10 @ mavis
-               关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
-               业务: 10/10 阿达叔叔反馈丁海云 (研发组长) 在 wf#6 详情页看不到"通过"按钮
-               修法: 跟 SQL workflow 一样, is_can_review 跟 status=0 时显示审批按钮 + 备注输入框 #}
             {% if is_can_review and export.status == 0 %}
             <hr>
             <div class="form-group">
@@ -160,10 +158,12 @@
 </div>
 
 {% if is_can_review %}
-{# CUSTOM-MODIFIED: v0.7.1 (DBA-bug 25) 审批按钮 JS 改纯 JS @ 2026-10-10 @ mavis
-   关联: docs/changelogs/2026-10-10_v0.7.1-fix-approval-button.md
-   业务: 阿达叔叔反馈点"审核通过"没反应 (console $ is not defined, base.html 末尾加载 jQuery 在我 script 之后)
-   修法: 改用纯 JS, 不依赖 jQuery 加载顺序; 同时删"审批信息" panel 冗余 #}
+{% comment %}
+CUSTOM-MODIFIED: v0.7.1 (DBA-bug 25) 审批按钮 JS 改纯 JS @ 2026-10-10 @ mavis
+关联: docs/changelogs/2026-10-10_v0.7.1-fix-approval-button.md
+业务: 阿达叔叔反馈点"审核通过"没反应 (console $ is not defined, base.html 末尾加载 jQuery 在我 script 之后)
+修法: 改用纯 JS, 不依赖 jQuery 加载顺序; 同时删"审批信息" panel 冗余
+{% endcomment %}
 <script>
 (function () {
     function getEl(id) { return document.getElementById(id); }
