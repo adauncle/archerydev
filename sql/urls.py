@@ -185,6 +185,10 @@ urlpatterns = [
     ## 关联: docs/changelogs/2026-10-09_v0-sql-export-workflow.md
     path("sqlexportworkflow/<int:export_id>/", views.sqlexportworkflow_detail, name="sqlexport_detail"),
     path("sqlexportworkflow/<int:export_id>/download/", views.sqlexport_download, name="sqlexport_download"),
+    ## CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 审批通过/驳回端点 @ 2026-10-10 @ mavis
+    ## 关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
+    path("sqlexport_passed/", views.sqlexport_passed, name="sqlexport_passed"),
+    path("sqlexport_cancel/", views.sqlexport_cancel, name="sqlexport_cancel"),
     ## CUSTOM-MODIFIED: v0-delta 列表页 API 端点 @ 2026-10-09 @ mavis
     ## 关联: docs/changelogs/2026-10-09_v0-sql-export-workflow-delta.md
     path("sqlexport_list/", views.sqlexport_list, name="sqlexport_list"),

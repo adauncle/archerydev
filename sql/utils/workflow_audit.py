@@ -422,8 +422,11 @@ class AuditV2:
             need_user_permission = "sql.sql_review"
         elif self.workflow_type == WorkflowType.ARCHIVE:
             need_user_permission = "sql.archive_review"
-        elif self.workflow_type == WorkflowType.SQL_EXPORT:  ## CUSTOM-MODIFIED: v0.2 @ 2026-10-10
-            need_user_permission = "sql.sqlexport_review"
+        elif self.workflow_type == WorkflowType.SQL_EXPORT:  ## CUSTOM-MODIFIED: v0.7 (DBA-bug 24) @ 2026-10-10
+            ## 关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
+            ## 业务: 复用 sql.sql_review perm, 跟 SQL workflow 审批人共用 (DBA 跟研发组长已有此 perm)
+            ##       v0.2 写 sql.sqlexport_review perm 但 db 没建 (v0.2 实战 superuser 绕过没发现), 现在改回 sql_review
+            need_user_permission = "sql.sql_review"
         else:
             raise AuditException(f"不支持的工单类型: {self.workflow_type}")
 

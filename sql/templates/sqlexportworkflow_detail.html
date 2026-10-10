@@ -125,6 +125,35 @@
             <button class="btn btn-default" disabled>暂无可下载文件 (状态: {% for v, label in EXPORT_STATUS_CHOICES %}{% if v == export.status %}{{ label }}{% endif %}{% endfor %})</button>
             {% endif %}
             <a href="/sqlexportworkflow/" class="btn btn-default">返回列表</a>
+
+            {# CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 审批按钮 @ 2026-10-10 @ mavis
+               关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
+               业务: 10/10 阿达叔叔反馈丁海云 (研发组长) 在 wf#6 详情页看不到"通过"按钮
+               修法: 跟 SQL workflow 一样, is_can_review 跟 status=0 时显示审批按钮 + 备注输入框 #}
+            {% if is_can_review and export.status == 0 %}
+            <hr>
+            <div class="form-group">
+                <label for="audit_remark">审批备注 (可选, 驳回建议必填)</label>
+                <textarea id="audit_remark" class="form-control" rows="2" maxlength="1000"
+                          placeholder="请填写审批意见,驳回时必填说明原因"></textarea>
+            </div>
+            <form id="from-sqlexport-passed" action="/sqlexport_passed/" method="post" style="display:inline-block;">
+                {% csrf_token %}
+                <input type="hidden" name="workflow_id" value="{{ export.id }}">
+                <input type="hidden" id="audit_remark_passed" name="audit_remark" value="">
+                <button type="button" id="btnSqlexportPass" class="btn btn-success">
+                    <i class="fa fa-check"></i> 审核通过
+                </button>
+            </form>
+            <form id="from-sqlexport-cancel" action="/sqlexport_cancel/" method="post" style="display:inline-block;">
+                {% csrf_token %}
+                <input type="hidden" name="workflow_id" value="{{ export.id }}">
+                <input type="hidden" id="audit_remark_cancel" name="audit_remark" value="">
+                <button type="button" id="btnSqlexportCancel" class="btn btn-danger">
+                    <i class="fa fa-times"></i> 驳回
+                </button>
+            </form>
+            {% endif %}
         </div>
     </div>
 
@@ -185,4 +214,41 @@
     </div>
     {% endif %}
 </div>
+
+{# CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 审批按钮 JS @ 2026-10-10 @ mavis
+   关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
+   业务: 提交备注 → 走 form 端点 /sqlexport_passed/ /sqlexport_cancel/
+   备注要求: 驳回时必填, 通过时可选 #}
+{% if is_can_review %}
+<script>
+$(function () {
+    // 提交流程
+    function submitAudit(formSelector, hiddenSelector, btn) {
+        var remark = $("#audit_remark").val().trim();
+        $(hiddenSelector).val(remark);
+        $(btn).prop("disabled", true).html('<i class="fa fa-spinner fa-spin"></i> 处理中...');
+        $(formSelector).submit();
+    }
+
+    // 审核通过
+    $("#btnSqlexportPass").click(function () {
+        if (!confirm("确认审核通过此数据导出工单?\\n通过后立即异步执行导出。")) return;
+        submitAudit("#from-sqlexport-passed", "#audit_remark_passed", this);
+    });
+
+    // 驳回
+    $("#btnSqlexportCancel").click(function () {
+        var remark = $("#audit_remark").val().trim();
+        if (!remark) {
+            alert("驳回必须填写备注说明原因");
+            $("#audit_remark").focus();
+            return;
+        }
+        if (!confirm("确认驳回此数据导出工单?\\n备注: " + remark)) return;
+        submitAudit("#from-sqlexport-cancel", "#audit_remark_cancel", this);
+    });
+});
+</script>
+{% endif %}
+
 {% endblock %}

@@ -217,8 +217,10 @@ def sqlexportworkflow(request):
     )
 
 
-## CUSTOM-MODIFIED: v0 数据导出工单详情页 + 文件下载 @ 2026-10-09 @ mavis
-@permission_required("sql.sqlexport_submit", raise_exception=True)
+## CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 详情页装饰器改 menu @ 2026-10-10 @ mavis
+## 关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
+## 业务: 审批人 (丁海云) 没 sqlexport_submit perm (他只审不提交), 详情页得放宽到 menu 权限
+@permission_required("sql.menu_sqlexportworkflow", raise_exception=True)
 def sqlexportworkflow_detail(request, export_id):
     """数据导出工单详情页 (v0 新增).
     v0.5 (DBA-bug 22) @ 2026-10-10: 中文显示审批人/当前审批组/下级审批组/审批组列表
@@ -253,6 +255,21 @@ def sqlexportworkflow_detail(request, export_id):
         workflow_id=export.id,
         workflow_type=WorkflowType.SQL_EXPORT,
     ).first()
+
+    # v0.7 (DBA-bug 24) is_can_review: 走 AuditV2.can_operate(PASS) 跟 SQL workflow 一致
+    ## 业务: 10/10 阿达叔叔反馈丁海云 (研发组长) 在 wf#6 详情页看不到"通过"按钮
+    ## 修法: 跟 SQL workflow detail view 一样, 调 can_operate(PASS, user) 算 is_can_review
+    ## 关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
+    is_can_review = False
+    if audit and export.status == 0:  # status=0 待审核才能审
+        try:
+            from sql.utils.workflow_audit import get_auditor
+            auditor = get_auditor(workflow=export, workflow_type=WorkflowType.SQL_EXPORT)
+            auditor.get_review_info()  # 触发 self.audit 加载
+            auditor.can_operate(WorkflowAction.PASS, user)
+            is_can_review = True
+        except Exception:
+            is_can_review = False
 
     # v0.5: 审批组 id -> 中文名 字典 (供 template 用)
     audit_group_names = {}  # {"6": "研发组长", "15": "副总", ...}
@@ -309,6 +326,7 @@ def sqlexportworkflow_detail(request, export_id):
         "audit_flow_names": audit_flow_names,      # v0.5: 审批组列表中文 "研发组长->副总"
         "export_audit_flow_names": export_audit_flow_names,  # v0.5: SqlExportWorkflow.audit_auth_groups 中文
         "EXPORT_STATUS_CHOICES": SqlExportWorkflow.EXPORT_STATUS_CHOICES,
+        "is_can_review": is_can_review,            # v0.7 (DBA-bug 24) 审批按钮渲染开关
     })
 
 
@@ -341,6 +359,104 @@ def sqlexport_download(request, export_id):
         as_attachment=True,
         filename=os.path.basename(export.file_path),
     )
+
+
+## CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 审批通过/驳回端点 @ 2026-10-10 @ mavis
+## 关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
+## 业务: 10/10 阿达叔叔反馈丁海云 (研发组长) 在 wf#6 详情页看不到"通过"按钮
+## 修法: 跟 SQL workflow 一样走 AuditV2.operate(PASS/REJECT) + 全流程 PASSED 触发 do_sql_export
+##       装饰器改 sql.sql_review (DBA 跟研发组长都有, 跟 SQL workflow 审批人一致)
+@permission_required("sql.sql_review", raise_exception=True)
+def sqlexport_passed(request):
+    """数据导出工单审核通过 (v0.7 新增).
+    跟 SQL workflow /passed/ 端点一致, 走 AuditV2.operate(PASS):
+    - 中间审批级: audit.current_status 仍 WAITING, next_audit 跳到下一级
+    - 全流程通过 (audit.current_status == WorkflowStatus.PASSED): 改 export.status=2 + async_task 异步导出
+    """
+    from django.utils import timezone
+    from django_q.tasks import async_task as _async_task
+    from sql.utils.workflow_audit import get_auditor
+    from sql.models import WorkflowAudit
+    from sql.notify import notify_for_audit
+
+    export_id = request.POST.get("workflow_id")
+    audit_remark = request.POST.get("audit_remark", "")
+    if not export_id:
+        return render(request, "error.html", {"msg": "workflow_id 参数为空"}, status=400)
+    try:
+        export = SqlExportWorkflow.objects.get(id=int(export_id))
+    except (SqlExportWorkflow.DoesNotExist, ValueError):
+        return render(request, "error.html", {"msg": f"工单 {export_id} 不存在"}, status=404)
+
+    user = request.user
+    try:
+        auditor = get_auditor(workflow=export, workflow_type=WorkflowType.SQL_EXPORT)
+        auditor.get_review_info()  # 触发 self.audit 加载
+        with transaction.atomic():
+            workflow_audit_detail = auditor.operate(WorkflowAction.PASS, user, audit_remark)
+        # 全流程通过 (audit.current_status == WorkflowStatus.PASSED=1) → 改 export.status=2 + 异步导出
+        if auditor.audit.current_status == WorkflowStatus.PASSED:
+            export.status = 2  # 审批通过
+            export.audit_user = user.username
+            export.approved_at = timezone.now()
+            export.save(update_fields=["status", "audit_user", "approved_at", "sys_time"])
+            _async_task(
+                "sql.utils.sql_export.do_sql_export",
+                export_id=export.id,
+                timeout=600,
+                task_name=f"sqlexport-{export.id}",
+            )
+    except Exception as e:
+        return render(request, "error.html", {"msg": f"审核失败: {e}"}, status=400)
+
+    # 通知 (中间级 + 全流程都通知, 跟 SQL workflow 一致)
+    try:
+        notify_for_audit(workflow_audit=auditor.audit, workflow_audit_detail=workflow_audit_detail)
+    except Exception as notify_err:
+        logger.warning("sqlexport_passed notify failed: export_id=%s err=%s", export.id, notify_err)
+
+    return HttpResponseRedirect(reverse("sql:sqlexport_detail", args=(export.id,)))
+
+
+## CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 审核不通过端点 @ 2026-10-10 @ mavis
+@permission_required("sql.sql_review", raise_exception=True)
+def sqlexport_cancel(request):
+    """数据导出工单审核不通过 / 驳回 (v0.7 新增).
+    走 AuditV2.operate(REJECT), 改 export.status=3 (驳回).
+    """
+    from django.utils import timezone
+    from sql.utils.workflow_audit import get_auditor
+    from sql.notify import notify_for_audit
+
+    export_id = request.POST.get("workflow_id")
+    audit_remark = request.POST.get("audit_remark", "")
+    if not export_id:
+        return render(request, "error.html", {"msg": "workflow_id 参数为空"}, status=400)
+    try:
+        export = SqlExportWorkflow.objects.get(id=int(export_id))
+    except (SqlExportWorkflow.DoesNotExist, ValueError):
+        return render(request, "error.html", {"msg": f"工单 {export_id} 不存在"}, status=404)
+
+    user = request.user
+    try:
+        auditor = get_auditor(workflow=export, workflow_type=WorkflowType.SQL_EXPORT)
+        auditor.get_review_info()  # 触发 self.audit 加载
+        with transaction.atomic():
+            workflow_audit_detail = auditor.operate(WorkflowAction.REJECT, user, audit_remark)
+        # audit.current_status == WorkflowStatus.REJECTED (=2) → 改 export.status=3 (驳回)
+        if auditor.audit.current_status == WorkflowStatus.REJECTED:
+            export.status = 3
+            export.audit_user = user.username
+            export.save(update_fields=["status", "audit_user", "sys_time"])
+    except Exception as e:
+        return render(request, "error.html", {"msg": f"驳回失败: {e}"}, status=400)
+
+    try:
+        notify_for_audit(workflow_audit=auditor.audit, workflow_audit_detail=workflow_audit_detail)
+    except Exception as notify_err:
+        logger.warning("sqlexport_cancel notify failed: export_id=%s err=%s", export.id, notify_err)
+
+    return HttpResponseRedirect(reverse("sql:sqlexport_detail", args=(export.id,)))
 
 
 ## CUSTOM-MODIFIED: v0-delta 修列表页 JS 拉错 url 限制 @ 2026-10-09 @ mavis
