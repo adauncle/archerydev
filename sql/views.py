@@ -1456,7 +1456,7 @@ def sqlexportsubmit(request):
 #       权限: sql.sqlexport_submit (跟老 sqlexportsubmit 一致)
 @permission_required("sql.sqlexport_submit", raise_exception=True)
 def sqlexportsubmit_v0(request):
-    """v0.3 新建数据导出工单页 (v0 风格, 独立 URL /sqlexportsubmit_v0/).
+    """v0.4 新建数据导出工单页 (v0 风格, 独立 URL /sqlexportsubmit_v0/).
 
     接收 GET URL 参数:
         instance_name  源实例名 (从 SQL 查询页带过来, 可改)
@@ -1464,12 +1464,13 @@ def sqlexportsubmit_v0(request):
         max_rows       最大行数 (从 SQL 查询页的 limit 继承, 可改)
         sql            导出 SQL 的 base64 编码 (从 SQL 查询页带过来, 可改)
 
-    v0.3 (DBA-bug 20) @ 2026-10-10: 资源组**不再让业务方手选**, 改从 instance 反查.
-        业务方在 SQL 查询页选 instance, 跳转后端自动查 Instance.resource_group.first() 拿 group_id
-        然后 group_id 走 AuditV2.create_audit() 自动从 WorkflowAuditSetting 查审批流.
-        业务方体验: 选 instance -> 系统自动选资源组 -> 直接提交, 全程不需要选组/选审批组.
+    v0.4 (DBA-bug 21) @ 2026-10-10: view 反查时**优先选配了 SQL_EXPORT 审批流的 group** (处理
+        instance 关联多 group 脏数据, 如 110 prod ETC-本地查询 关联 4 个 group 异常).
+        然后从 WorkflowAuditSetting + Group 表读出 group names 显示"对应审批流程: 研发组长->副总".
+    业务方体验: 选 instance -> 系统自动选资源组 + 自动取审批流 -> 蓝色提示框显示流程 -> 直接提交.
     """
     import base64
+    from sql.models import WorkflowAuditSetting
     user = request.user
 
     # 1. 解码 GET URL 参数
@@ -1492,18 +1493,44 @@ def sqlexportsubmit_v0(request):
     instance_qs = user_instances(user, tag_codes=["can_read"]).order_by("instance_name")
     instance_list = [{"instance_name": i.instance_name} for i in instance_qs]
 
-    # 3. v0.3 自动从 instance 反查 group_id + group_name (替代 v0.2 业务方手选资源组)
-    ## 业务: 业务方在 SQL 查询页选 instance, 这里反查该 instance 关联的第一个 ResourceGroup
-    ##       (实际 Archery 1 个 instance 通常只关联 1 个 group; 多组取第一个, 兜底)
+    # 3. v0.4 自动从 instance 反查 group_id + group_name + 审批流 group names
+    ## v0.4 改进: 多 group 时**优先选配了 SQL_EXPORT 审批流的 group** (处理 110 prod ETC-本地查询 4 group 脏数据)
+    ##          然后从 WorkflowAuditSetting + Group 表读出 group names 显示"对应审批流程: 研发组长->副总"
     pre_group_id = 0
     pre_group_name = ""
+    pre_audit_flow = ""  # 审批流程可读名, 例 "研发组长->副总" (空表示未配置)
     if pre_instance_name:
         try:
             inst = Instance.objects.get(instance_name=pre_instance_name)
-            rg = inst.resource_group.filter(is_deleted=0).first()
-            if rg:
-                pre_group_id = rg.group_id
-                pre_group_name = rg.group_name
+            # 优先选配了 SQL_EXPORT 审批流的 group
+            all_groups = list(inst.resource_group.filter(is_deleted=0).order_by("group_id"))
+            selected_rg = None
+            for g in all_groups:
+                if WorkflowAuditSetting.objects.filter(
+                    workflow_type=WorkflowType.SQL_EXPORT, group_id=g.group_id
+                ).exists():
+                    selected_rg = g
+                    break
+            if not selected_rg and all_groups:
+                selected_rg = all_groups[0]  # 兜底: 都没配审批流就取第一个
+            if selected_rg:
+                pre_group_id = selected_rg.group_id
+                pre_group_name = selected_rg.group_name
+                # 读审批流: WorkflowAuditSetting.audit_auth_groups "6,15" -> Group names "研发组长->副总"
+                try:
+                    setting = WorkflowAuditSetting.objects.get(
+                        workflow_type=WorkflowType.SQL_EXPORT, group_id=selected_rg.group_id
+                    )
+                    auth_ids = [int(x) for x in setting.audit_auth_groups.split(",") if x.strip()]
+                    names = []
+                    for aid in auth_ids:
+                        try:
+                            names.append(Group.objects.get(id=aid).name)
+                        except Group.DoesNotExist:
+                            names.append(f"id={aid}")
+                    pre_audit_flow = "->".join(names) if names else "未配置审批流"
+                except WorkflowAuditSetting.DoesNotExist:
+                    pre_audit_flow = "未配置审批流"
         except Instance.DoesNotExist:
             pass
 
@@ -1515,6 +1542,7 @@ def sqlexportsubmit_v0(request):
         "pre_sql_content": pre_sql_content,
         "pre_group_id": pre_group_id,
         "pre_group_name": pre_group_name,
+        "pre_audit_flow": pre_audit_flow,  # v0.4 加
         "instance_list": instance_list,
     }
     return render(request, "sqlexportsubmit_v0.html", context)
@@ -1625,14 +1653,25 @@ def sqlexportsubmit_create(request):
     except Exception:
         return JsonResponse({"status": 1, "msg": "你所在组未关联该实例！"})
 
-    # 4. v0.3 自动从 instance 反查 group_id + group_name (替代 v0.2 业务方手选资源组)
-    ## 业务: 业务方不需要手选资源组, 选 instance 后系统自动从 instance.resource_group.first() 拿
-    ##       Archery 通常 1 个 instance 关联 1 个 group, 多组取第一个
-    rg = instance.resource_group.filter(is_deleted=0).first()
-    if not rg:
+    # 4. v0.4 自动从 instance 反查 group_id + group_name (优先选配了 SQL_EXPORT 审批流的 group)
+    ## 业务: 业务方不需要手选资源组, 选 instance 后系统自动从 instance.resource_group 反查
+    ##       v0.4 改进: 多 group 时**优先选配了 SQL_EXPORT 审批流的 group** (处理 instance 关联多 group 脏数据)
+    ##       兜底: 都没配审批流就取第一个, 提交后 AuditV2 会报"未配置审流"
+    from sql.models import WorkflowAuditSetting
+    all_groups = list(instance.resource_group.filter(is_deleted=0).order_by("group_id"))
+    selected_rg = None
+    for g in all_groups:
+        if WorkflowAuditSetting.objects.filter(
+            workflow_type=WorkflowType.SQL_EXPORT, group_id=g.group_id
+        ).exists():
+            selected_rg = g
+            break
+    if not selected_rg and all_groups:
+        selected_rg = all_groups[0]
+    if not selected_rg:
         return JsonResponse({"status": 1, "msg": f"实例 {instance_name} 未关联任何资源组, 请联系 DBA 配置"})
-    group_id = rg.group_id
-    group_name = rg.group_name
+    group_id = selected_rg.group_id
+    group_name = selected_rg.group_name
 
     # 5. 预检 (复用 OffLineDownLoad.pre_count_check, 跟 sqlexport_pre_check 一致)
     instance.sql_content = sql_content

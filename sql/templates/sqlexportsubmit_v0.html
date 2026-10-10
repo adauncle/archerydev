@@ -94,28 +94,24 @@
                     </div>
                 </div>
 
-                <div class="form-group">
+                <div class="form-group" id="div-audit-flow" style="{% if not pre_audit_flow %}display: none;{% endif %}">
                     <label class="col-sm-2 control-label">
-                        资源组
+                        对应审批流程
                     </label>
                     <div class="col-sm-9">
-                        {# CUSTOM-MODIFIED: v0.3 (DBA-bug 20) 资源组自动从实例反查 @ 2026-10-10 @ mavis #}
-                        {# 关联: docs/changelogs/2026-10-10_v0.3-auto-group-from-instance.md #}
-                        {# 业务: 业务方不需要选资源组, 系统根据所选实例自动从 Instance.resource_group 反查 #}
-                        {% if pre_group_name %}
-                        <p class="form-control-static" style="padding-top: 7px;">
-                            <span class="label label-info" style="font-size: 13px; padding: 5px 10px;">
-                                {{ pre_group_name }} (id={{ pre_group_id }})
-                            </span>
-                            <input type="hidden" name="group_name" value="{{ pre_group_name }}"/>
-                            <input type="hidden" name="group_id" value="{{ pre_group_id }}"/>
+                        {# CUSTOM-MODIFIED: v0.4 (DBA-bug 21) 只显示审批流程, 删资源组显示 @ 2026-10-10 @ mavis #}
+                        {# 关联: docs/changelogs/2026-10-10_v0.4-show-audit-flow-only.md #}
+                        {# 业务: 业务方不需知道"资源组"概念, 跟 SQL 上线工单一样直接显示"对应审批流程" #}
+                        <p class="bg-primary" style="padding: 8px 12px; margin: 0; border-radius: 3px;">
+                            &nbsp;&nbsp;对应审批流程: <b id="audit-flow-display">{{ pre_audit_flow }}</b>
                         </p>
-                        <small class="text-muted">
-                            资源组由系统根据实例自动选, 审批组从"工单审核流配置"自动取 (跟 SQL 上线工单一样)
+                        <input type="hidden" name="group_name" value="{{ pre_group_name }}"/>
+                        <input type="hidden" name="group_id" value="{{ pre_group_id }}"/>
+                        <small class="text-muted" style="display: block; margin-top: 5px;">
+                            {# v0.4 改进: view 自动从 instance 反查资源组 (优先选配了 SQL_EXPORT 审批流的 group) #}
+                            {#         然后从 WorkflowAuditSetting + Group 表读出 group names 显示在"对应审批流程" #}
+                            资源组与审批流程由系统根据实例自动从"工单审核流配置"取 (跟 SQL 上线工单一样)
                         </small>
-                        {% else %}
-                        <p class="text-warning">请先选择源实例, 系统会从这里自动选资源组</p>
-                        {% endif %}
                     </div>
                 </div>
 
