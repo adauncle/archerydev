@@ -743,6 +743,9 @@
                     return;
                 }
                 // 4. 拼 URL, 跳 /sqlexportsubmit_v0/ (v0 风格"新建导出工单"页)
+                // v0.3 (DBA-bug 20) @ 2026-10-10: 不再传 group_name/group_id
+                //   后端 view 从 instance_name 自动反查 Instance.resource_group.first()
+                //   资源组 + 审批组全程自动化, 业务方只选 instance 就够
                 var url = '/sqlexportsubmit_v0/?'
                         + 'instance_name=' + encodeURIComponent(instanceName)
                         + '&db_name=' + encodeURIComponent(dbName)

@@ -95,28 +95,27 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="group_name" class="col-sm-2 control-label">
-                        资源组 <span style="color:red;">*</span>
+                    <label class="col-sm-2 control-label">
+                        资源组
                     </label>
                     <div class="col-sm-9">
-                        <select id="group_name" name="group_name"
-                                class="form-control selectpicker" data-live-search="true"
-                                title="请选择资源组" required>
-                            {% for g in group_list %}
-                                <option value="{{ g.group_name }}"
-                                        group-id="{{ g.group_id }}"
-                                        {% if g.group_name == pre_group_name %}selected{% endif %}>
-                                    {{ g.group_name }}
-                                </option>
-                            {% endfor %}
-                        </select>
-                        <input type="hidden" id="group_id" name="group_id" value="{{ pre_group_id|default:0 }}"/>
+                        {# CUSTOM-MODIFIED: v0.3 (DBA-bug 20) 资源组自动从实例反查 @ 2026-10-10 @ mavis #}
+                        {# 关联: docs/changelogs/2026-10-10_v0.3-auto-group-from-instance.md #}
+                        {# 业务: 业务方不需要选资源组, 系统根据所选实例自动从 Instance.resource_group 反查 #}
+                        {% if pre_group_name %}
+                        <p class="form-control-static" style="padding-top: 7px;">
+                            <span class="label label-info" style="font-size: 13px; padding: 5px 10px;">
+                                {{ pre_group_name }} (id={{ pre_group_id }})
+                            </span>
+                            <input type="hidden" name="group_name" value="{{ pre_group_name }}"/>
+                            <input type="hidden" name="group_id" value="{{ pre_group_id }}"/>
+                        </p>
                         <small class="text-muted">
-                            {# CUSTOM-MODIFIED: v0.2 (DBA-bug 19) 自动审批流 @ 2026-10-10 @ mavis #}
-                            {# 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md #}
-                            {# 业务: 审批组由系统自动按 (工单类型, 资源组) 从"工单审核流配置"取, 业务方不需要手选 #}
-                            审批组由系统自动按"工单审核流配置"取 (跟 SQL 上线工单一样, 在 /config/ 配置)
+                            资源组由系统根据实例自动选, 审批组从"工单审核流配置"自动取 (跟 SQL 上线工单一样)
                         </small>
+                        {% else %}
+                        <p class="text-warning">请先选择源实例, 系统会从这里自动选资源组</p>
+                        {% endif %}
                     </div>
                 </div>
 

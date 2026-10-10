@@ -1456,13 +1456,18 @@ def sqlexportsubmit(request):
 #       权限: sql.sqlexport_submit (跟老 sqlexportsubmit 一致)
 @permission_required("sql.sqlexport_submit", raise_exception=True)
 def sqlexportsubmit_v0(request):
-    """v0.1 新建数据导出工单页 (v0 风格, 独立 URL /sqlexportsubmit_v0/).
+    """v0.3 新建数据导出工单页 (v0 风格, 独立 URL /sqlexportsubmit_v0/).
 
     接收 GET URL 参数:
         instance_name  源实例名 (从 SQL 查询页带过来, 可改)
         db_name        源数据库 (从 SQL 查询页带过来, 可改)
         max_rows       最大行数 (从 SQL 查询页的 limit 继承, 可改)
         sql            导出 SQL 的 base64 编码 (从 SQL 查询页带过来, 可改)
+
+    v0.3 (DBA-bug 20) @ 2026-10-10: 资源组**不再让业务方手选**, 改从 instance 反查.
+        业务方在 SQL 查询页选 instance, 跳转后端自动查 Instance.resource_group.first() 拿 group_id
+        然后 group_id 走 AuditV2.create_audit() 自动从 WorkflowAuditSetting 查审批流.
+        业务方体验: 选 instance -> 系统自动选资源组 -> 直接提交, 全程不需要选组/选审批组.
     """
     import base64
     user = request.user
@@ -1472,16 +1477,10 @@ def sqlexportsubmit_v0(request):
     pre_db_name = (request.GET.get("db_name") or "").strip()
     pre_max_rows_raw = (request.GET.get("max_rows") or "").strip()
     pre_sql_b64 = (request.GET.get("sql") or "").strip()
-    pre_group_id_raw = (request.GET.get("group_id") or "").strip()
-    pre_group_name = (request.GET.get("group_name") or "").strip()
     try:
         pre_max_rows = int(pre_max_rows_raw) if pre_max_rows_raw else 10000
     except ValueError:
         pre_max_rows = 10000
-    try:
-        pre_group_id = int(pre_group_id_raw) if pre_group_id_raw else 0
-    except ValueError:
-        pre_group_id = 0
     pre_sql_content = ""
     if pre_sql_b64:
         try:
@@ -1493,9 +1492,20 @@ def sqlexportsubmit_v0(request):
     instance_qs = user_instances(user, tag_codes=["can_read"]).order_by("instance_name")
     instance_list = [{"instance_name": i.instance_name} for i in instance_qs]
 
-    # 3. 业务方关联的资源组列表 (跟 SQL workflow form 一样 user_groups)
-    ## v0.2 (DBA-bug 19) @ 2026-10-10: 删掉手选审批组, 改让业务方选资源组, 审批流后端自动取
-    group_list = user_groups(user)
+    # 3. v0.3 自动从 instance 反查 group_id + group_name (替代 v0.2 业务方手选资源组)
+    ## 业务: 业务方在 SQL 查询页选 instance, 这里反查该 instance 关联的第一个 ResourceGroup
+    ##       (实际 Archery 1 个 instance 通常只关联 1 个 group; 多组取第一个, 兜底)
+    pre_group_id = 0
+    pre_group_name = ""
+    if pre_instance_name:
+        try:
+            inst = Instance.objects.get(instance_name=pre_instance_name)
+            rg = inst.resource_group.filter(is_deleted=0).first()
+            if rg:
+                pre_group_id = rg.group_id
+                pre_group_name = rg.group_name
+        except Instance.DoesNotExist:
+            pass
 
     # 4. 渲染 v0 风格新建页
     context = {
@@ -1506,7 +1516,6 @@ def sqlexportsubmit_v0(request):
         "pre_group_id": pre_group_id,
         "pre_group_name": pre_group_name,
         "instance_list": instance_list,
-        "group_list": group_list,
     }
     return render(request, "sqlexportsubmit_v0.html", context)
 
@@ -1567,11 +1576,11 @@ def sqlexportsubmit_create(request):
         db_name           源数据库 (必填)
         sql_content       导出 SQL (SELECT only, 必填)
         export_format     csv / xlsx (默认 csv)
-        group_id          资源组 ID (跟 SQL workflow 一致, 必填)
-        group_name        资源组名称 (跟 SQL workflow 一致, 必填, 用于前端显示)
         max_rows          最大行数 (v0.1 加, 1-1000000, 默认 10000)
-    审批组 audit_auth_groups 由后端 AuditV2.create_audit() 按 (workflow_type=SQL_EXPORT, group_id)
-    从 WorkflowAuditSetting 表自动查, 业务方不需要传.
+    v0.3 (DBA-bug 20) @ 2026-10-10 删 group_id + group_name 参数接收,
+       改从 instance_name 反查 Instance.resource_group.first() 自动取资源组.
+       然后 group_id 走 AuditV2.create_audit() 自动从 WorkflowAuditSetting 查审批流.
+    业务方体验: 全程不需要选组/选审批组, 选 instance 就够.
 
     返回 (JsonResponse):
         status=0, data={workflow_id, audit_id, audit_auth_groups} 成功
@@ -1586,8 +1595,6 @@ def sqlexportsubmit_create(request):
     db_name = (request.POST.get("db_name") or "").strip()
     sql_content = (request.POST.get("sql_content") or "").strip()
     export_format = (request.POST.get("export_format") or "csv").strip().lower()
-    group_id_raw = (request.POST.get("group_id") or "0").strip()
-    group_name = (request.POST.get("group_name") or "").strip()
     ## CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 接 max_rows 参数 @ 2026-10-09 @ mavis
     ## 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
     max_rows_raw = (request.POST.get("max_rows") or "").strip()
@@ -1605,33 +1612,27 @@ def sqlexportsubmit_create(request):
         return JsonResponse({"status": 1, "msg": "工单名不超过 50 字符"})
     if export_format not in ("csv", "xlsx"):
         return JsonResponse({"status": 1, "msg": "export_format 必须是 csv 或 xlsx"})
-    if not group_name:
-        return JsonResponse({"status": 1, "msg": "资源组 group_name 必填 (审批流根据 group_id 查)"})
 
-    # 2. group_id 解析: 业务方传 group_name, 后端反查 group_id
-    #    (跟 SQL workflow form 一样, select value=group_name, group-id attribute 是 group_id)
-    try:
-        group_id = int(group_id_raw) if group_id_raw else 0
-    except ValueError:
-        group_id = 0
-    if not group_id:
-        try:
-            rg = ResourceGroup.objects.get(group_name=group_name, is_deleted=0)
-            group_id = rg.group_id
-        except ResourceGroup.DoesNotExist:
-            return JsonResponse({"status": 1, "msg": f"组 {group_name} 不存在"})
-
-    # 3. 实例校验
+    # 2. 实例校验
     try:
         instance = Instance.objects.get(instance_name=instance_name)
     except Instance.DoesNotExist:
         return JsonResponse({"status": 1, "msg": f"实例 {instance_name} 不存在"})
 
-    # 4. 业务方所在组是否关联该实例 (跟 SQL workflow 一样的 user_instances 校验)
+    # 3. 业务方所在组是否关联该实例 (跟 SQL workflow 一样的 user_instances 校验)
     try:
         user_instances(user, tag_codes=["can_read"]).get(id=instance.id)
     except Exception:
         return JsonResponse({"status": 1, "msg": "你所在组未关联该实例！"})
+
+    # 4. v0.3 自动从 instance 反查 group_id + group_name (替代 v0.2 业务方手选资源组)
+    ## 业务: 业务方不需要手选资源组, 选 instance 后系统自动从 instance.resource_group.first() 拿
+    ##       Archery 通常 1 个 instance 关联 1 个 group, 多组取第一个
+    rg = instance.resource_group.filter(is_deleted=0).first()
+    if not rg:
+        return JsonResponse({"status": 1, "msg": f"实例 {instance_name} 未关联任何资源组, 请联系 DBA 配置"})
+    group_id = rg.group_id
+    group_name = rg.group_name
 
     # 5. 预检 (复用 OffLineDownLoad.pre_count_check, 跟 sqlexport_pre_check 一致)
     instance.sql_content = sql_content
