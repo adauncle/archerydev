@@ -157,97 +157,42 @@
         </div>
     </div>
 
-    {% if audit %}
-    <div class="panel panel-default">
-        <div class="panel-heading">
-            <h3 class="panel-title">审批信息</h3>
-        </div>
-        <div class="panel-body">
-            <table class="table table-bordered">
-                <tr>
-                    <th style="width: 200px;">审批 ID</th>
-                    <td>{{ audit.audit_id }}</td>
-                </tr>
-                <tr>
-                    <th>审批状态</th>
-                    <td>{{ audit.get_current_status_display|default:audit.current_status }}</td>
-                </tr>
-                <tr>
-                    <th>当前审批组</th>
-                    <td>
-                        {# v0.5 中文显示 current_audit #}
-                        {% if current_audit_name %}
-                            {{ current_audit_name }}
-                        {% elif audit.current_audit and audit.current_audit != "-1" %}
-                            {{ audit.current_audit }}
-                        {% else %}
-                            -
-                        {% endif %}
-                    </td>
-                </tr>
-                <tr>
-                    <th>下级审批组</th>
-                    <td>
-                        {# v0.5 中文显示 next_audit #}
-                        {% if next_audit_name %}
-                            {{ next_audit_name }}
-                        {% elif audit.next_audit and audit.next_audit != "-1" %}
-                            {{ audit.next_audit }}
-                        {% else %}
-                            -
-                        {% endif %}
-                    </td>
-                </tr>
-                <tr>
-                    <th>审批组列表</th>
-                    <td>
-                        {# v0.5 中文显示 audit_auth_groups 列表 (id list -> name list "->" 拼接) #}
-                        {% if audit_flow_names %}
-                            {{ audit_flow_names }}
-                        {% else %}
-                            auto_pass
-                        {% endif %}
-                    </td>
-                </tr>
-            </table>
-        </div>
-    </div>
-    {% endif %}
 </div>
 
-{# CUSTOM-MODIFIED: v0.7 (DBA-bug 24) 审批按钮 JS @ 2026-10-10 @ mavis
-   关联: docs/changelogs/2026-10-10_v0.7-approve-reject-endpoint.md
-   业务: 提交备注 → 走 form 端点 /sqlexport_passed/ /sqlexport_cancel/
-   备注要求: 驳回时必填, 通过时可选 #}
 {% if is_can_review %}
+{# CUSTOM-MODIFIED: v0.7.1 (DBA-bug 25) 审批按钮 JS 改纯 JS @ 2026-10-10 @ mavis
+   关联: docs/changelogs/2026-10-10_v0.7.1-fix-approval-button.md
+   业务: 阿达叔叔反馈点"审核通过"没反应 (console $ is not defined, base.html 末尾加载 jQuery 在我 script 之后)
+   修法: 改用纯 JS, 不依赖 jQuery 加载顺序; 同时删"审批信息" panel 冗余 #}
 <script>
-$(function () {
-    // 提交流程
-    function submitAudit(formSelector, hiddenSelector, btn) {
-        var remark = $("#audit_remark").val().trim();
-        $(hiddenSelector).val(remark);
-        $(btn).prop("disabled", true).html('<i class="fa fa-spinner fa-spin"></i> 处理中...');
-        $(formSelector).submit();
+(function () {
+    function getEl(id) { return document.getElementById(id); }
+    function submitAudit(formId, hiddenId, btn) {
+        var remark = getEl("audit_remark").value.trim();
+        getEl(hiddenId).value = remark;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> 处理中...';
+        getEl(formId).submit();
     }
-
-    // 审核通过
-    $("#btnSqlexportPass").click(function () {
-        if (!confirm("确认审核通过此数据导出工单?\\n通过后立即异步执行导出。")) return;
-        submitAudit("#from-sqlexport-passed", "#audit_remark_passed", this);
+    function onClick(id, handler) {
+        var el = getEl(id);
+        if (el) el.addEventListener("click", handler);
+    }
+    onClick("btnSqlexportPass", function () {
+        if (!confirm("确认审核通过此数据导出工单?\n通过后立即异步执行导出。")) return;
+        submitAudit("from-sqlexport-passed", "audit_remark_passed", this);
     });
-
-    // 驳回
-    $("#btnSqlexportCancel").click(function () {
-        var remark = $("#audit_remark").val().trim();
+    onClick("btnSqlexportCancel", function () {
+        var remark = getEl("audit_remark").value.trim();
         if (!remark) {
             alert("驳回必须填写备注说明原因");
-            $("#audit_remark").focus();
+            getEl("audit_remark").focus();
             return;
         }
-        if (!confirm("确认驳回此数据导出工单?\\n备注: " + remark)) return;
-        submitAudit("#from-sqlexport-cancel", "#audit_remark_cancel", this);
+        if (!confirm("确认驳回此数据导出工单?\n备注: " + remark)) return;
+        submitAudit("from-sqlexport-cancel", "audit_remark_cancel", this);
     });
-});
+})();
 </script>
 {% endif %}
 
