@@ -172,15 +172,29 @@ def sqlworkflow(request):
 ## 修法: 改 sqlexportworkflow view 查 SqlExportWorkflow, 模板字段映射 (engineer -> user_name / status -> 自定义 0-6 状态机)
 ## 限制: SqlExportWorkflow 没有 group_id 字段, 资源组粒度权限简化为"非 superuser 只看自己"
 def sqlexportworkflow(request):
-    """SQL数据导出工单列表页面 (v0 重写: 查 SqlExportWorkflow)"""
+    """SQL数据导出工单列表页面 (v0 重写: 查 SqlExportWorkflow)
+    v0.6 (DBA-bug 23) @ 2026-10-10: 4 档权限跟 SQL workflow 一致
+      1. superuser 全看
+      2. sql.sql_review perm 全看
+      3. sql.sql_execute_for_resource_group perm 本组看 (业务方 leader 可看本组所有工单)
+      4. 其他只看到自己
+    """
     user = request.user
     storage_type = SysConfig().get("storage_type")
     can_offline_download = user.is_superuser or user.has_perm("sql.offline_download")
 
-    # 过滤: 业务方只看到自己, 审批人/superuser 看全部
+    # 过滤: 4 档权限 (跟 SQL workflow 一致)
     if user.is_superuser or user.has_perm("sql.audit_user") or user.has_perm("sql.sql_review"):
+        # superuser + 审批人 perm: 全看
         export_list = SqlExportWorkflow.objects.all().order_by("-create_time")[:200]
+    elif user.has_perm("sql.sql_execute_for_resource_group"):
+        # 资源组粒度执行 perm: 看本组
+        user_group_ids = [g.group_id for g in user_groups(user)]
+        export_list = SqlExportWorkflow.objects.filter(
+            group_id__in=user_group_ids
+        ).order_by("-create_time")[:200]
     else:
+        # 其他: 只看自己
         export_list = SqlExportWorkflow.objects.filter(user_name=user.username).order_by("-create_time")[:200]
 
     instance_ids = set(e.instance_id for e in export_list)
@@ -219,9 +233,19 @@ def sqlexportworkflow_detail(request, export_id):
     except SqlExportWorkflow.DoesNotExist:
         return render(request, "error.html", {"msg": f"工单 {export_id} 不存在"}, status=404)
 
-    # 权限: 业务方/审批人/superuser 都能看
-    if not (user.is_superuser or user.has_perm("sql.audit_user")
-            or user.has_perm("sql.sql_review") or export.user_name == user.username):
+    # 权限: 4 档 (跟 SQL workflow 一致) (v0.6 DBA-bug 23)
+    # 1. superuser
+    # 2. sql.sql_review / sql.audit_user perm
+    # 3. sql.sql_execute_for_resource_group perm + export.group_id 在用户组内 (本组看)
+    # 4. 自己 (export.user_name == user.username)
+    has_perm_review = user.has_perm("sql.sql_review") or user.has_perm("sql.audit_user")
+    has_perm_resource = user.has_perm("sql.sql_execute_for_resource_group")
+    in_my_group = False
+    if has_perm_resource:
+        user_group_ids = [g.group_id for g in user_groups(user)]
+        in_my_group = export.group_id in user_group_ids
+    is_owner = export.user_name == user.username
+    if not (user.is_superuser or has_perm_review or in_my_group or is_owner):
         return render(request, "error.html", {"msg": "无权查看此工单"}, status=403)
 
     # 找对应 WorkflowAudit
@@ -299,8 +323,14 @@ def sqlexport_download(request, export_id):
     except SqlExportWorkflow.DoesNotExist:
         raise Http404(f"工单 {export_id} 不存在")
 
-    if not (user.is_superuser or user.has_perm("sql.audit_user")
-            or user.has_perm("sql.sql_review") or export.user_name == user.username):
+    # 4 档权限 (v0.6 DBA-bug 23) 跟 SQL workflow 一致
+    has_perm_review_dl = user.has_perm("sql.sql_review") or user.has_perm("sql.audit_user")
+    has_perm_resource_dl = user.has_perm("sql.sql_execute_for_resource_group")
+    in_my_group_dl = False
+    if has_perm_resource_dl:
+        user_group_ids = [g.group_id for g in user_groups(user)]
+        in_my_group_dl = export.group_id in user_group_ids
+    if not (user.is_superuser or has_perm_review_dl or in_my_group_dl or export.user_name == user.username):
         return render(request, "error.html", {"msg": "无权下载"}, status=403)
 
     if not export.file_path or not os.path.exists(export.file_path):
@@ -326,10 +356,16 @@ def sqlexport_list(request):
     """
     import json
     user = request.user
-    # 过滤
+    # 4 档权限过滤 (跟 SQL workflow 一致) (v0.6 DBA-bug 23)
     if user.is_superuser or user.has_perm("sql.audit_user") or user.has_perm("sql.sql_review"):
+        # superuser + 审批人 perm: 全看
         queryset = SqlExportWorkflow.objects.all()
+    elif user.has_perm("sql.sql_execute_for_resource_group"):
+        # 资源组粒度执行 perm: 看本组
+        user_group_ids = [g.group_id for g in user_groups(user)]
+        queryset = SqlExportWorkflow.objects.filter(group_id__in=user_group_ids)
     else:
+        # 其他: 只看自己
         queryset = SqlExportWorkflow.objects.filter(user_name=user.username)
     total = queryset.count()
 
