@@ -984,6 +984,14 @@ class SqlExportWorkflow(models.Model, WorkflowAuditMixin):
     title = models.CharField("导出工单名称", max_length=50)
     instance = models.ForeignKey(Instance, on_delete=models.CASCADE)
     db_name = models.CharField("源数据库", max_length=64)
+    ## CUSTOM-MODIFIED: v0.2 (DBA-bug 19) 加 group_id + group_name @ 2026-10-10 @ mavis
+    ## 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
+    ## 业务: 10/10 阿达叔叔指出审批组不合理, 应该跟 SQL workflow 一样走 AuditV2 自动从
+    ##       WorkflowAuditSetting 表查 (按 workflow_type + group_id)
+    ##       SqlExportWorkflow 必须有 group_id + group_name 字段给 AuditV2 用
+    ##       跟 SqlWorkflow / QueryPrivilegesApply / ArchiveConfig 字段一致
+    group_id = models.IntegerField("组ID", default=0)
+    group_name = models.CharField("组名称", max_length=100, blank=True, default="")
     sql_content = models.TextField("导出 SQL (SELECT only)")
     export_format = models.CharField(
         "导出格式", max_length=10, choices=EXPORT_FORMAT_CHOICES, default="csv"

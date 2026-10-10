@@ -95,20 +95,27 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="audit_auth_groups" class="col-sm-2 control-label">
-                        审批组
+                    <label for="group_name" class="col-sm-2 control-label">
+                        资源组 <span style="color:red;">*</span>
                     </label>
                     <div class="col-sm-9">
-                        <select id="audit_auth_groups" name="audit_auth_groups"
+                        <select id="group_name" name="group_name"
                                 class="form-control selectpicker" data-live-search="true"
-                                title="不选 = auto_pass 无需审批" multiple>
-                            {% for g in auth_group_list %}
-                                <option value="{{ g.id }}">{{ g.name }}</option>
+                                title="请选择资源组" required>
+                            {% for g in group_list %}
+                                <option value="{{ g.group_name }}"
+                                        group-id="{{ g.group_id }}"
+                                        {% if g.group_name == pre_group_name %}selected{% endif %}>
+                                    {{ g.group_name }}
+                                </option>
                             {% endfor %}
                         </select>
+                        <input type="hidden" id="group_id" name="group_id" value="{{ pre_group_id|default:0 }}"/>
                         <small class="text-muted">
-                            留空 = auto_pass (无审批组, 提交后立刻跑导出);
-                            选 1 个 = 单级审批; 选多个 = 顺序审批
+                            {# CUSTOM-MODIFIED: v0.2 (DBA-bug 19) 自动审批流 @ 2026-10-10 @ mavis #}
+                            {# 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md #}
+                            {# 业务: 审批组由系统自动按 (工单类型, 资源组) 从"工单审核流配置"取, 业务方不需要手选 #}
+                            审批组由系统自动按"工单审核流配置"取 (跟 SQL 上线工单一样, 在 /config/ 配置)
                         </small>
                     </div>
                 </div>
@@ -161,7 +168,17 @@
 {% load static %}
 <script>
     // v0.1 新建导出工单 form 提交: 用 jQuery serialize + ajax 走 POST /sqlexportsubmit_create/
+    // v0.2 (DBA-bug 19) @ 2026-10-10: 改资源组联动 hidden group_id, 删 audit_auth_groups 处理
+    // 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
     $(function () {
+        // v0.2: 选资源组时联动 hidden group_id (跟 SQL workflow form 一样用 group-id attribute)
+        $('#group_name').on('change', function () {
+            var $selected = $(this).find('option:selected');
+            var groupId = $selected.attr('group-id') || '0';
+            $('#group_id').val(groupId);
+        });
+        $('#group_name').trigger('change');  // 初始化同步 (兼容预填)
+
         $('#form-sqlexportsubmit-v0').on('submit', function (e) {
             e.preventDefault();
             var $btn = $('#btn-submit-v0');
@@ -169,27 +186,22 @@
             $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> 提交中...');
             $msg.text('').removeClass('text-danger text-success');
 
-            // audit_auth_groups 是 multiple select, 需要把数组转成逗号分隔字符串
+            // v0.2 简化: form 直接 serialize, 不再有 audit_auth_groups 字段
             var $form = $(this);
             var formData = $form.serializeArray();
             var data = {};
             $.each(formData, function (_, kv) {
                 if (data[kv.name] !== undefined) {
-                    // multiple values -> 数组
                     if (!Array.isArray(data[kv.name])) data[kv.name] = [data[kv.name]];
                     data[kv.name].push(kv.value);
                 } else {
                     data[kv.name] = kv.value;
                 }
             });
-            // audit_auth_groups: 数组转逗号分隔字符串
-            if (Array.isArray(data.audit_auth_groups)) {
-                data.audit_auth_groups = data.audit_auth_groups.join(',');
-            } else if (data.audit_auth_groups === undefined) {
-                data.audit_auth_groups = '';
-            }
             // max_rows: 空字符串 → 10000
             if (!data.max_rows) data.max_rows = '10000';
+            // group_id: 空字符串 → 0 (后端会反查)
+            if (!data.group_id) data.group_id = '0';
 
             $.ajax({
                 type: 'post',
@@ -198,7 +210,10 @@
                 dataType: 'json',
                 success: function (resp) {
                     if (resp.status === 0) {
-                        $msg.text('提交成功! 跳转到工单详情...').addClass('text-success');
+                        var auditInfo = resp.data.audit_auth_groups
+                            ? '审批流: ' + resp.data.audit_auth_groups
+                            : '无需审批, 直接导出';
+                        $msg.text('提交成功! ' + auditInfo).addClass('text-success');
                         setTimeout(function () {
                             window.location.href = '/sqlexportworkflow/' + resp.data.workflow_id + '/';
                         }, 800);

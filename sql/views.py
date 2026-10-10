@@ -1472,10 +1472,16 @@ def sqlexportsubmit_v0(request):
     pre_db_name = (request.GET.get("db_name") or "").strip()
     pre_max_rows_raw = (request.GET.get("max_rows") or "").strip()
     pre_sql_b64 = (request.GET.get("sql") or "").strip()
+    pre_group_id_raw = (request.GET.get("group_id") or "").strip()
+    pre_group_name = (request.GET.get("group_name") or "").strip()
     try:
         pre_max_rows = int(pre_max_rows_raw) if pre_max_rows_raw else 10000
     except ValueError:
         pre_max_rows = 10000
+    try:
+        pre_group_id = int(pre_group_id_raw) if pre_group_id_raw else 0
+    except ValueError:
+        pre_group_id = 0
     pre_sql_content = ""
     if pre_sql_b64:
         try:
@@ -1487,8 +1493,9 @@ def sqlexportsubmit_v0(request):
     instance_qs = user_instances(user, tag_codes=["can_read"]).order_by("instance_name")
     instance_list = [{"instance_name": i.instance_name} for i in instance_qs]
 
-    # 3. 审批组列表 (Django Group 表, 按用户可见)
-    auth_group_list = Group.objects.all().order_by("name")
+    # 3. 业务方关联的资源组列表 (跟 SQL workflow form 一样 user_groups)
+    ## v0.2 (DBA-bug 19) @ 2026-10-10: 删掉手选审批组, 改让业务方选资源组, 审批流后端自动取
+    group_list = user_groups(user)
 
     # 4. 渲染 v0 风格新建页
     context = {
@@ -1496,8 +1503,10 @@ def sqlexportsubmit_v0(request):
         "pre_db_name": pre_db_name,
         "pre_max_rows": pre_max_rows,
         "pre_sql_content": pre_sql_content,
+        "pre_group_id": pre_group_id,
+        "pre_group_name": pre_group_name,
         "instance_list": instance_list,
-        "auth_group_list": auth_group_list,
+        "group_list": group_list,
     }
     return render(request, "sqlexportsubmit_v0.html", context)
 
@@ -1543,6 +1552,12 @@ def sqlexport_pre_check(request):
 # 业务: 业务方填导出 SQL -> 提交工单 -> 创建 SqlExportWorkflow + WorkflowAudit -> 走审批流
 #       审批通过 callback 留到 v0-beta (step 4) 做, 现阶段只创建工单
 # 拍板: 10/9 14:52 阿达叔叔 (按我建议: CSV+XLSX / 1万行 / 邮件 / 复用 SQL 审批流)
+# v0.2 (DBA-bug 19) @ 2026-10-10 重大重构:
+#   10/10 阿达叔叔指出审批组不合理, 应该跟 SQL workflow 一样由后端按 (workflow_type, group_id)
+#   从 WorkflowAuditSetting 表自动查 audit_auth_groups
+#   业务方提交时不需要传 audit_auth_groups, 改传 group_id + group_name (走 ResourceGroup)
+#   走 get_auditor(workflow=export).create_audit() 替代手写 WorkflowAudit
+#   关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
 @permission_required("sql.sqlexport_submit", raise_exception=True)
 def sqlexportsubmit_create(request):
     """数据导出工单提交端点 (POST).
@@ -1552,9 +1567,14 @@ def sqlexportsubmit_create(request):
         db_name           源数据库 (必填)
         sql_content       导出 SQL (SELECT only, 必填)
         export_format     csv / xlsx (默认 csv)
-        audit_auth_groups 审批组 id 列表 (逗号分隔, 可空; 空 = auto pass 走 auto callback)
+        group_id          资源组 ID (跟 SQL workflow 一致, 必填)
+        group_name        资源组名称 (跟 SQL workflow 一致, 必填, 用于前端显示)
+        max_rows          最大行数 (v0.1 加, 1-1000000, 默认 10000)
+    审批组 audit_auth_groups 由后端 AuditV2.create_audit() 按 (workflow_type=SQL_EXPORT, group_id)
+    从 WorkflowAuditSetting 表自动查, 业务方不需要传.
+
     返回 (JsonResponse):
-        status=0, data={workflow_id, audit_id} 成功
+        status=0, data={workflow_id, audit_id, audit_auth_groups} 成功
         status=1, msg=... 失败
     """
     if request.method != "POST":
@@ -1566,11 +1586,10 @@ def sqlexportsubmit_create(request):
     db_name = (request.POST.get("db_name") or "").strip()
     sql_content = (request.POST.get("sql_content") or "").strip()
     export_format = (request.POST.get("export_format") or "csv").strip().lower()
-    audit_auth_groups = (request.POST.get("audit_auth_groups") or "").strip()
+    group_id_raw = (request.POST.get("group_id") or "0").strip()
+    group_name = (request.POST.get("group_name") or "").strip()
     ## CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 接 max_rows 参数 @ 2026-10-09 @ mavis
     ## 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
-    ## 业务: 10/9 18:25 阿达叔叔拍板 max_rows 按用户查询权限申请返回行数
-    ##       默认 10000 (兜底), 范围 1-1000000
     max_rows_raw = (request.POST.get("max_rows") or "").strip()
     try:
         max_rows = int(max_rows_raw) if max_rows_raw else 10000
@@ -1586,14 +1605,35 @@ def sqlexportsubmit_create(request):
         return JsonResponse({"status": 1, "msg": "工单名不超过 50 字符"})
     if export_format not in ("csv", "xlsx"):
         return JsonResponse({"status": 1, "msg": "export_format 必须是 csv 或 xlsx"})
+    if not group_name:
+        return JsonResponse({"status": 1, "msg": "资源组 group_name 必填 (审批流根据 group_id 查)"})
 
-    # 2. 实例校验
+    # 2. group_id 解析: 业务方传 group_name, 后端反查 group_id
+    #    (跟 SQL workflow form 一样, select value=group_name, group-id attribute 是 group_id)
+    try:
+        group_id = int(group_id_raw) if group_id_raw else 0
+    except ValueError:
+        group_id = 0
+    if not group_id:
+        try:
+            rg = ResourceGroup.objects.get(group_name=group_name, is_deleted=0)
+            group_id = rg.group_id
+        except ResourceGroup.DoesNotExist:
+            return JsonResponse({"status": 1, "msg": f"组 {group_name} 不存在"})
+
+    # 3. 实例校验
     try:
         instance = Instance.objects.get(instance_name=instance_name)
     except Instance.DoesNotExist:
         return JsonResponse({"status": 1, "msg": f"实例 {instance_name} 不存在"})
 
-    # 3. 预检 (复用 OffLineDownLoad.pre_count_check, 跟 sqlexport_pre_check 一致)
+    # 4. 业务方所在组是否关联该实例 (跟 SQL workflow 一样的 user_instances 校验)
+    try:
+        user_instances(user, tag_codes=["can_read"]).get(id=instance.id)
+    except Exception:
+        return JsonResponse({"status": 1, "msg": "你所在组未关联该实例！"})
+
+    # 5. 预检 (复用 OffLineDownLoad.pre_count_check, 跟 sqlexport_pre_check 一致)
     instance.sql_content = sql_content
     instance.selected_db_name = db_name
     try:
@@ -1604,68 +1644,54 @@ def sqlexportsubmit_create(request):
         err_msg = check_result.rows[0].errormessage if check_result.rows else "未知错误"
         return JsonResponse({"status": 1, "msg": f"预检失败: {err_msg}"})
 
-    # 4. 审批组解析 (逗号分隔 -> [int, ...]; 空 = auto pass)
-    audit_group_ids = []
-    if audit_auth_groups:
-        for g in audit_auth_groups.split(","):
-            g = g.strip()
-            if not g:
-                continue
-            try:
-                audit_group_ids.append(int(g))
-            except ValueError:
-                return JsonResponse({"status": 1, "msg": f"audit_auth_groups 含非数字: {g}"})
-    current_audit = str(audit_group_ids[0]) if audit_group_ids else "-1"
-    next_audit = str(audit_group_ids[1]) if len(audit_group_ids) > 1 else ""
-    audit_auth_groups_str = ",".join(str(g) for g in audit_group_ids)
-
-    # 5. 写 SqlExportWorkflow + WorkflowAudit (事务)
+    # 6. 写 SqlExportWorkflow (status=0 待审核) + 调 AuditV2.create_audit()
+    ## v0.2 重大重构: 走 get_auditor(workflow=export).create_audit() 自动从 WorkflowAuditSetting
+    ## 表按 (workflow_type=SQL_EXPORT, group_id) 查 audit_auth_groups
     try:
         with transaction.atomic():
             export = SqlExportWorkflow.objects.create(
                 title=title,
                 instance=instance,
                 db_name=db_name,
+                group_id=group_id,  ## CUSTOM-MODIFIED: v0.2 @ 2026-10-10
+                group_name=group_name,  ## CUSTOM-MODIFIED: v0.2 @ 2026-10-10
                 sql_content=sql_content,
                 export_format=export_format,
-                audit_auth_groups=audit_auth_groups_str,
-                max_rows=max_rows,  ## CUSTOM-MODIFIED: v0.1 max_rows @ 2026-10-09
+                audit_auth_groups="",  # 初始空, AuditV2.create_audit() 写入
+                max_rows=max_rows,
                 status=0,  # 待审核
                 user_name=user.username,
                 user_display=(getattr(user, "display", "") or ""),
             )
-            audit = WorkflowAudit.objects.create(
-                workflow_type=WorkflowType.SQL_EXPORT,
-                workflow_id=export.id,
-                workflow_title=title,
-                group_id=0,
-                group_name="数据导出工单",
-                workflow_remark=sql_content[:100] if sql_content else "",
-                audit_auth_groups=audit_auth_groups_str,
-                current_audit=current_audit,
-                next_audit=next_audit,
-                current_status=WorkflowStatus.WAITING,
-                create_user=user.username,
-                create_user_display=(getattr(user, "display", "") or ""),
-            )
     except Exception as e:
         return JsonResponse({"status": 1, "msg": f"工单创建失败: {e}"})
 
-    # 6. v0-beta: auto_pass 工单 (audit_auth_groups="") 立刻入 async_task
-    ## CUSTOM-MODIFIED: v0-beta auto_pass 异步任务触发 @ 2026-10-09 @ mavis
-    ## 关联: docs/changelogs/2026-10-09_v0-sql-export-workflow.md
-    ## 业务: 10/9 v0 拍板 auto_pass 工单 (无审批组) 提交后立刻跑 SQL 导出
-    ##       真实审批流 (audit_auth_groups 非空) 由 api_workflow.py 审批 callback 触发
-    if not audit_group_ids:
-        # auto_pass 路径: 立刻改 status=2 (审批通过) + 入 async_task
+    # 7. AuditV2.create_audit() 自动获取审批组 + 写 WorkflowAudit
+    from sql.utils.workflow_audit import get_auditor
+    try:
+        auditor = get_auditor(workflow=export, workflow_type=WorkflowType.SQL_EXPORT)
+        auditor.create_audit()
+    except Exception as e:
+        # 失败回滚工单 (事务已 commit, 手工删)
+        export.delete()
+        return JsonResponse({"status": 1, "msg": f"创建审批流失败: {e}"})
+
+    # 8. v0.2 auto_pass 路径: 如果 audit_auth_groups 为空 (sys_config 没配审批流), 立刻 status=2 + async_task
+    ## 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
+    ## 业务: AuditV2.create_audit() 不会触发 async_task, SQL_EXPORT 也没 is_auto_review 路径
+    ##       业务方那个组的 sys_config WorkflowAuditSetting 没配 audit_auth_groups → auto_pass 走通
+    ##       (audit_auth_group_in_db 返 "" 表示 auto_pass/auto_reject)
+    export.refresh_from_db()
+    if not export.audit_auth_groups:
         from django.utils import timezone
         from django_q.tasks import async_task as _async_task
         export.status = 2  # 审批通过
         export.audit_user = "auto_pass"
         export.approved_at = timezone.now()
         export.save(update_fields=["status", "audit_user", "approved_at", "sys_time"])
-        audit.current_status = WorkflowStatus.PASSED  # 1
-        audit.save(update_fields=["current_status", "sys_time"])
+        # 同步改 WorkflowAudit 状态
+        auditor.audit.current_status = WorkflowStatus.PASSED
+        auditor.audit.save(update_fields=["current_status", "sys_time"])
         _async_task(
             "sql.utils.sql_export.do_sql_export",
             export_id=export.id,
@@ -1678,7 +1704,8 @@ def sqlexportsubmit_create(request):
         "msg": "ok",
         "data": {
             "workflow_id": export.id,
-            "audit_id": audit.audit_id,
+            "audit_id": auditor.audit.audit_id,
             "title": export.title,
+            "audit_auth_groups": export.audit_auth_groups,  # v0.2 加: 告知前端审批流
         },
     })

@@ -25,6 +25,10 @@ from sql.models import (
     QueryPrivilegesApply,
     Users,
     ArchiveConfig,
+    ## CUSTOM-MODIFIED: v0.2 (DBA-bug 19) 加 SqlExportWorkflow @ 2026-10-10 @ mavis
+    ## 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
+    ## 业务: AuditV2.__post_init__ / create_audit / can_operate 用 isinstance(workflow, SqlExportWorkflow)
+    SqlExportWorkflow,
 )
 from common.config import SysConfig
 from sql.utils.sql_utils import remove_comments
@@ -159,6 +163,10 @@ class AuditV2:
         elif isinstance(self.workflow, QueryPrivilegesApply):
             self.resource_group = self.workflow.group_name
             self.resource_group_id = self.workflow.group_id
+        elif isinstance(self.workflow, SqlExportWorkflow):  ## CUSTOM-MODIFIED: v0.2 @ 2026-10-10
+            ## 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
+            self.resource_group = self.workflow.group_name
+            self.resource_group_id = self.workflow.group_id
         # 该方法可能获取不到相关的审批流, 但是也不要报错, 因为有的时候是新建工单, 此时还没有审批流
         self.get_audit_info()
         # 防止 get_auditor 显式的传了个 None
@@ -273,7 +281,7 @@ class AuditV2:
         return True
 
     def generate_audit_setting(self) -> AuditSetting:
-        if self.workflow_type in [WorkflowType.SQL_REVIEW, WorkflowType.QUERY]:
+        if self.workflow_type in [WorkflowType.SQL_REVIEW, WorkflowType.QUERY, WorkflowType.SQL_EXPORT]:  ## CUSTOM-MODIFIED: v0.2 @ 2026-10-10 (SQL_EXPORT 走 workflow.group_id)
             group_id = self.workflow.group_id
         else:
             # ArchiveConfig
@@ -317,6 +325,15 @@ class AuditV2:
             workflow_title = self.workflow.title
             group_id = self.resource_group_id
             group_name = self.resource_group
+            create_user = self.workflow.user_name
+            create_user_display = self.workflow.user_display
+            self.workflow.audit_auth_groups = audit_setting.audit_auth_group_in_db
+        elif self.workflow_type == WorkflowType.SQL_EXPORT:  ## CUSTOM-MODIFIED: v0.2 @ 2026-10-10
+            ## 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
+            ## 业务: 数据导出工单走 SqlExportWorkflow 字段 (跟 ArchiveConfig 类似, 但有 group_id)
+            workflow_title = self.workflow.title
+            group_id = self.workflow.group_id
+            group_name = self.workflow.group_name
             create_user = self.workflow.user_name
             create_user_display = self.workflow.user_display
             self.workflow.audit_auth_groups = audit_setting.audit_auth_group_in_db
@@ -405,6 +422,8 @@ class AuditV2:
             need_user_permission = "sql.sql_review"
         elif self.workflow_type == WorkflowType.ARCHIVE:
             need_user_permission = "sql.archive_review"
+        elif self.workflow_type == WorkflowType.SQL_EXPORT:  ## CUSTOM-MODIFIED: v0.2 @ 2026-10-10
+            need_user_permission = "sql.sqlexport_review"
         else:
             raise AuditException(f"不支持的工单类型: {self.workflow_type}")
 
@@ -830,7 +849,7 @@ class Audit(object):
 
 def get_auditor(
     # workflow 对象有可能是还没有在数据库中创建的对象, 这里需要注意
-    workflow: Union[SqlWorkflow, ArchiveConfig, QueryPrivilegesApply] = None,
+    workflow: Union[SqlWorkflow, ArchiveConfig, QueryPrivilegesApply, "SqlExportWorkflow"] = None,
     sys_config: SysConfig = None,
     audit: WorkflowAudit = None,
     workflow_type: WorkflowType = WorkflowType.SQL_REVIEW,
