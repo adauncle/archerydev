@@ -254,7 +254,16 @@ DATABASES = {
 
 # Django-Q
 Q_CLUSTER = {
-    "name": "archery",
+    ## CUSTOM-MODIFIED: v0.9.2 (DBA-bug 35) Q_CLUSTER.name 改成 env 变量 @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.9.2-qcluster-cluster-name-split.md
+    ## 业务: 10/12 17:23 阿达叔叔反馈 XLSX 导出 PermissionError, 错误信息路径是 134 dev 路径
+    ##       134 dev 跟 110 prod 共用 MySQL, Q_CLUSTER.name 都写死 "archery", qcluster 抢 task
+    ##       134 dev qcluster (跑了 3 天 1h) 抢到 110 prod 提的 task, 写 134 dev BASE_DIR 路径
+    ##       /opt/archery/prod/ 父目录是 root 拥有, archery 没写权限 → PermissionError
+    ## 修法: name 走 env 变量, 110 prod .env 设 Q_CLUSTER_NAME=110prod, 134 dev .env 设 Q_CLUSTER_NAME=134dev
+    ##       + service ExecStart 加 --cluster <name> 强制覆盖 settings
+    ##       实战 134 dev 跟 110 prod 不再抢 task, 各自跑自己的 cluster
+    "name": env("Q_CLUSTER_NAME", default="archery"),
     "workers": env("Q_CLUISTER_WORKERS", default=4),
     "recycle": 500,
     "timeout": env("Q_CLUISTER_TIMEOUT", default=60),
