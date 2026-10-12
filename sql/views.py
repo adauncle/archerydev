@@ -178,23 +178,30 @@ def sqlexportworkflow(request):
       2. sql.sql_review perm 全看
       3. sql.sql_execute_for_resource_group perm 本组看 (业务方 leader 可看本组所有工单)
       4. 其他只看到自己
+    v0.9 (DBA-bug 33) @ 2026-10-12: 数据导出列表细粒度管控, 拆 3 档
+      1. superuser 全看
+      2. sql.sqlexport_view_all perm 全看 (新加, admin 后台分配)
+      3. 默认只看自己 (user_name == username)
+      原因: 数据导出是敏感操作, 审批人 (dhy 等) 不应该能浏览所有工单
+      铃铛 + 详情审批按钮 走 AuditV2 不受 view perm 影响
     """
     user = request.user
     storage_type = SysConfig().get("storage_type")
     can_offline_download = user.is_superuser or user.has_perm("sql.offline_download")
 
-    # 过滤: 4 档权限 (跟 SQL workflow 一致)
-    if user.is_superuser or user.has_perm("sql.audit_user") or user.has_perm("sql.sql_review"):
-        # superuser + 审批人 perm: 全看
+    # 过滤: v0.9 (DBA-bug 33) 数据导出列表细粒度权限
+    ## CUSTOM-MODIFIED: v0.9 (DBA-bug 33) 列表 3 档权限 (默认只看自己 + perm 全看) @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.9-list-view-perm.md
+    ## 业务: 10/12 15:36 阿达叔叔反馈 dhy (研发组长, 有 sql_review perm) 看到 11 条别人的工单
+    ##       v0.6 当年跟 SQL workflow 走 4 档: sql_review/audit_user → 全看
+    ##       但数据导出是敏感操作, 审批人不应该能浏览所有工单
+    ## 修法: 拆 perm, 默认只看自己, 想看全量通过 admin 分配 sql.sqlexport_view_all
+    ## 3 档: (1) superuser 全看 (2) sql.sqlexport_view_all perm 全看 (3) 默认只看自己
+    if user.is_superuser or user.has_perm("sql.sqlexport_view_all"):
+        # superuser + 全看 perm: 全看
         export_list = SqlExportWorkflow.objects.all().order_by("-create_time")[:200]
-    elif user.has_perm("sql.sql_execute_for_resource_group"):
-        # 资源组粒度执行 perm: 看本组
-        user_group_ids = [g.group_id for g in user_groups(user)]
-        export_list = SqlExportWorkflow.objects.filter(
-            group_id__in=user_group_ids
-        ).order_by("-create_time")[:200]
     else:
-        # 其他: 只看自己
+        # 默认: 只看自己 (user_name == username)
         export_list = SqlExportWorkflow.objects.filter(user_name=user.username).order_by("-create_time")[:200]
 
     instance_ids = set(e.instance_id for e in export_list)
@@ -235,19 +242,16 @@ def sqlexportworkflow_detail(request, export_id):
     except SqlExportWorkflow.DoesNotExist:
         return render(request, "error.html", {"msg": f"工单 {export_id} 不存在"}, status=404)
 
-    # 权限: 4 档 (跟 SQL workflow 一致) (v0.6 DBA-bug 23)
-    # 1. superuser
-    # 2. sql.sql_review / sql.audit_user perm
-    # 3. sql.sql_execute_for_resource_group perm + export.group_id 在用户组内 (本组看)
-    # 4. 自己 (export.user_name == user.username)
-    has_perm_review = user.has_perm("sql.sql_review") or user.has_perm("sql.audit_user")
-    has_perm_resource = user.has_perm("sql.sql_execute_for_resource_group")
-    in_my_group = False
-    if has_perm_resource:
-        user_group_ids = [g.group_id for g in user_groups(user)]
-        in_my_group = export.group_id in user_group_ids
+    # 权限: v0.9 (DBA-bug 33) 3 档 (跟列表一致)
+    ## CUSTOM-MODIFIED: v0.9 (DBA-bug 33) 详情页 3 档权限 (默认只看自己 + perm 全看) @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.9-list-view-perm.md
+    ## 业务: 跟列表一致, 默认只看自己, 想看全量通过 perm 分配
+    ## 3 档: (1) superuser (2) sql.sqlexport_view_all perm (3) 自己
+    ## 注意: 审批人 (dhy) 没 view_all perm 也能从铃铛 /workflow/<audit_id>/ 跳详情审批
+    ##       铃铛 + is_can_review 走 AuditV2.can_operate, 跟 view perm 拆开
+    has_perm_view_all = user.has_perm("sql.sqlexport_view_all")
     is_owner = export.user_name == user.username
-    if not (user.is_superuser or has_perm_review or in_my_group or is_owner):
+    if not (user.is_superuser or has_perm_view_all or is_owner):
         return render(request, "error.html", {"msg": "无权查看此工单"}, status=403)
 
     # 找对应 WorkflowAudit
@@ -341,14 +345,12 @@ def sqlexport_download(request, export_id):
     except SqlExportWorkflow.DoesNotExist:
         raise Http404(f"工单 {export_id} 不存在")
 
-    # 4 档权限 (v0.6 DBA-bug 23) 跟 SQL workflow 一致
-    has_perm_review_dl = user.has_perm("sql.sql_review") or user.has_perm("sql.audit_user")
-    has_perm_resource_dl = user.has_perm("sql.sql_execute_for_resource_group")
-    in_my_group_dl = False
-    if has_perm_resource_dl:
-        user_group_ids = [g.group_id for g in user_groups(user)]
-        in_my_group_dl = export.group_id in user_group_ids
-    if not (user.is_superuser or has_perm_review_dl or in_my_group_dl or export.user_name == user.username):
+    # v0.9 (DBA-bug 33) 3 档权限 (跟列表/详情一致)
+    ## CUSTOM-MODIFIED: v0.9 (DBA-bug 33) 下载 3 档权限 (默认只看自己 + perm 全看) @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.9-list-view-perm.md
+    ## 3 档: (1) superuser (2) sql.sqlexport_view_all perm (3) 自己
+    has_perm_view_all_dl = user.has_perm("sql.sqlexport_view_all")
+    if not (user.is_superuser or has_perm_view_all_dl or export.user_name == user.username):
         return render(request, "error.html", {"msg": "无权下载"}, status=403)
 
     if not export.file_path or not os.path.exists(export.file_path):
@@ -472,16 +474,18 @@ def sqlexport_list(request):
     """
     import json
     user = request.user
-    # 4 档权限过滤 (跟 SQL workflow 一致) (v0.6 DBA-bug 23)
-    if user.is_superuser or user.has_perm("sql.audit_user") or user.has_perm("sql.sql_review"):
-        # superuser + 审批人 perm: 全看
+    # 过滤: v0.9 (DBA-bug 33) 数据导出列表 3 档权限 (跟 sqlexportworkflow view 一致)
+    ## CUSTOM-MODIFIED: v0.9 (DBA-bug 33) API 端点列表 3 档权限 @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.9-list-view-perm.md
+    ## 业务: 10/12 15:36 阿达叔叔拍板"默认只看自己, 想看全量通过权限菜单分配"
+    ## 修法: 跟 sqlexportworkflow view 一致, 拆 perm 3 档
+    ## 注意: 这个是 /sqlexport_list/ JSON API (前端 JS ajax 拉数据), 模板走 JS 渲染
+    ##       不是后端 render 表格行, drill 必查这个 API 不是 HTML body
+    if user.is_superuser or user.has_perm("sql.sqlexport_view_all"):
+        # superuser + 全看 perm: 全看
         queryset = SqlExportWorkflow.objects.all()
-    elif user.has_perm("sql.sql_execute_for_resource_group"):
-        # 资源组粒度执行 perm: 看本组
-        user_group_ids = [g.group_id for g in user_groups(user)]
-        queryset = SqlExportWorkflow.objects.filter(group_id__in=user_group_ids)
     else:
-        # 其他: 只看自己
+        # 默认: 只看自己
         queryset = SqlExportWorkflow.objects.filter(user_name=user.username)
     total = queryset.count()
 
