@@ -4,7 +4,14 @@ from django.http import HttpResponse
 
 from common.utils.const import WorkflowStatus
 from common.utils.extend_json_encoder import ExtendJSONEncoder, ExtendJSONEncoderFTime
-from sql.models import SqlWorkflow, SqlExportWorkflow, WorkflowAudit, WorkflowLog
+from sql.models import (
+    SqlWorkflow,
+    SqlExportWorkflow,
+    QueryPrivilegesApply,
+    ArchiveConfig,
+    WorkflowAudit,
+    WorkflowLog,
+)
 from sql.utils.resource_group import user_groups
 
 
@@ -29,20 +36,33 @@ def lists(request):
         auth_group_ids = [group.id for group in Group.objects.filter(user=user)]
 
     # 只返回所在资源组当前待自己审核的数据
-    ## CUSTOM-MODIFIED: v0.8.1 (DBA-bug 30) 待办列表守卫加 SqlExportWorkflow @ 2026-10-12 @ mavis
-    ## 关联: docs/changelogs/2026-10-12_v0.8.1-todo-list-include-sqlexport.md
-    ## 业务: 10/12 11:00 阿达叔叔反馈铃铛数 1 但 /workflow/ 列表空, 没真实连到工单
-    ## 根因: 9/15 DBA-bug-7 加的守卫只查 SqlWorkflow 表, 漏了 v0 新加的 SqlExportWorkflow
-    ##       SqlExportWorkflow.status 是 IntegerField 0-6 (待审核/审核中/驳回/审批通过/导出中/导出完成/导出失败)
-    ##       SqlWorkflow.status 是 CharField 字符串, 2 表 status 字段类型都不一样
-    ## 修法: 守卫 workflow_id__in 同时包含 SqlWorkflow (status 字符串枚举) + SqlExportWorkflow (status 数字枚举)
-    ##       SqlExportWorkflow 活态 = status__in (0=待审核, 1=审核中, 4=导出中), 终态 2/3/5/6 排除
-    ## 实战新发现 (跨项目可复用): 加新 wf 类型时, 待办/审批列表守卫必加对应 wf 表的 id 集合, 不然铃铛跟列表不一致
+    ## CUSTOM-MODIFIED: v0.8.3 (DBA-bug 32) 待办列表守卫加 QueryPrivilegesApply + ArchiveConfig @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.8.3-todo-list-include-query-archive.md
+    ## 业务: 10/12 14:12 阿达叔叔反馈 superuser archery 铃铛 2 但 /workflow/ 列表空
+    ##       铃铛 2 个全是 workflow_type=1 (QueryPrivilegesApply, wf#109/111), 不在 SqlWorkflow 也不在 SqlExportWorkflow 表
+    ## 根因: 9/15 DBA-bug-7 加的守卫 workflow_id__in 只查 SqlWorkflow, v0.8.1 补了 SqlExportWorkflow
+    ##       但漏了 QueryPrivilegesApply (workflow_type=1) + ArchiveConfig (workflow_type=3)
+    ##       Archery 共 4 个 wf 表, 守卫只 cover 2 个, 铃铛跟列表不一致
+    ## 修法: 守卫 workflow_id__in 扩展为 4 表活态 id 集合 (SqlWorkflow + SqlExportWorkflow + QueryPrivilegesApply + ArchiveConfig)
+    ## 4 表 status 字段类型 + 活态 enum:
+    ##   SqlWorkflow          CharField  ("workflow_manreviewing", "workflow_review_pass", "workflow_timingtask")
+    ##   SqlExportWorkflow    IntegerField (0=待审核, 1=审核中, 4=导出中)
+    ##   QueryPrivilegesApply IntegerField (0=待审核, 1=审核通过)  主键 apply_id
+    ##   ArchiveConfig        IntegerField (0=待审核, 1=审核通过)  主键 id
+    ## 实战新发现 (跨项目可复用): Archery 4 wf 表 status 字段类型各异, 待办/审批列表守卫必 union 4 表活态 id 集合
+    ##       v0.8.1 只补 1 表 (SqlExportWorkflow) 不够, 必 union 所有 4 表
+    ##       漏任一表 → 该类型 wf 铃铛数跟列表数不一致 (铃铛显示 N 但列表显示 0)
     sql_wf_ids = list(SqlWorkflow.objects.filter(
         status__in=("workflow_manreviewing", "workflow_review_pass", "workflow_timingtask")
     ).values_list("id", flat=True))
     sqlexport_wf_ids = list(SqlExportWorkflow.objects.filter(
         status__in=(0, 1, 4),  # 0=待审核, 1=审核中, 4=导出中
+    ).values_list("id", flat=True))
+    query_wf_ids = list(QueryPrivilegesApply.objects.filter(
+        status__in=(0, 1),  # 0=待审核, 1=审核通过 (活态, 终态=2/3)
+    ).values_list("apply_id", flat=True))  # 主键 apply_id 不是 id
+    archive_wf_ids = list(ArchiveConfig.objects.filter(
+        status__in=(0, 1),  # 0=待审核, 1=审核通过 (活态, 终态=2/3)
     ).values_list("id", flat=True))
     workflow_audit = WorkflowAudit.objects.filter(
         workflow_title__icontains=search,
@@ -56,7 +76,7 @@ def lists(request):
         ## 修法: 加 wf.status__in 守卫, 终态 wf 直接排除 (前端兜底, 不依赖 audit 联动)
         ## 关联: docs/changelogs/2026-09-15_todo-list-final-state-wf.md
         ## 实战新发现 (跨项目可复用): 待办/审批列表 query 设计 checklist 必加 1 条: 必加 wf.status IN (活态) 兜底过滤
-        workflow_id__in=sql_wf_ids + sqlexport_wf_ids,
+        workflow_id__in=list(set(sql_wf_ids + sqlexport_wf_ids + query_wf_ids + archive_wf_ids)),
     )
     # 过滤工单类型
     if workflow_type != 0:
