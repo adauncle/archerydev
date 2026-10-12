@@ -240,9 +240,21 @@ def sqlexportworkflow_detail(request, export_id):
     try:
         export = SqlExportWorkflow.objects.get(id=export_id)
     except SqlExportWorkflow.DoesNotExist:
-        return render(request, "error.html", {"msg": f"工单 {export_id} 不存在"}, status=404)
+        return render(request, "error.html", {"errMsg": f"工单 {export_id} 不存在"}, status=404)
 
-    # 权限: v0.9 (DBA-bug 33) 3 档 (跟列表一致)
+    # 权限: v0.9.1 (DBA-bug 34) 4 档 (列表 3 档严格, 详情/下载 4 档放宽)
+    ## CUSTOM-MODIFIED: v0.9.1 (DBA-bug 34) 详情页 4 档权限 + 修 error.html msg/errMsg 字段不一致 bug @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.9.1-detail-4tier-and-error-html-msg.md
+    ## 业务: 10/12 16:57 阿达叔叔反馈 dhy 铃铛跳详情空白
+    ##       v0.9 (DBA-bug 33) 详情 3 档太严, dhy (审批人, sql_review perm, 但没 sqlexport_view_all) 被拒
+    ##       + error.html 模板 {{errMsg}} 跟 view 传 {{msg}} 字段不一致, 错误页永远空白 (v0 实战埋的坑)
+    ## 修法:
+    ## 1. 详情/下载 4 档: (1) superuser (2) sql.sqlexport_view_all (3) sql.sql_review/audit_user 审批人 (4) 自己
+    ##    列表 (sqlexportworkflow + sqlexport_list API) 仍 3 档严格 (v0.9 修法不变)
+    ##    详情/下载 加审批人 perm 走铃铛跳详情 (跟铃铛 logic 一致, sql_review 走 AuditV2 触铃铛)
+    ## 2. v0 写的 10 处 render error.html {{msg}} 改 {{errMsg}} 跟 common/templates/error.html 模板一致
+    ## 实战新发现 (跨项目):
+    ##   铃铛/列表/详情/下载 权限设计可以不对称 — 列表严格 (数据敏感), 详情/下载 放宽 (审批人走铃铛必须能看)
     ## CUSTOM-MODIFIED: v0.9 (DBA-bug 33) 详情页 3 档权限 (默认只看自己 + perm 全看) @ 2026-10-12 @ mavis
     ## 关联: docs/changelogs/2026-10-12_v0.9-list-view-perm.md
     ## 业务: 跟列表一致, 默认只看自己, 想看全量通过 perm 分配
@@ -250,9 +262,10 @@ def sqlexportworkflow_detail(request, export_id):
     ## 注意: 审批人 (dhy) 没 view_all perm 也能从铃铛 /workflow/<audit_id>/ 跳详情审批
     ##       铃铛 + is_can_review 走 AuditV2.can_operate, 跟 view perm 拆开
     has_perm_view_all = user.has_perm("sql.sqlexport_view_all")
+    has_perm_audit = user.has_perm("sql.sql_review") or user.has_perm("sql.audit_user")
     is_owner = export.user_name == user.username
-    if not (user.is_superuser or has_perm_view_all or is_owner):
-        return render(request, "error.html", {"msg": "无权查看此工单"}, status=403)
+    if not (user.is_superuser or has_perm_view_all or has_perm_audit or is_owner):
+        return render(request, "error.html", {"errMsg": "无权查看此工单"}, status=403)
 
     # 找对应 WorkflowAudit
     audit = WorkflowAudit.objects.filter(
@@ -345,16 +358,17 @@ def sqlexport_download(request, export_id):
     except SqlExportWorkflow.DoesNotExist:
         raise Http404(f"工单 {export_id} 不存在")
 
-    # v0.9 (DBA-bug 33) 3 档权限 (跟列表/详情一致)
-    ## CUSTOM-MODIFIED: v0.9 (DBA-bug 33) 下载 3 档权限 (默认只看自己 + perm 全看) @ 2026-10-12 @ mavis
-    ## 关联: docs/changelogs/2026-10-12_v0.9-list-view-perm.md
-    ## 3 档: (1) superuser (2) sql.sqlexport_view_all perm (3) 自己
+    # v0.9.1 (DBA-bug 34) 4 档权限 (跟详情一致, 列表 3 档严格)
+    ## CUSTOM-MODIFIED: v0.9.1 (DBA-bug 34) 下载 4 档权限 (superuser / view_all / 审批人 / 自己) @ 2026-10-12 @ mavis
+    ## 关联: docs/changelogs/2026-10-12_v0.9.1-detail-4tier-and-error-html-msg.md
+    ## 4 档: (1) superuser (2) sql.sqlexport_view_all (3) sql.sql_review/audit_user 审批人 (4) 自己
     has_perm_view_all_dl = user.has_perm("sql.sqlexport_view_all")
-    if not (user.is_superuser or has_perm_view_all_dl or export.user_name == user.username):
-        return render(request, "error.html", {"msg": "无权下载"}, status=403)
+    has_perm_audit_dl = user.has_perm("sql.sql_review") or user.has_perm("sql.audit_user")
+    if not (user.is_superuser or has_perm_view_all_dl or has_perm_audit_dl or export.user_name == user.username):
+        return render(request, "error.html", {"errMsg": "无权下载"}, status=403)
 
     if not export.file_path or not os.path.exists(export.file_path):
-        return render(request, "error.html", {"msg": "文件不存在或导出失败"}, status=404)
+        return render(request, "error.html", {"errMsg": "文件不存在或导出失败"}, status=404)
 
     return FileResponse(
         open(export.file_path, "rb"),
@@ -384,11 +398,11 @@ def sqlexport_passed(request):
     export_id = request.POST.get("workflow_id")
     audit_remark = request.POST.get("audit_remark", "")
     if not export_id:
-        return render(request, "error.html", {"msg": "workflow_id 参数为空"}, status=400)
+        return render(request, "error.html", {"errMsg": "workflow_id 参数为空"}, status=400)
     try:
         export = SqlExportWorkflow.objects.get(id=int(export_id))
     except (SqlExportWorkflow.DoesNotExist, ValueError):
-        return render(request, "error.html", {"msg": f"工单 {export_id} 不存在"}, status=404)
+        return render(request, "error.html", {"errMsg": f"工单 {export_id} 不存在"}, status=404)
 
     user = request.user
     try:
@@ -409,7 +423,7 @@ def sqlexport_passed(request):
                 task_name=f"sqlexport-{export.id}",
             )
     except Exception as e:
-        return render(request, "error.html", {"msg": f"审核失败: {e}"}, status=400)
+        return render(request, "error.html", {"errMsg": f"审核失败: {e}"}, status=400)
 
     # 通知 (中间级 + 全流程都通知, 跟 SQL workflow 一致)
     try:
@@ -433,11 +447,11 @@ def sqlexport_cancel(request):
     export_id = request.POST.get("workflow_id")
     audit_remark = request.POST.get("audit_remark", "")
     if not export_id:
-        return render(request, "error.html", {"msg": "workflow_id 参数为空"}, status=400)
+        return render(request, "error.html", {"errMsg": "workflow_id 参数为空"}, status=400)
     try:
         export = SqlExportWorkflow.objects.get(id=int(export_id))
     except (SqlExportWorkflow.DoesNotExist, ValueError):
-        return render(request, "error.html", {"msg": f"工单 {export_id} 不存在"}, status=404)
+        return render(request, "error.html", {"errMsg": f"工单 {export_id} 不存在"}, status=404)
 
     user = request.user
     try:
@@ -451,7 +465,7 @@ def sqlexport_cancel(request):
             export.audit_user = user.username
             export.save(update_fields=["status", "audit_user", "sys_time"])
     except Exception as e:
-        return render(request, "error.html", {"msg": f"驳回失败: {e}"}, status=400)
+        return render(request, "error.html", {"errMsg": f"驳回失败: {e}"}, status=400)
 
     try:
         notify_for_audit(workflow_audit=auditor.audit, workflow_audit_detail=workflow_audit_detail)
