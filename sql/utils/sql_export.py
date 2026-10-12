@@ -29,8 +29,17 @@ logger = logging.getLogger("default")
 
 
 def _export_root() -> str:
-    """导出文件存储根目录. 跟 offlinedownload.py DynamicStorage 分离, 简化 v0."""
-    root = getattr(settings, "CUSTOM_SQL_EXPORT_ROOT", "/opt/archery/prod/exports")
+    """导出文件存储根目录. 跟 offlinedownload.py DynamicStorage 分离, 简化 v0.
+
+    默认值: 跟 BASE_DIR 拼 (134 dev = /opt/archery/prod/exports, 110 prod = /dbdata/archery_v114_c9236a0/exports)
+    覆盖: settings.CUSTOM_SQL_EXPORT_ROOT (业务方想放 /data/sqlexport 也行)
+    """
+    custom = getattr(settings, "CUSTOM_SQL_EXPORT_ROOT", None)
+    if custom:
+        root = custom
+    else:
+        base_dir = getattr(settings, "BASE_DIR", "/opt/archery/prod")
+        root = os.path.join(base_dir, "exports")
     os.makedirs(root, exist_ok=True)
     return root
 
