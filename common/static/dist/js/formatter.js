@@ -1,4 +1,9 @@
 // 工作流申请类型，1.sql 2.query
+// CUSTOM-MODIFIED: v0.8.2 (DBA-bug 31) workflow_type_formatter 加 SQL_EXPORT=4 @ 2026-10-12 @ mavis
+// 关联: docs/changelogs/2026-10-12_v0.8.2-workflow-type-formatter.md
+// 业务: 10/12 11:25 阿达叔叔反馈铃铛列表 "申请类型" 列对 SQL_EXPORT 显示 "未知状态"
+//       workflow_type_formatter 上游只处理 1=query / 2=sqlreview / 3=archive, 漏 4=SQL_EXPORT
+// 修法: workflow_type 加 sqlexport: 4, formatter 加 SQL_EXPORT case
 workflow_type = {
     'query': 1,
     'query_display': '查询权限申请',
@@ -6,6 +11,8 @@ workflow_type = {
     'sqlreview_display': 'SQL上线申请',
     'archive': 3,
     'archive_display': '数据归档申请',
+    'sqlexport': 4,
+    'sqlexport_display': '数据导出申请',
 }
 
 // 0.待审核 1.审核通过/等待执行 2.审核不通过 3.审核取消 101执行中，102执行成功，103执行失败
@@ -70,6 +77,9 @@ function workflow_type_formatter(value) {
     }
     else if (value === workflow_type.archive) {
         return workflow_type.archive_display
+    }
+    else if (value === workflow_type.sqlexport) {
+        return workflow_type.sqlexport_display
     }
     else {
         return '未知状态'
