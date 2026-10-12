@@ -1529,6 +1529,14 @@ def workflowsdetail(request, audit_id):
         return HttpResponseRedirect(
             reverse("sql:archive_detail", args=(audit_detail.workflow_id,))
         )
+    elif audit_detail.workflow_type == WorkflowType.SQL_EXPORT:
+        ## CUSTOM-MODIFIED: v0.8 (DBA-bug 29) 待办铃铛跳数据导出工单详情 @ 2026-10-12 @ mavis
+        ## 关联: docs/changelogs/2026-10-12_v0.8-bell-notification.md
+        ## 业务: 阿达叔叔反馈铃铛点击看不到数据导出工单, workflowsdetail 之前没 SQL_EXPORT case (会 500)
+        ## 修法: 跳 sqlexport_detail 走 v0.7.1 中文显示 + 审批按钮
+        return HttpResponseRedirect(
+            reverse("sql:sqlexport_detail", args=(audit_detail.workflow_id,))
+        )
 
 
 @permission_required("sql.menu_document", raise_exception=True)

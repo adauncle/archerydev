@@ -11,6 +11,12 @@
             <option value="1">查询权限申请</option>
             <option value="2">SQL上线申请</option>
             <option value="3">数据归档申请</option>
+            {% comment %}
+            CUSTOM-MODIFIED: v0.8 (DBA-bug 29) 待办列表加数据导出申请 filter @ 2026-10-12 @ mavis
+            关联: docs/changelogs/2026-10-12_v0.8-bell-notification.md
+            业务: 阿达叔叔反馈铃铛点击看不到数据导出工单, workflow.html 之前 filter 缺 option 4
+            {% endcomment %}
+            <option value="4">数据导出申请</option>
         </select>
     </div>
     <!-- 审核列表的表格-->
