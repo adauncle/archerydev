@@ -501,6 +501,21 @@ def sqlexport_list(request):
     else:
         # 默认: 只看自己
         queryset = SqlExportWorkflow.objects.filter(user_name=user.username)
+    # 过滤: v0.9.4 (DBA-bug 36) status 过滤
+    ## CUSTOM-MODIFIED: v0.9.4 (DBA-bug 36) status 过滤 @ 2026-10-13 @ mavis
+    ## 关联: docs/changelogs/2026-10-13_v0.9.4-sqlexport-status-filter.md
+    ## 业务: 10/13 13:30 阿达叔叔截图 110 prod sqlexport 列表 status 筛选不生效
+    ##       下拉选"审核中"返 19 条全状态, 实际期望只 status=1 (审核中)
+    ## 根因: v0.9 (DBA-bug 33) 实战 drill 漏测 status 过滤功能 (drill 只看 total 数量, 没传 status 验变 0)
+    ##       前端 sqlexportworkflow.html:77-79 传 params.status, 后端 sqlexport_list view 没读
+    ## 修法: queryset.filter(status=int(status)) 跟前端 ajax 传参对齐
+    ## 实战教训 (跨项目): 列表 API drill 必测 (a) 不传 status (b) status=1 (c) status=5 (d) 边界 status=99 返 0
+    status_filter = request.POST.get("status")
+    if status_filter not in (None, ""):
+        try:
+            queryset = queryset.filter(status=int(status_filter))
+        except (TypeError, ValueError):
+            pass
     total = queryset.count()
 
     # 分页
