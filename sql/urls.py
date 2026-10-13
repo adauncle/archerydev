@@ -192,4 +192,9 @@ urlpatterns = [
     ## CUSTOM-MODIFIED: v0-delta 列表页 API 端点 @ 2026-10-09 @ mavis
     ## 关联: docs/changelogs/2026-10-09_v0-sql-export-workflow-delta.md
     path("sqlexport_list/", views.sqlexport_list, name="sqlexport_list"),
+    ## CUSTOM-MODIFIED: v0.9.7 (DBA-bug 39) 列表导出 XLSX 端点 @ 2026-10-13 @ mavis
+    ## 关联: docs/changelogs/2026-10-13_v0.9.7-sqlexport-list-export.md
+    ## 业务: 10/13 15:30 阿达叔叔新提, 列表导出当前查询结果 (status/search 过滤同步) 到 XLSX
+    ## 修法: 复用 sqlexport_list 4 档权限, openpyxl 写 XLSX, 走 POST + CSRF
+    path("sqlexport_list_export/", views.sqlexport_list_export, name="sqlexport_list_export"),
 ]

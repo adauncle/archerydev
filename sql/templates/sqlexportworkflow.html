@@ -23,6 +23,17 @@
                 <i class="fa fa-plus"></i> 新建导出工单
             </button>
         </div>
+        <div class="form-group">
+            {# CUSTOM-MODIFIED: v0.9.7 (DBA-bug 39) 列表导出按钮 @ 2026-10-13 @ mavis
+               关联: docs/changelogs/2026-10-13_v0.9.7-sqlexport-list-export.md
+               业务: 阿达叔叔新提, 把当前查询结果 (status + search 过滤同步) 导出到 XLSX
+               修法: form submit POST + hidden input (status/search) + CSRF cookie 切出来
+                     (跟 v0.9.5 sqlexportsubmit_v0 POST form 修法一致, 实战 v0.9.5 教训固化) #}
+            <button id="btn_export_list" type="button" class="btn btn-success"
+                    onclick="exportCurrentList();">
+                <i class="fa fa-file-excel-o"></i> 导出当前查询
+            </button>
+        </div>
     </div>
     <!-- 审核列表的表格-->
     <div class="table-responsive">
@@ -126,6 +137,47 @@
             if (s == null) return "";
             return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
                               .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        }
+
+        // v0.9.7 (DBA-bug 39) 列表导出当前查询结果到 XLSX
+        // 实战: 走 form submit POST + CSRF (跟 v0.9.5 同套路, 实战 v0.9.5 教训固化)
+        // 实战: 传 status + search 同步当前过滤, 不分页 (全量导出)
+        function exportCurrentList() {
+            var status = $("#navStatus").val() || "";
+            var search = $("#sqlexport-list").bootstrapTable('getOptions').searchText || "";
+            // CSRF 从 cookie 切出来 (Django POST 必带 csrfmiddlewaretoken)
+            function getCookie(name) {
+                var match = document.cookie.match(new RegExp('(^|;\\s*)(' + name + ')=([^;]*)'));
+                return match ? decodeURIComponent(match[3]) : null;
+            }
+            var csrf = getCookie('csrftoken');
+            var form = document.createElement('form');
+            form.method = 'POST';
+            form.action = '/sqlexport_list_export/';
+            // CSRF
+            var csrfInput = document.createElement('input');
+            csrfInput.type = 'hidden';
+            csrfInput.name = 'csrfmiddlewaretoken';
+            csrfInput.value = csrf;
+            form.appendChild(csrfInput);
+            // status
+            if (status !== "") {
+                var sInput = document.createElement('input');
+                sInput.type = 'hidden';
+                sInput.name = 'status';
+                sInput.value = status;
+                form.appendChild(sInput);
+            }
+            // search
+            if (search !== "") {
+                var qInput = document.createElement('input');
+                qInput.type = 'hidden';
+                qInput.name = 'search';
+                qInput.value = search;
+                form.appendChild(qInput);
+            }
+            document.body.appendChild(form);
+            form.submit();
         }
     </script>
 {% endblock js %}

@@ -605,6 +605,166 @@ def sqlexport_list(request):
     return JsonResponse({"total": total, "rows": rows_data})
 
 
+## CUSTOM-MODIFIED: v0.9.7 (DBA-bug 39) 列表导出按钮 - 导出当前查询结果到 XLSX @ 2026-10-13 @ mavis
+## 关联: docs/changelogs/2026-10-13_v0.9.7-sqlexport-list-export.md
+## 业务: 10/13 15:30 阿达叔叔截图 mkq /sqlexportworkflow/ 看到 22 条全量, 提需求
+##       (1) 列表分页 20 条 (已 v0.9.6 修, 强刷后 1-20/20 OK)
+##       (2) 列表导出按钮 - 导出当前查询结果 (status/search 过滤同步) 到 XLSX
+## 修法: 新增 sqlexport_list_export view, 复用 sqlexport_list 4 档权限 (superuser/view_all/自己提/自己审过+需要审)
+##       走 openpyxl 写 XLSX, 跟前端 sqlexportworkflow.html toolbar 导出按钮对接
+## 实战: 走 POST (跟 sqlexport_list 一致, CSRF 友好), 不走 GET (URL 受 gunicorn 4094 限制, 实战 v0.9.5 教训)
+## 实战字段: ID/工单名称/申请人/工单组/目标实例/数据库/格式/状态/审批人/创建时间/审批通过时间/完成时间/文件大小/导出行数/错误信息
+@permission_required("sql.menu_sqlexportworkflow", raise_exception=True)
+def sqlexport_list_export(request):
+    """数据导出工单列表导出 XLSX (v0.9.7 新增, 复用 sqlexport_list 4 档权限)
+    入参 (POST form): status / search (跟列表 1:1 同步过滤)
+    返回: XLSX 二进制流 (Content-Disposition: attachment)
+    """
+    import io
+    from datetime import datetime
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, PatternFill
+    from django.http import HttpResponse
+
+    user = request.user
+    # 4 档权限过滤 (跟 sqlexport_list view 一致, 实战 v0.9.6 固化)
+    if user.is_superuser or user.has_perm("sql.sqlexport_view_all"):
+        # 1+2 档: superuser / view_all perm 全看
+        queryset = SqlExportWorkflow.objects.all()
+    else:
+        # 3+4 档: 自己提 + 自己审过 + 需要审 (Q union, 跟 sqlexportworkflow view 一致)
+        from django.db.models import Q
+        from sql.models import WorkflowAudit, WorkflowAuditDetail
+        from common.utils.const import WorkflowType
+        q = Q(user_name=user.username)  # 3 档: 自己提的
+        # 4 档 A: 自己审批过的 (WorkflowAuditDetail.audit_user=user, status in [1,2])
+        audit_ids_approved = list(WorkflowAuditDetail.objects.filter(
+            audit_user=user.username, audit_status__in=[1, 2]
+        ).values_list('audit_id', flat=True))
+        approved_export_ids = list(WorkflowAudit.objects.filter(
+            audit_id__in=audit_ids_approved, workflow_type=WorkflowType.SQL_EXPORT
+        ).values_list('workflow_id', flat=True))
+        q |= Q(id__in=approved_export_ids)
+        # 4 档 B: 需要自己审批 (user 所在 group 在 audit_auth_groups 里)
+        user_group_ids = list(user.groups.values_list('id', flat=True))
+        for gid in user_group_ids:
+            gid_str = str(gid)
+            q |= Q(audit_auth_groups__contains=',{},'.format(gid_str))
+            q |= Q(audit_auth_groups__startswith='{},'.format(gid_str))
+            q |= Q(audit_auth_groups__endswith=',{}'.format(gid_str))
+            q |= Q(audit_auth_groups=gid_str)
+        queryset = SqlExportWorkflow.objects.filter(q).distinct()
+    # status 过滤 (跟列表 1:1, 实战 v0.9.4 固化)
+    status_filter = request.POST.get("status")
+    if status_filter not in (None, ""):
+        try:
+            queryset = queryset.filter(status=int(status_filter))
+        except (TypeError, ValueError):
+            pass
+    # search 过滤 (跟列表 1:1, 实战按 title 模糊匹配)
+    search = (request.POST.get("search") or "").strip()
+    if search:
+        queryset = queryset.filter(title__icontains=search)
+    # 排序 (跟列表一致, create_time desc)
+    queryset = queryset.order_by("-create_time")
+    # 实战: 列表导出走全量 (不分页), 10w+ 行用 openpyxl write_only=True
+    rows = list(queryset.values(
+        "id", "title", "user_name", "user_display", "group_name",
+        "instance_id", "db_name", "export_format", "status",
+        "audit_user", "create_time", "approved_at", "finished_at",
+        "file_size", "row_count", "error_msg",
+    ))
+    # 补 instance_name (批量查, 减少 query)
+    instance_ids = set(r["instance_id"] for r in rows)
+    inst_map = {i.id: i.instance_name for i in Instance.objects.filter(pk__in=instance_ids)}
+    # 状态文案
+    STATUS_DISPLAY = dict(SqlExportWorkflow.EXPORT_STATUS_CHOICES)
+
+    # 写 XLSX (openpyxl Workbook, 小数据量直接 in-memory)
+    ## 实战 134 dev 6 case 演练踩坑: Workbook(write_only=flag) 变量传参会丢数据行
+    ##       实战只 append 1 行 (header), 数据行全丢, openpyxl 3.1.5 行为差异
+    ## 修法: 不用变量传 write_only, 改 if/else 拆开 (A: write_only, B: 普通 + 样式 + 列宽)
+    headers = [
+        "工单ID", "工单名称", "申请人", "申请人中文名", "工单组",
+        "目标实例", "数据库", "格式", "状态", "审批人",
+        "创建时间", "审批通过时间", "完成时间", "文件大小", "导出行数", "错误信息",
+    ]
+
+    def format_size(size_bytes):
+        if not size_bytes or size_bytes <= 0:
+            return ""
+        if size_bytes < 1024:
+            return f"{size_bytes} B"
+        if size_bytes < 1024 * 1024:
+            return f"{size_bytes / 1024:.2f} KB"
+        return f"{size_bytes / 1024 / 1024:.2f} MB"
+
+    def fmt_time(t):
+        return t.strftime("%Y-%m-%d %H:%M:%S") if t else ""
+
+    def build_row(r):
+        return [
+            r["id"],
+            r["title"] or "",
+            r["user_name"] or "",
+            r["user_display"] or "",
+            r["group_name"] or "",
+            inst_map.get(r["instance_id"], ""),
+            r["db_name"] or "",
+            (r["export_format"] or "").upper(),
+            STATUS_DISPLAY.get(r["status"], "未知"),
+            r["audit_user"] or "",
+            fmt_time(r["create_time"]),
+            fmt_time(r["approved_at"]),
+            fmt_time(r["finished_at"]),
+            format_size(r["file_size"]),
+            r["row_count"] or 0,
+            (r["error_msg"] or "")[:2000],  # 错误信息截断, 避免单格爆 Excel 限制
+        ]
+
+    if len(rows) > 5000:
+        # 实战: 大数据量走 write_only 模式, 不支持样式/列宽
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet("数据导出工单")
+        ws.append(headers)
+        for r in rows:
+            ws.append(build_row(r))
+    else:
+        # 实战: 小数据量走普通模式, 表头加粗 + 冻结首行 + 列宽
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "数据导出工单"
+        ws.append(headers)
+        # 表头加粗 + 背景
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+            cell.fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        for r in rows:
+            ws.append(build_row(r))
+        # 冻结首行
+        ws.freeze_panes = "A2"
+        # 列宽自适应
+        from openpyxl.utils import get_column_letter
+        col_widths = [8, 30, 12, 12, 15, 18, 15, 8, 10, 12, 18, 18, 18, 12, 10, 30]
+        for idx, width in enumerate(col_widths, 1):
+            ws.column_dimensions[get_column_letter(idx)].width = width
+
+    # 写到内存
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    # 实战: 文件名带时间戳, 避免多次导出冲突
+    filename = f"sqlexport_list_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    response = HttpResponse(
+        buf.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Content-Length"] = len(buf.getvalue())
+    return response
+
+
 @permission_required("sql.sql_submit", raise_exception=True)
 def submit_sql(request):
     """提交SQL的页面"""
