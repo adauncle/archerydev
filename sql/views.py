@@ -1722,11 +1722,19 @@ def sqlexportsubmit_v0(request):
     from sql.models import WorkflowAuditSetting
     user = request.user
 
-    # 1. 解码 GET URL 参数
-    pre_instance_name = (request.GET.get("instance_name") or "").strip()
-    pre_db_name = (request.GET.get("db_name") or "").strip()
-    pre_max_rows_raw = (request.GET.get("max_rows") or "").strip()
-    pre_sql_b64 = (request.GET.get("sql") or "").strip()
+    # 1. 解码 POST form 参数 (v0.9.5 DBA-bug 37 改 GET->POST 修 URL 超长 414)
+    ## CUSTOM-MODIFIED: v0.9.5 (DBA-bug 37) POST form 接收 SQL @ 2026-10-13 @ mavis
+    ## 关联: docs/changelogs/2026-10-13_v0.9.5-sqlexport-submit-post.md
+    ## 业务: 10/13 13:50 阿达叔叔反馈 110 prod /sqlquery/ 写复杂 UPDATE (hly_etc_agency JSON 函数, 8KB+ SQL)
+    ##       点"查询导出工单"按钮 -> Bad Request "Request Line is too large (6763 > 4094)"
+    ## 根因: sql/templates/sqlquery.html 原版走 GET URL 传 base64(SQL), URL > 4094 字节 (gunicorn 默认 limit-request-line)
+    ## 修法: 1) 前端 sqlquery.html 改 JS 动态创建 form (method=POST action=/sqlexportsubmit_v0/) + hidden input (instance_name/db_name/max_rows/sql) + auto submit
+    ##       2) 后端 view 改 request.GET -> request.POST 接收这 4 个字段
+    ## 实战教训 (跨项目): 长参数 / 大数据传参必走 POST body, 不用 GET URL. GET URL 长度限制 (gunicorn 4094 / nginx 4096 / IE 2083)
+    pre_instance_name = (request.POST.get("instance_name") or "").strip()
+    pre_db_name = (request.POST.get("db_name") or "").strip()
+    pre_max_rows_raw = (request.POST.get("max_rows") or "").strip()
+    pre_sql_b64 = (request.POST.get("sql") or "").strip()
     try:
         pre_max_rows = int(pre_max_rows_raw) if pre_max_rows_raw else 10000
     except ValueError:

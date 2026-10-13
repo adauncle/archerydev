@@ -709,10 +709,15 @@
             }
         );
 
-        // CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新"查询导出工单"按钮 JS @ 2026-10-09 @ mavis
-        // 关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
-        // 业务: 收集当前 SQL/实例/库/limit, base64(SQL) 走 GET URL, 跳 /sqlexportsubmit_v0/
-        //       上游老按钮 (依赖 can_offline_download) 已删除, 老 URL /sqlexportsubmit/ 保留
+        // CUSTOM-MODIFIED: v0.9.5 (DBA-bug 37) "查询导出工单"按钮 JS 改 GET URL 跳转 -> POST form 提交 @ 2026-10-13 @ mavis
+        // 关联: docs/changelogs/2026-10-13_v0.9.5-sqlexport-submit-post.md
+        // 业务: 10/13 13:50 阿达叔叔反馈 110 prod /sqlquery/ 写复杂 UPDATE (hly_etc_agency JSON 函数, 8KB+ SQL)
+        //       原版走 GET URL 传 base64(SQL), URL 13.8KB > gunicorn 默认 limit-request-line 4094
+        //       实战 110 prod 报错 "Request Line is too large (6763 > 4094)"
+        // 修法: JS 动态创建 form (method=POST action=/sqlexportsubmit_v0/) + hidden input + auto submit
+        //       后端 view 改 request.GET -> request.POST 接收 (sql/views.py:1726-1729)
+        // 实战教训 (跨项目): 长参数 / 大数据传参必走 POST body, 不用 GET URL. GET URL 长度限制 (gunicorn 4094 / nginx 4096 / IE 2083)
+        // 原版: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md (v0.1 GET URL 跳转)
         const btnSqlexport = document.getElementById('btn-sqlexport');
         if (btnSqlexport) {
             btnSqlexport.addEventListener('click', function() {
@@ -734,7 +739,7 @@
                 if (limitNum === '0' || limitNum === 'is-empty' || !limitNum) {
                     limitNum = '';
                 }
-                // 3. SQL base64 编码 (URL 安全)
+                // 3. SQL base64 编码 (URL 安全, POST body 不需要 url encode 但保留)
                 var sqlB64 = '';
                 try {
                     sqlB64 = btoa(unescape(encodeURIComponent(sqlContent)));
@@ -742,16 +747,56 @@
                     alert('SQL 编码失败: ' + e);
                     return;
                 }
-                // 4. 拼 URL, 跳 /sqlexportsubmit_v0/ (v0 风格"新建导出工单"页)
+                // 4. v0.9.5 改 GET URL 跳转 -> 动态创建 form POST 提交 (DBA-bug 37 修 URL 超长)
+                //    之前: window.location.href = '/sqlexportsubmit_v0/?sql=...'
+                //          -> URL > 4094 字节, gunicorn 414 Bad Request
+                //    现在: 创建 form, hidden input, auto submit POST /sqlexportsubmit_v0/
+                //          -> SQL 走 POST body, 不受 URL 长度限制
+                var form = document.createElement('form');
+                form.method = 'POST';
+                form.action = '/sqlexportsubmit_v0/';
                 // v0.3 (DBA-bug 20) @ 2026-10-10: 不再传 group_name/group_id
                 //   后端 view 从 instance_name 自动反查 Instance.resource_group.first()
                 //   资源组 + 审批组全程自动化, 业务方只选 instance 就够
-                var url = '/sqlexportsubmit_v0/?'
-                        + 'instance_name=' + encodeURIComponent(instanceName)
-                        + '&db_name=' + encodeURIComponent(dbName)
-                        + '&max_rows=' + encodeURIComponent(limitNum)
-                        + '&sql=' + encodeURIComponent(sqlB64);
-                window.location.href = url;
+                var fields = {
+                    'instance_name': instanceName,
+                    'db_name': dbName,
+                    'max_rows': limitNum,
+                    'sql': sqlB64,
+                };
+                for (var key in fields) {
+                    if (!fields.hasOwnProperty(key)) continue;
+                    var input = document.createElement('input');
+                    input.type = 'hidden';
+                    input.name = key;
+                    input.value = fields[key];
+                    form.appendChild(input);
+                }
+                // CSRF: Django POST 必带 csrfmiddlewaretoken (从 cookie csrftoken 取, 比 querySelector 通用)
+                function getCookie(name) {
+                    var cookieValue = null;
+                    if (document.cookie && document.cookie !== '') {
+                        var cookies = document.cookie.split(';');
+                        for (var i = 0; i < cookies.length; i++) {
+                            var cookie = cookies[i].trim();
+                            if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                                cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                                break;
+                            }
+                        }
+                    }
+                    return cookieValue;
+                }
+                var csrfToken = getCookie('csrftoken');
+                if (csrfToken) {
+                    var csrfInput = document.createElement('input');
+                    csrfInput.type = 'hidden';
+                    csrfInput.name = 'csrfmiddlewaretoken';
+                    csrfInput.value = csrfToken;
+                    form.appendChild(csrfInput);
+                }
+                document.body.appendChild(form);
+                form.submit();
             });
         }
 
