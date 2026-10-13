@@ -184,25 +184,57 @@ def sqlexportworkflow(request):
       3. 默认只看自己 (user_name == username)
       原因: 数据导出是敏感操作, 审批人 (dhy 等) 不应该能浏览所有工单
       铃铛 + 详情审批按钮 走 AuditV2 不受 view perm 影响
+    v0.9.6 (DBA-bug 38) @ 2026-10-13: 列表 4 档放宽, 审批人能看到需要自己审批 + 自己审批完成
+      1. superuser 全看 (同 v0.9)
+      2. sql.sqlexport_view_all perm 全看 (同 v0.9)
+      3. 自己提交的 (user_name == username) (v0.9 第 3 档)
+      4. 自己审批过的 + 需要自己审批的 (v0.9.6 新增, 复用铃铛 logic 跨 wf_type)
+      原因: 10/13 14:35 阿达叔叔反馈 dhy (研发组长, 列表空) 看不到自己需要审批的工单
+            列表 3 档严格导致审批人只能走铃铛跳详情, 实战中审批人需要在列表浏览/筛选/排序
+            实战设计: 复用铃铛 AuditV2 audit.todo 跨 wf_type 逻辑, 业务方/审批人/自己提交都看得到
     """
     user = request.user
     storage_type = SysConfig().get("storage_type")
     can_offline_download = user.is_superuser or user.has_perm("sql.offline_download")
 
-    # 过滤: v0.9 (DBA-bug 33) 数据导出列表细粒度权限
-    ## CUSTOM-MODIFIED: v0.9 (DBA-bug 33) 列表 3 档权限 (默认只看自己 + perm 全看) @ 2026-10-12 @ mavis
-    ## 关联: docs/changelogs/2026-10-12_v0.9-list-view-perm.md
-    ## 业务: 10/12 15:36 阿达叔叔反馈 dhy (研发组长, 有 sql_review perm) 看到 11 条别人的工单
-    ##       v0.6 当年跟 SQL workflow 走 4 档: sql_review/audit_user → 全看
-    ##       但数据导出是敏感操作, 审批人不应该能浏览所有工单
-    ## 修法: 拆 perm, 默认只看自己, 想看全量通过 admin 分配 sql.sqlexport_view_all
-    ## 3 档: (1) superuser 全看 (2) sql.sqlexport_view_all perm 全看 (3) 默认只看自己
+    # 过滤: v0.9.6 (DBA-bug 38) 数据导出列表 4 档权限 (审批人能看到需要自己审批 + 自己审批完成)
+    ## CUSTOM-MODIFIED: v0.9.6 (DBA-bug 38) 列表 4 档 (自己提 + 自己审过 + 需要审) @ 2026-10-13 @ mavis
+    ## 关联: docs/changelogs/2026-10-13_v0.9.6-sqlexport-list-4tier.md
+    ## 业务: 10/13 14:35 阿达叔叔截图 dhy 列表 "没有找到匹配的记录" (0 条)
+    ##       dhy 实战是审批人 (group 6 研发组长, sql_review perm), 但 v0.9 列表 3 档严格, 看不到任何 sqlexport 工单
+    ##       实战: 审批人需要列表浏览需要自己审批的工单 + 自己审批完成的工单 (跟铃铛 audit.todo logic 一致)
+    ## 修法: 列表 4 档 (1) superuser (2) view_all perm (3) 自己提 (4) 自己审过/需要审
+    ##       4 档实战 Q union 3 个集合: 自己提 + WorkflowAuditDetail.audit_user=自己 + audit_auth_groups 包含自己所在 group
+    ## 实战教训 (跨项目): 列表权限实战设计 铃铛/列表/详情/下载 4 端点不对称 (v0.9.1 实战固化)
+    ##       列表可以放宽 (审批人能浏览), 详情已放宽 (铃铛走 audit), 铃铛不动
     if user.is_superuser or user.has_perm("sql.sqlexport_view_all"):
-        # superuser + 全看 perm: 全看
-        export_list = SqlExportWorkflow.objects.all().order_by("-create_time")[:200]
+        # 1+2 档: superuser / view_all perm 全看
+        export_list = SqlExportWorkflow.objects.all()
     else:
-        # 默认: 只看自己 (user_name == username)
-        export_list = SqlExportWorkflow.objects.filter(user_name=user.username).order_by("-create_time")[:200]
+        # 3+4 档: 自己提 + 自己审过 + 需要审 (Q union)
+        from django.db.models import Q
+        from sql.models import WorkflowAudit, WorkflowAuditDetail
+        from common.utils.const import WorkflowType
+        q = Q(user_name=user.username)  # 3 档: 自己提的
+        # 4 档 A: 自己审批过的 (WorkflowAuditDetail.audit_user=user, status in [1,2])
+        audit_ids_approved = list(WorkflowAuditDetail.objects.filter(
+            audit_user=user.username, audit_status__in=[1, 2]
+        ).values_list('audit_id', flat=True))
+        approved_export_ids = list(WorkflowAudit.objects.filter(
+            audit_id__in=audit_ids_approved, workflow_type=WorkflowType.SQL_EXPORT
+        ).values_list('workflow_id', flat=True))
+        q |= Q(id__in=approved_export_ids)
+        # 4 档 B: 需要自己审批 (user 所在 group 在 audit_auth_groups 里)
+        user_group_ids = list(user.groups.values_list('id', flat=True))
+        for gid in user_group_ids:
+            gid_str = str(gid)
+            # audit_auth_groups 格式 "1,3,5", 用 contains + startswith/endswith/equals 4 种 case 覆盖
+            q |= Q(audit_auth_groups__contains=',{},'.format(gid_str))
+            q |= Q(audit_auth_groups__startswith='{},'.format(gid_str))
+            q |= Q(audit_auth_groups__endswith=',{}'.format(gid_str))
+            q |= Q(audit_auth_groups=gid_str)
+        export_list = SqlExportWorkflow.objects.filter(q).distinct()
+    export_list = export_list.order_by("-create_time")[:200]
 
     instance_ids = set(e.instance_id for e in export_list)
     # 模板里 for ins in instance 仍需要, 用 instance_map.values() 兼容
@@ -496,11 +528,31 @@ def sqlexport_list(request):
     ## 注意: 这个是 /sqlexport_list/ JSON API (前端 JS ajax 拉数据), 模板走 JS 渲染
     ##       不是后端 render 表格行, drill 必查这个 API 不是 HTML body
     if user.is_superuser or user.has_perm("sql.sqlexport_view_all"):
-        # superuser + 全看 perm: 全看
+        # 1+2 档: superuser / view_all perm 全看
         queryset = SqlExportWorkflow.objects.all()
     else:
-        # 默认: 只看自己
-        queryset = SqlExportWorkflow.objects.filter(user_name=user.username)
+        # 3+4 档: 自己提 + 自己审过 + 需要审 (Q union, 跟 sqlexportworkflow view 一致)
+        from django.db.models import Q
+        from sql.models import WorkflowAudit, WorkflowAuditDetail
+        from common.utils.const import WorkflowType
+        q = Q(user_name=user.username)  # 3 档: 自己提的
+        # 4 档 A: 自己审批过的 (WorkflowAuditDetail.audit_user=user, status in [1,2])
+        audit_ids_approved = list(WorkflowAuditDetail.objects.filter(
+            audit_user=user.username, audit_status__in=[1, 2]
+        ).values_list('audit_id', flat=True))
+        approved_export_ids = list(WorkflowAudit.objects.filter(
+            audit_id__in=audit_ids_approved, workflow_type=WorkflowType.SQL_EXPORT
+        ).values_list('workflow_id', flat=True))
+        q |= Q(id__in=approved_export_ids)
+        # 4 档 B: 需要自己审批 (user 所在 group 在 audit_auth_groups 里)
+        user_group_ids = list(user.groups.values_list('id', flat=True))
+        for gid in user_group_ids:
+            gid_str = str(gid)
+            q |= Q(audit_auth_groups__contains=',{},'.format(gid_str))
+            q |= Q(audit_auth_groups__startswith='{},'.format(gid_str))
+            q |= Q(audit_auth_groups__endswith=',{}'.format(gid_str))
+            q |= Q(audit_auth_groups=gid_str)
+        queryset = SqlExportWorkflow.objects.filter(q).distinct()
     # 过滤: v0.9.4 (DBA-bug 36) status 过滤
     ## CUSTOM-MODIFIED: v0.9.4 (DBA-bug 36) status 过滤 @ 2026-10-13 @ mavis
     ## 关联: docs/changelogs/2026-10-13_v0.9.4-sqlexport-status-filter.md
