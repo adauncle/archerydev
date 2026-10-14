@@ -72,7 +72,7 @@ def _make_watermark_png(export, wm: dict) -> bytes:
     """v0.9.8.1 (DBA-bug 41 加固) 生成 XLSX 背景水印 PNG (PIL + wqy-zenhei.ttc).
 
     设计:
-      - 1200x900 半透明 PNG (alpha=200 业务方能看清, 但不挡数据)
+      - 1200x900 透明背景 PNG
       - 文字 'Archery · 内部资料 · wf{id} · 严禁外传' 60pt 浅灰半透明
       - 旋转 -30 度, 4 行斜铺 (覆盖整个 sheet)
       - 用 bytes (BytesIO) 传给 openpyxl add_image (避免落临时文件)
@@ -89,18 +89,16 @@ def _make_watermark_png(export, wm: dict) -> bytes:
     W, H = 1200, 900
     text = f"Archery · 内部资料 · wf{export.id} · 严禁外传"
     font_size = 60
-    # 浅灰但 alpha=200 (v0.9.8.1.1 调整: 原 90 太透明 WPS 看不到, 200 兼顾可见 + 不挡数据)
-    fill = (180, 180, 180, 200)
+    fill = (200, 200, 200, 90)  # 浅灰 90/255 透明 (淡到不挡数据, 但能识别)
 
-    # 白色背景 + 4 行斜水印 (PIL 把白底当 alpha mask 一起写)
-    img = Image.new("RGBA", (W, H), (255, 255, 255, 255))
+    # 透明背景 + 4 行斜水印
+    img = Image.new("RGBA", (W, H), (255, 255, 255, 0))
     font = ImageFont.truetype(font_path, font_size)
     for y_offset in [0, 220, 440, 660]:
-        tmp = Image.new("RGBA", (W, 200), (255, 255, 255, 255))
+        tmp = Image.new("RGBA", (W, 200), (255, 255, 255, 0))
         tmp_draw = ImageDraw.Draw(tmp)
         tmp_draw.text((20, 50), text, font=font, fill=fill)
         rotated = tmp.rotate(-30, expand=True)
-        # 用浅灰文字作为 alpha mask (WPS / Excel 都能看)
         img.paste(rotated, (0, y_offset), rotated)
 
     buf = BytesIO()
@@ -201,22 +199,13 @@ def _save_xlsx(file_path: str, result, columns, export) -> int:
     ws.column_dimensions[col_letter].width = 50
 
     # (4) PNG 背景水印 (v0.9.8.1 加固: 业务方一删/截图就没了 → 改斜大字背景)
-    #     PIL 生成 1200x900 PNG, 含 4 行斜大字 'Archery · 内部资料 · wf{id} · 严禁外传'
-    #     v0.9.8.1.1: 改 TwoCellAnchor (A1→Z200) 拉伸整个 sheet
-    #       原因: WPS 对 OneCellAnchor + 半透明 PNG 不显示, TwoCellAnchor 拉伸整 sheet 必显示
+    #     PIL 生成 1200x900 透明 PNG, 含 4 行斜大字 'Archery · 内部资料 · wf{id} · 严禁外传'
+    #     add_image 锁定 A1 cell, 默认从 A1 渲染覆盖整个 sheet
     png_bytes = _make_watermark_png(export, wm)
     if png_bytes:
         img = XLImage(BytesIO(png_bytes))
-        from openpyxl.drawing.spreadsheet_drawing import (
-            TwoCellAnchor, AnchorMarker
-        )
-        anchor = TwoCellAnchor(
-            editAs="oneCell",
-            _from=AnchorMarker(col=0, colOff=0, row=0, rowOff=0),
-            to=AnchorMarker(col=25, colOff=0, row=200, rowOff=0),
-        )
-        img.anchor = anchor
-        ws.add_image(img)
+        # 图片默认从 A1 (col=0, row=0) 锚定, 不需要额外 anchor
+        ws.add_image(img, "A1")
 
     wb.save(file_path)
     return os.path.getsize(file_path)
