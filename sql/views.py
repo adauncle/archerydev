@@ -544,14 +544,24 @@ def sqlexport_list(request):
             audit_id__in=audit_ids_approved, workflow_type=WorkflowType.SQL_EXPORT
         ).values_list('workflow_id', flat=True))
         q |= Q(id__in=approved_export_ids)
-        # 4 档 B: 需要自己审批 (user 所在 group 在 audit_auth_groups 里)
+        # 4 档 B: v0.9.11 (DBA-bug 44) 收紧 — 匹配 WorkflowAudit.current_audit (当前待审 group) 不是 SqlExportWorkflow.audit_auth_groups (完整审批流)
+        ## CUSTOM-MODIFIED: v0.9.11 列表 4 档 B 收紧 @ 2026-10-14 @ mavis
+        ## 关联: docs/changelogs/2026-10-14_v0.9.11-sqlexport-list-perm-b.md
+        ## 业务: 10/14 16:43 阿达叔叔截图 dhy 看到 6 条别人工单 (v0.9 4 档 B 匹配完整审批流, 任何研发组长组的人都能看所有 SQL_EXPORT)
+        ## 修法: 匹配 WorkflowAudit.current_audit (当前待审 group) 且工单 status=0 (待审核), 只看"现在轮到我审的"
+        ## 实战 (跨项目): 工单权限过滤要按"当前实际待审"算, 不能按"完整审批流"算 (实战踩坑 v0.9.11 固化)
         user_group_ids = list(user.groups.values_list('id', flat=True))
-        for gid in user_group_ids:
-            gid_str = str(gid)
-            q |= Q(audit_auth_groups__contains=',{},'.format(gid_str))
-            q |= Q(audit_auth_groups__startswith='{},'.format(gid_str))
-            q |= Q(audit_auth_groups__endswith=',{}'.format(gid_str))
-            q |= Q(audit_auth_groups=gid_str)
+        user_group_ids_str = [str(gid) for gid in user_group_ids]
+        if user_group_ids_str:
+            audit_ids_need_review = list(WorkflowAudit.objects.filter(
+                workflow_type=WorkflowType.SQL_EXPORT,
+                current_audit__in=user_group_ids_str,
+            ).values_list('workflow_id', flat=True))
+            # 限定工单 status=0 (待审核), 排除已审完 / 已撤回 / 失败
+            export_ids_need_review = list(SqlExportWorkflow.objects.filter(
+                id__in=audit_ids_need_review, status=0,
+            ).values_list('id', flat=True))
+            q |= Q(id__in=export_ids_need_review)
         queryset = SqlExportWorkflow.objects.filter(q).distinct()
     # 过滤: v0.9.4 (DBA-bug 36) status 过滤
     ## CUSTOM-MODIFIED: v0.9.4 (DBA-bug 36) status 过滤 @ 2026-10-13 @ mavis
@@ -671,14 +681,24 @@ def sqlexport_list_export(request):
             audit_id__in=audit_ids_approved, workflow_type=WorkflowType.SQL_EXPORT
         ).values_list('workflow_id', flat=True))
         q |= Q(id__in=approved_export_ids)
-        # 4 档 B: 需要自己审批 (user 所在 group 在 audit_auth_groups 里)
+        # 4 档 B: v0.9.11 (DBA-bug 44) 收紧 — 匹配 WorkflowAudit.current_audit (当前待审 group) 不是 SqlExportWorkflow.audit_auth_groups (完整审批流)
+        ## CUSTOM-MODIFIED: v0.9.11 列表 4 档 B 收紧 @ 2026-10-14 @ mavis
+        ## 关联: docs/changelogs/2026-10-14_v0.9.11-sqlexport-list-perm-b.md
+        ## 业务: 10/14 16:43 阿达叔叔截图 dhy 看到 6 条别人工单 (v0.9 4 档 B 匹配完整审批流, 任何研发组长组的人都能看所有 SQL_EXPORT)
+        ## 修法: 匹配 WorkflowAudit.current_audit (当前待审 group) 且工单 status=0 (待审核), 只看"现在轮到我审的"
+        ## 实战 (跨项目): 工单权限过滤要按"当前实际待审"算, 不能按"完整审批流"算 (实战踩坑 v0.9.11 固化)
         user_group_ids = list(user.groups.values_list('id', flat=True))
-        for gid in user_group_ids:
-            gid_str = str(gid)
-            q |= Q(audit_auth_groups__contains=',{},'.format(gid_str))
-            q |= Q(audit_auth_groups__startswith='{},'.format(gid_str))
-            q |= Q(audit_auth_groups__endswith=',{}'.format(gid_str))
-            q |= Q(audit_auth_groups=gid_str)
+        user_group_ids_str = [str(gid) for gid in user_group_ids]
+        if user_group_ids_str:
+            audit_ids_need_review = list(WorkflowAudit.objects.filter(
+                workflow_type=WorkflowType.SQL_EXPORT,
+                current_audit__in=user_group_ids_str,
+            ).values_list('workflow_id', flat=True))
+            # 限定工单 status=0 (待审核), 排除已审完 / 已撤回 / 失败
+            export_ids_need_review = list(SqlExportWorkflow.objects.filter(
+                id__in=audit_ids_need_review, status=0,
+            ).values_list('id', flat=True))
+            q |= Q(id__in=export_ids_need_review)
         queryset = SqlExportWorkflow.objects.filter(q).distinct()
     # status 过滤 (跟列表 1:1, 实战 v0.9.4 固化)
     status_filter = request.POST.get("status")
