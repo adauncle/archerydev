@@ -580,9 +580,15 @@ def sqlexport_list(request):
     search = (request.POST.get("search") or "").strip()
     if search:
         queryset = queryset.filter(title__icontains=search)
-    # 排序 (默认 create_time desc)
-    sort = request.POST.get("sort") or "-create_time"
-    if sort.lstrip("-") in ("id", "title", "status", "create_time", "user_name"):
+    # 排序 (默认 create_time desc) — v0.9.9 修复: 读 sort + order 2 个参数 (实战踩坑: 之前只读 sort, 忽略 order, 列表一直是升序)
+    sort = request.POST.get("sort", "create_time")
+    order = (request.POST.get("order", "desc") or "desc").lower()
+    sort_field = sort.lstrip("-")
+    if sort_field in ("id", "title", "status", "create_time", "user_name"):
+        if order == "desc" and not sort.startswith("-"):
+            sort = "-" + sort_field
+        elif order == "asc" and sort.startswith("-"):
+            sort = sort_field
         queryset = queryset.order_by(sort)
 
     rows_data = list(queryset[offset:offset + limit].values(
@@ -665,8 +671,16 @@ def sqlexport_list_export(request):
     search = (request.POST.get("search") or "").strip()
     if search:
         queryset = queryset.filter(title__icontains=search)
-    # 排序 (跟列表一致, create_time desc)
-    queryset = queryset.order_by("-create_time")
+    # 排序 (跟列表 1:1 一致) — v0.9.9 跟 sqlexport_list 同步读 sort + order
+    sort = request.POST.get("sort", "create_time")
+    order = (request.POST.get("order", "desc") or "desc").lower()
+    sort_field = sort.lstrip("-")
+    if sort_field in ("id", "title", "status", "create_time", "user_name"):
+        if order == "desc" and not sort.startswith("-"):
+            sort = "-" + sort_field
+        elif order == "asc" and sort.startswith("-"):
+            sort = sort_field
+        queryset = queryset.order_by(sort)
     # 实战: 列表导出走全量 (不分页), 10w+ 行用 openpyxl write_only=True
     rows = list(queryset.values(
         "id", "title", "user_name", "user_display", "group_name",

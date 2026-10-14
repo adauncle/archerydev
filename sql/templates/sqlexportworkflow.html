@@ -10,10 +10,19 @@
     <!-- 自定义操作按钮-->
     <div id="toolbar" class="form-inline pull-left">
         <div class="form-group">
+            {% comment %}
+            CUSTOM-MODIFIED: v0.9.9 sqlexport 列表默认优化 @ 2026-10-14 @ mavis
+               关联: docs/changelogs/2026-10-14_v0.9.9-sqlexport-list-default.md
+               业务: 10/14 16:10 阿达叔叔截图 110 prod sqlexport 列表 2 个需求
+                     (1) 默认按 create_time desc (最新工单在前)
+                     (2) 默认 status 过滤"审核中" (DBA 视角: 直接看到待审工单)
+               修法: status=1 (审核中) 加 selected="selected", "所有状态" 去掉 selected
+                     sort 方向由 sqlexport_list view 读 order 参数决定 (实战踩坑修复)
+            {% endcomment %}
             <select id="navStatus" class="form-control selectpicker">
-                <option value="" selected="selected">所有状态</option>
+                <option value="">所有状态</option>
                 {% for v, label in EXPORT_STATUS_CHOICES %}
-                    <option value="{{ v }}">{{ label }}</option>
+                    <option value="{{ v }}" {% if v == 1 %}selected="selected"{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>
         </div>
