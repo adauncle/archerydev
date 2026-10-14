@@ -1326,6 +1326,28 @@
             });
         }
     </script>
+    <!-- DBA-bug 40 hotfix: 抽 sql_content 顶部 -- 注释作为 errormessage 兜底
+         业务: 提交 SQL 时业务方常把审批编号 / 业务描述写在 -- 注释行
+               inception 审核引擎对部分 SQL (e.g. UPDATE 简单语句) 不报错,
+               errormessage 为空, 详情页看不到描述, 4940 vs 4944 行为不一致
+         修法: 前端从 editSqlContent hidden input 抽第一个 -- 注释行存 _preSqlComment,
+               formatter 兜底显示 (errormessage 优先, 兜底 fallback)
+         教训: 跨项目 Archery 详情页 SQL 列表, comment 兜底逻辑固化 -->
+    <script>
+        window._preSqlComment = '';
+        (function() {
+            var raw = document.getElementById('editSqlContent');
+            if (!raw || !raw.value) return;
+            var lines = raw.value.split(/\r?\n/);
+            for (var i = 0; i < lines.length; i++) {
+                var line = lines[i].trim();
+                if (line.indexOf('--') === 0 && line.length > 2) {
+                    window._preSqlComment = line;
+                    break;
+                }
+            }
+        })();
+    </script>
     <!--表格初始化 -->
     <script>
         //获取工单详情
@@ -1428,7 +1450,12 @@
                     title: '审核/执行信息',
                     field: 'errormessage',
                     formatter: function (value, row, index) {
-                        return value.replace(/\n/g, '<br>');
+                        var msg = (value || '').replace(/\n/g, '<br>');
+                        // DBA-bug 40 兜底: errormessage 为空时用 sql_content 第一个 -- 注释
+                        if (!msg && window._preSqlComment) {
+                            msg = '<span style="color:#666;">' + window._preSqlComment + '</span>';
+                        }
+                        return msg;
                     },
                     sortable: true
                 }, {
