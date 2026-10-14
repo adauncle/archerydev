@@ -1451,9 +1451,17 @@
                     field: 'errormessage',
                     formatter: function (value, row, index) {
                         var msg = (value || '').replace(/\n/g, '<br>');
+                        var fallbackHtml = window._preSqlComment
+                            ? '<span style="color:#666;">' + window._preSqlComment + '</span>'
+                            : '';
                         // DBA-bug 40 兜底: errormessage 为空时用 sql_content 第一个 -- 注释
-                        if (!msg && window._preSqlComment) {
-                            msg = '<span style="color:#666;">' + window._preSqlComment + '</span>';
+                        if (!msg && fallbackHtml) {
+                            msg = fallbackHtml;
+                        }
+                        // DBA-bug 40.1: 多段 SQL 时, fallback 描述重复显示冗余, 只第 1 行显示
+                        // inception 真报的 per-段 warning 内容 != fallbackHtml, 仍正常显示
+                        if (index > 0 && msg === fallbackHtml) {
+                            return '';
                         }
                         return msg;
                     },
