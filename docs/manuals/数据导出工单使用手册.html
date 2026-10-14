@@ -302,7 +302,6 @@ hr { border: none; border-top: 1px dashed #999; margin: 28px 0; }
     <ul>
       <li><a href="#step2-1">4.1 研发组长在哪看到待办</a></li>
       <li><a href="#step2-2">4.2 通过 / 驳回操作</a></li>
-      <li><a href="#step2-3">4.3 业务方怎么查"谁会审我"</a></li>
     </ul>
   </li>
   <li><a href="#step3">五、第 3 步：下载文件</a>
@@ -682,25 +681,6 @@ LIMIT 5000;
   <li><strong>申请人身份</strong>：是不是本组组员，外组/外包人员要特别关注</li>
 </ul>
 <p class="muted" style="margin-top: 8px;">💡 SQL 写法、索引、性能等技术细节<strong>不是研发组长的审批范围</strong>，统一让 DBA 评估。可在工单里 @DBA 让其介入。</p>
-</div>
-
-<h3 id="step2-3">4.3 业务方怎么查"谁会审我"</h3>
-<p>提交时系统会<strong>自动</strong>按下面规则选审批人：</p>
-<ol>
-  <li>看工单类型是 <code>SQL_EXPORT</code>（数据导出）</li>
-  <li>看申请人所在的 <strong>user group</strong>（不是 DBA 角色）</li>
-  <li>该 group 的 <strong>研发组长</strong>（group leader）就是审批人</li>
-</ol>
-
-<div class="callout">
-<div class="title">目前 Archery 没有 DBA 审批环节</div>
-当前的审批流配置是 <strong>各业务组研发组长</strong>，<strong>不经过 DBA</strong>。<br>
-不清楚自己属于哪个 group、或不清楚组长是谁的，可以：
-<ul>
-  <li>看 Archery 右上角"我的资料 / 我的组"</li>
-  <li>提单后看详情页"审批人"字段</li>
-  <li>问 DBA 团队确认（仅做身份确认，不参与审批）</li>
-</ul>
 </div>
 
 <h2 id="step3">五、第 3 步：下载文件</h2>
