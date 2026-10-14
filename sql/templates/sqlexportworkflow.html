@@ -20,9 +20,14 @@
                      sort 方向由 sqlexport_list view 读 order 参数决定 (实战踩坑修复)
             {% endcomment %}
             <select id="navStatus" class="form-control selectpicker">
-                <option value="">所有状态</option>
+                {% comment %}
+                v0.9.10.1 修正: status 默认从 "审核中" (v == 1) 改回 "所有状态" (空值)
+                   业务: 10/14 16:30 阿达叔叔拍板 — time 默认 "今日" + status 默认 "所有状态"
+                         早上进系统看 "今日 5 条新工单" 跨状态, 比 "今日 + 审核中" (= 0 条) 更实用
+                {% endcomment %}
+                <option value="" selected="selected">所有状态</option>
                 {% for v, label in EXPORT_STATUS_CHOICES %}
-                    <option value="{{ v }}" {% if v == 1 %}selected="selected"{% endif %}>{{ label }}</option>
+                    <option value="{{ v }}">{{ label }}</option>
                 {% endfor %}
             </select>
         </div>
@@ -35,8 +40,12 @@
                      后端 sqlexport_list view 解析 today/week/month -> create_time__gte=start
             {% endcomment %}
             <select id="navTimeRange" class="form-control selectpicker">
-                <option value="all" selected="selected">全部时间</option>
-                <option value="today">今日</option>
+                <option value="all">全部时间</option>
+                {% comment %}
+                v0.9.10.1 默认: "今日" 选中 (v0.9.10 原本是 "全部时间")
+                   业务: 阿达叔叔提需求, 早上进系统看今日新工单
+                {% endcomment %}
+                <option value="today" selected="selected">今日</option>
                 <option value="week">本周</option>
                 <option value="month">本月</option>
             </select>
