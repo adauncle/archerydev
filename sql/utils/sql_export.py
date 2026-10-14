@@ -62,6 +62,50 @@ def _watermark_context(export) -> dict:
     }
 
 
+def _font_path() -> str:
+    """v0.9.8.1 (DBA-bug 41 加固) 中文字体路径. wqy-zenhei.ttc 16MB, 跟代码同目录."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(here, "fonts", "wqy-zenhei.ttc")
+
+
+def _make_watermark_png(export, wm: dict) -> bytes:
+    """v0.9.8.1 (DBA-bug 41 加固) 生成 XLSX 背景水印 PNG (PIL + wqy-zenhei.ttc).
+
+    设计:
+      - 1200x900 透明背景 PNG
+      - 文字 'Archery · 内部资料 · wf{id} · 严禁外传' 60pt 浅灰半透明
+      - 旋转 -30 度, 4 行斜铺 (覆盖整个 sheet)
+      - 用 bytes (BytesIO) 传给 openpyxl add_image (避免落临时文件)
+    """
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont
+
+    font_path = _font_path()
+    if not os.path.exists(font_path):
+        # 字体缺失 fallback: 返回空 bytes (跳过水印, 不报错, 业务方仍能拿到 XLSX)
+        logger.warning(f"[watermark] font missing: {font_path}, skip watermark")
+        return b""
+
+    W, H = 1200, 900
+    text = f"Archery · 内部资料 · wf{export.id} · 严禁外传"
+    font_size = 60
+    fill = (200, 200, 200, 90)  # 浅灰 90/255 透明 (淡到不挡数据, 但能识别)
+
+    # 透明背景 + 4 行斜水印
+    img = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+    font = ImageFont.truetype(font_path, font_size)
+    for y_offset in [0, 220, 440, 660]:
+        tmp = Image.new("RGBA", (W, 200), (255, 255, 255, 0))
+        tmp_draw = ImageDraw.Draw(tmp)
+        tmp_draw.text((20, 50), text, font=font, fill=fill)
+        rotated = tmp.rotate(-30, expand=True)
+        img.paste(rotated, (0, y_offset), rotated)
+
+    buf = BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
 def _save_csv(file_path: str, result, columns, export) -> int:
     """v0.9.8 (DBA-bug 41) 写 CSV (utf-8 + BOM) + 顶部 # 水印注释行.
 
@@ -89,7 +133,7 @@ def _save_csv(file_path: str, result, columns, export) -> int:
 
 
 def _save_xlsx(file_path: str, result, columns, export) -> int:
-    """v0.9.8 (DBA-bug 41) 写 XLSX (openpyxl) + Header/Footer + sheet 名 + 溯源列.
+    """v0.9.8.1 (DBA-bug 41 加固) 写 XLSX (openpyxl) + Header/Footer + sheet 名 + 溯源列 + 背景 PNG 水印.
 
     ## CUSTOM-MODIFIED: v0.9.8 (DBA-bug 41) XLSX 水印三件套 @ 2026-10-14 @ mavis
     ## 关联: docs/changelogs/2026-10-14_v0.9.8-sqlexport-watermark.md
@@ -97,9 +141,13 @@ def _save_xlsx(file_path: str, result, columns, export) -> int:
     ## 修法: (1) Header/Footer (打印/预览/打开都看到)
     ##       (2) sheet 名 'archery_wf{id}' (tab 标识)
     ##       (3) 溯源列 '__archery_wm__' (每行 wf{id}|{user}|{now}|{hash8}, 复制带走仍可溯源)
+    ##       (4) PNG 背景水印 (v0.9.8.1 加固: PIL + wqy-zenhei.ttc, 斜大字 'Archery · 内部资料' 铺满,
+    ##            业务方不能简单删除, 截图/打印/打开都看到斜大字背景)
     """
+    from io import BytesIO
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
+    from openpyxl.drawing.image import Image as XLImage
 
     wm = _watermark_context(export)
     user_name = export.user_name
@@ -149,6 +197,15 @@ def _save_xlsx(file_path: str, result, columns, export) -> int:
     # 溯源列窄一些 (50 chars hash 已经够)
     col_letter = ws.cell(row=1, column=wm_col_idx).column_letter
     ws.column_dimensions[col_letter].width = 50
+
+    # (4) PNG 背景水印 (v0.9.8.1 加固: 业务方一删/截图就没了 → 改斜大字背景)
+    #     PIL 生成 1200x900 透明 PNG, 含 4 行斜大字 'Archery · 内部资料 · wf{id} · 严禁外传'
+    #     add_image 锁定 A1 cell, 默认从 A1 渲染覆盖整个 sheet
+    png_bytes = _make_watermark_png(export, wm)
+    if png_bytes:
+        img = XLImage(BytesIO(png_bytes))
+        # 图片默认从 A1 (col=0, row=0) 锚定, 不需要额外 anchor
+        ws.add_image(img, "A1")
 
     wb.save(file_path)
     return os.path.getsize(file_path)
