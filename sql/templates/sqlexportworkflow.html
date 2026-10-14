@@ -27,6 +27,21 @@
             </select>
         </div>
         <div class="form-group">
+            {% comment %}
+            CUSTOM-MODIFIED: v0.9.10 sqlexport 列表加时间范围筛选 @ 2026-10-14 @ mavis
+               关联: docs/changelogs/2026-10-14_v0.9.10-sqlexport-time-range.md
+               业务: 10/14 16:23 阿达叔叔提 v0.9.9 后续需求, 加时间范围 (今日/本周/本月/全部) 快速定位新工单
+               修法: 加 navTimeRange select, 默认全部, JS queryParams 传 time_range 字符串给后端
+                     后端 sqlexport_list view 解析 today/week/month -> create_time__gte=start
+            {% endcomment %}
+            <select id="navTimeRange" class="form-control selectpicker">
+                <option value="all" selected="selected">全部时间</option>
+                <option value="today">今日</option>
+                <option value="week">本周</option>
+                <option value="month">本月</option>
+            </select>
+        </div>
+        <div class="form-group">
             <button id="btn_exportsubmit" type="button" class="btn btn-primary"
                     onclick="window.location.href='/sqlexportsubmit_v0/'">
                 <i class="fa fa-plus"></i> 新建导出工单
@@ -100,6 +115,11 @@
                     if (status !== "" && status !== null) {
                         params.status = status;
                     }
+                    // v0.9.10 时间范围筛选 — 传 time_range 字符串给后端解析
+                    var timeRange = $("#navTimeRange").val() || "all";
+                    if (timeRange !== "all") {
+                        params.time_range = timeRange;
+                    }
                     return params;
                 },
                 columns: [
@@ -142,6 +162,10 @@
             $("#navStatus").on("change", function () {
                 $('#sqlexport-list').bootstrapTable('refresh');
             });
+            // v0.9.10 时间范围下拉 onchange 监听
+            $("#navTimeRange").on("change", function () {
+                $('#sqlexport-list').bootstrapTable('refresh');
+            });
         });
 
         function escapeHtml(s) {
@@ -153,9 +177,11 @@
         // v0.9.7 (DBA-bug 39) 列表导出当前查询结果到 XLSX
         // 实战: 走 form submit POST + CSRF (跟 v0.9.5 同套路, 实战 v0.9.5 教训固化)
         // 实战: 传 status + search 同步当前过滤, 不分页 (全量导出)
+        // v0.9.10 (DBA-bug 43) 加 time_range 跟列表 1:1 一致
         function exportCurrentList() {
             var status = $("#navStatus").val() || "";
             var search = $("#sqlexport-list").bootstrapTable('getOptions').searchText || "";
+            var timeRange = $("#navTimeRange").val() || "all";
             // CSRF 从 cookie 切出来 (Django POST 必带 csrfmiddlewaretoken)
             function getCookie(name) {
                 var match = document.cookie.match(new RegExp('(^|;\\s*)(' + name + ')=([^;]*)'));
@@ -186,6 +212,14 @@
                 qInput.name = 'search';
                 qInput.value = search;
                 form.appendChild(qInput);
+            }
+            // v0.9.10 time_range 同步 (跟列表 1:1)
+            if (timeRange !== "all") {
+                var trInput = document.createElement('input');
+                trInput.type = 'hidden';
+                trInput.name = 'time_range';
+                trInput.value = timeRange;
+                form.appendChild(trInput);
             }
             document.body.appendChild(form);
             form.submit();

@@ -568,6 +568,26 @@ def sqlexport_list(request):
             queryset = queryset.filter(status=int(status_filter))
         except (TypeError, ValueError):
             pass
+    # 过滤: v0.9.10 (DBA-bug 43) 时间范围筛选
+    ## CUSTOM-MODIFIED: v0.9.10 时间范围筛选 @ 2026-10-14 @ mavis
+    ## 关联: docs/changelogs/2026-10-14_v0.9.10-sqlexport-time-range.md
+    ## 业务: 10/14 16:23 阿达叔叔提 v0.9.9 后续需求, 加时间范围 (今日/本周/本月/全部) 快速定位新工单
+    ## 修法: 读 time_range 字符串, 解析成 create_time__gte=start, 跟 status 过滤独立可叠加
+    ## 实战 (跨项目): 越界 / invalid time_range 兜底不报错, 降级到 all (实战 v0.9.10 教训固化)
+    from django.utils import timezone as _tz
+    from datetime import timedelta as _td
+    time_range = request.POST.get("time_range", "all")
+    if time_range in ("today", "week", "month"):
+        _now = _tz.now()
+        if time_range == "today":
+            _start = _now.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif time_range == "week":
+            # 本周一 00:00 (Python weekday() = 0 = 周一)
+            _start = (_now - _td(days=_now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+        elif time_range == "month":
+            # 本月 1 号 00:00
+            _start = _now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        queryset = queryset.filter(create_time__gte=_start)
     total = queryset.count()
 
     # 分页
@@ -667,6 +687,21 @@ def sqlexport_list_export(request):
             queryset = queryset.filter(status=int(status_filter))
         except (TypeError, ValueError):
             pass
+    # 时间范围过滤 (跟列表 1:1 一致) — v0.9.10 跟 sqlexport_list 同步
+    ## CUSTOM-MODIFIED: v0.9.10 时间范围筛选 @ 2026-10-14 @ mavis
+    ## 关联: docs/changelogs/2026-10-14_v0.9.10-sqlexport-time-range.md
+    from django.utils import timezone as _tz
+    from datetime import timedelta as _td
+    time_range = request.POST.get("time_range", "all")
+    if time_range in ("today", "week", "month"):
+        _now = _tz.now()
+        if time_range == "today":
+            _start = _now.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif time_range == "week":
+            _start = (_now - _td(days=_now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+        elif time_range == "month":
+            _start = _now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        queryset = queryset.filter(create_time__gte=_start)
     # search 过滤 (跟列表 1:1, 实战按 title 模糊匹配)
     search = (request.POST.get("search") or "").strip()
     if search:
