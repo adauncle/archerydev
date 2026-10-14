@@ -288,7 +288,12 @@ hr { border: none; border-top: 1px dashed #999; margin: 28px 0; }
   <li><a href="#flow">二、3 步流程总览</a></li>
   <li><a href="#step1">三、第 1 步：提交导出工单</a>
     <ul>
-      <li><a href="#step1-1">3.1 入口与按钮</a></li>
+      <li><a href="#step1-1">3.1 两个入口</a>
+        <ul>
+          <li><a href="#step1-1-1">3.1.1 入口一：左侧菜单（数据查询导出）</a></li>
+          <li><a href="#step1-1-2">3.1.2 入口二：在线查询 → 查询导出工单</a></li>
+        </ul>
+      </li>
       <li><a href="#step1-2">3.2 填写工单</a></li>
       <li><a href="#step1-3">3.3 提交后状态</a></li>
     </ul>
@@ -369,8 +374,38 @@ hr { border: none; border-top: 1px dashed #999; margin: 28px 0; }
 
 <h2 id="step1">三、第 1 步：提交导出工单</h2>
 
-<h3 id="step1-1">3.1 入口与按钮</h3>
-<p>登录 Archery 后，从左侧菜单点 <strong>SQL 审核 → 数据查询导出</strong> 进入列表页：</p>
+<h3 id="step1-1">3.1 两个入口</h3>
+<p>登录 Archery 后，<strong>创建数据导出工单</strong> 有两个入口，业务方按习惯挑一个就行，效果一样：</p>
+
+<table>
+  <tr>
+    <th>入口</th>
+    <th>路径</th>
+    <th>适合场景</th>
+  </tr>
+  <tr>
+    <td><strong>入口一</strong><br><span class="label label-info">左侧菜单</span></td>
+    <td>左侧菜单 <strong>SQL 审核</strong> → <strong>数据查询导出</strong> → 顶部 <span class="btn btn-primary">＋ 新建导出工单</span></td>
+    <td>想好要导什么，直接在工单里手写 SQL 提交</td>
+  </tr>
+  <tr>
+    <td><strong>入口二</strong><br><span class="label label-info">在线查询</span></td>
+    <td>左侧菜单 <strong>SQL 查询</strong> → <strong>在线查询</strong> → 在查询结果页点 <span class="btn btn-primary">查询导出工单</span></td>
+    <td>想先在 SQL 查询页跑一下看看数据，确认行数/字段对再导出</td>
+  </tr>
+</table>
+
+<div class="callout">
+<div class="title">怎么选？</div>
+<ul style="margin: 4px 0;">
+  <li><strong>SQL 已经想好</strong>：走入口一，3 步到位（填字段 → 提交 → 审批）</li>
+  <li><strong>SQL 不熟 / 想先看</strong>：走入口二，在在线查询页跑一下，看到结果对了再点"查询导出工单"，SQL 会自动带过去</li>
+  <li>两个入口的<strong>后续流程完全一样</strong>：研发组长审批 → 后台自动导出 → 业务方下载</li>
+</ul>
+</div>
+
+<h4 id="step1-1-1">3.1.1 入口一：左侧菜单（数据查询导出）</h4>
+<p>从左侧菜单 <strong>SQL 审核</strong> → <strong>数据查询导出</strong> 进入列表页：</p>
 
 <div class="mock-window">
   <div class="topbar">
@@ -402,6 +437,55 @@ hr { border: none; border-top: 1px dashed #999; margin: 28px 0; }
       <ul>
         <li><strong>＋ 新建导出工单</strong>（蓝）：发起一条新的导出工单</li>
         <li><strong>📥 导出当前查询</strong>（绿，<span class="label label-success">v0.9.7 新增</span>）：把当前列表查到的所有工单一键导出成 XLSX 文件，方便对账</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<h4 id="step1-1-2">3.1.2 入口二：在线查询 → 查询导出工单</h4>
+<p>从左侧菜单 <strong>SQL 查询</strong> → <strong>在线查询</strong> 进入查询页，写好 SQL 跑一下，<strong>确认结果对了</strong>再点 <span class="btn btn-primary">查询导出工单</span> 按钮：</p>
+
+<div class="mock-window">
+  <div class="topbar">
+    <div class="brand">Archery · 在线查询</div>
+    <div class="user">
+      <span>你好，李渊</span>
+      <span>🔔 待办<span class="bell">3</span></span>
+    </div>
+  </div>
+  <div class="layout">
+    <div class="sidebar">
+      <div class="group">主菜单</div>
+      <div class="item">Dashboard</div>
+      <div class="item">▸ SQL 审核</div>
+      <div class="item active">▾ SQL 查询</div>
+      <div class="item sub" style="background:#e7f0f7; color:#337ab7;"><strong>▸ 在线查询</strong></div>
+      <div class="item sub">▸ MySQL 查询</div>
+      <div class="item sub">▸ 查询历史</div>
+      <div class="item">▸ SQL 审核</div>
+    </div>
+    <div class="main">
+      <h3 style="margin: 0 0 8px 0;">在线查询</h3>
+      <div class="mb-8">
+        <span class="muted">实例:</span>
+        <span class="input" style="width:180px;">prod core · hly_accesscard</span>
+        <span class="muted">库:</span>
+        <span class="input" style="width:120px;">hly_accesscard</span>
+        <span class="btn btn-primary" style="margin-left:8px;">▶ 执行</span>
+      </div>
+      <div class="mb-8" style="font-family: monospace; background:#f7f7f7; padding:6px 8px; border-radius:4px; font-size:12px;">
+        SELECT id, ecard_no, apply_state, update_time<br>
+        FROM accesscard_cancelcardapply<br>
+        WHERE update_time &gt;= '2026-10-01'
+      </div>
+      <div class="flex-row mb-16">
+        <span class="btn btn-primary" style="background:#f0ad4e; border-color:#eea236;">📤 查询导出工单</span>
+        <span class="muted">结果: 38 行 (3.2 秒)</span>
+      </div>
+      <p class="muted">按钮说明：</p>
+      <ul>
+        <li><strong>📤 查询导出工单</strong>（橙）：把当前查询的 SQL + 实例 + 库 自动填到新建导出工单页，<strong>SQL 不用再手抄一遍</strong></li>
+        <li>弹出提单页后，继续填工单名称 / 备注 / 是否带数据 即可</li>
       </ul>
     </div>
   </div>
