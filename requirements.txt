@@ -49,12 +49,7 @@ djangorestframework-simplejwt==5.5.1
 django-filter>=22.1
 drf-spectacular==0.29.0
 pyotp==2.6.0
-## CUSTOM-MODIFIED: v0.9.8.1 (DBA-bug 41) pillow >=9.0 兼容 CentOS 7 老 freetype @ 2026-10-14 @ mavis
-## 关联: docs/changelogs/2026-10-14_v0.9.8-sqlexport-watermark.md
-## 修法: 134 dev CentOS 7 系统 libfreetype 2.8 缺 FT_Done_MM_Var symbol (PIL 12+ 要),
-##       110 prod venv 自带 freetype 6.20 (PIL 12 OK). 降 PIL 最低版本到 9.0
-##       9.x 不需 FT_Done_MM_Var symbol. 双站都能加载 wqy-zenhei.ttc.
-pillow>=9.0
+pillow>=12.2.0
 qrcode==7.3.1
 django-environ==0.13.0
 alibabacloud_dysmsapi20170525==2.0.9
