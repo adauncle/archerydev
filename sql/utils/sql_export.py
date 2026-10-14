@@ -44,9 +44,42 @@ def _export_root() -> str:
     return root
 
 
-def _save_csv(file_path: str, result, columns) -> int:
-    """写 CSV (utf-8 + BOM, Excel 友好). 复用 offlinedownload.py save_csv 风格."""
+def _watermark_context(export) -> dict:
+    """v0.9.8 (DBA-bug 41) 水印/溯源上下文. 提取给 XLSX/CSV 共用.
+
+    返回:
+      - now: 导出时间字符串 (Excel/CSV 友好格式)
+      - hash8: 8 字符随机 hash (跟文件名 hash 区分, 这里是溯源)
+      - wm_value: 溯源完整字符串 "wf{id}|{user}|{now}|{hash8}"
+    """
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    hash_value = hashlib.sha256(os.urandom(32)).hexdigest()[:8]
+    wm_value = f"wf{export.id}|{export.user_name}|{timestamp}|{hash_value}"
+    return {
+        "now": timestamp,
+        "hash8": hash_value,
+        "wm_value": wm_value,
+    }
+
+
+def _save_csv(file_path: str, result, columns, export) -> int:
+    """v0.9.8 (DBA-bug 41) 写 CSV (utf-8 + BOM) + 顶部 # 水印注释行.
+
+    ## CUSTOM-MODIFIED: v0.9.8 (DBA-bug 41) CSV 顶部加水印注释行 @ 2026-10-14 @ mavis
+    ## 关联: docs/changelogs/2026-10-14_v0.9.8-sqlexport-watermark.md
+    ## 业务: 10/14 13:48 阿达叔叔提, 查询导出文件增加水印, 避免数据泄露
+    ## 修法: 写 # 注释行 (Excel/WPS 打开会显示成第 1 行), hash 在注释里 (不每行加列)
+    """
+    wm = _watermark_context(export)
     with open(file_path, "w", newline="", encoding="utf-8-sig") as f:
+        # 顶部 1 行 # 注释 (业务方打开看到 "内部资料 · 严禁外传" 标识)
+        wm_line = (
+            f"# Archery · 内部资料 · 严禁外传 · "
+            f"wf{export.id} · {export.user_name} · "
+            f"{wm['now']} · {wm['hash8']}"
+        )
+        f.write(wm_line + "\r\n")
+        # 正常 CSV 表头 + 数据
         w = csv.writer(f, quoting=csv.QUOTE_ALL)
         if columns:
             w.writerow(columns)
@@ -55,15 +88,68 @@ def _save_csv(file_path: str, result, columns) -> int:
     return os.path.getsize(file_path)
 
 
-def _save_xlsx(file_path: str, result, columns) -> int:
-    """写 XLSX (用 openpyxl). 复用 offlinedownload.py save_xlsx 风格."""
+def _save_xlsx(file_path: str, result, columns, export) -> int:
+    """v0.9.8 (DBA-bug 41) 写 XLSX (openpyxl) + Header/Footer + sheet 名 + 溯源列.
+
+    ## CUSTOM-MODIFIED: v0.9.8 (DBA-bug 41) XLSX 水印三件套 @ 2026-10-14 @ mavis
+    ## 关联: docs/changelogs/2026-10-14_v0.9.8-sqlexport-watermark.md
+    ## 业务: 10/14 13:48 阿达叔叔提, 查询导出文件增加水印, 避免数据泄露
+    ## 修法: (1) Header/Footer (打印/预览/打开都看到)
+    ##       (2) sheet 名 'archery_wf{id}' (tab 标识)
+    ##       (3) 溯源列 '__archery_wm__' (每行 wf{id}|{user}|{now}|{hash8}, 复制带走仍可溯源)
+    """
     from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    wm = _watermark_context(export)
+    user_name = export.user_name
+    instance_name = export.instance.instance_name if export.instance else "?"
+    db_name = export.db_name or "?"
+
     wb = Workbook()
     ws = wb.active
-    if columns:
-        ws.append(columns)
+    # (2) sheet 名: archery_wf4940 (默认 'Sheet' 改掉, Excel sheet 名 ≤31 字符)
+    ws.title = f"archery_wf{export.id}"[:31]
+
+    # 数据列 + 溯源列 (__archery_wm__ 加在最右, 双下划线前缀业务方 SQL 不 select)
+    data_columns = list(columns) if columns else []
+    data_columns.append("__archery_wm__")
+    wm_col_idx = len(data_columns)
+
+    if data_columns:
+        ws.append(data_columns)
     for row in result:
-        ws.append(["" if v is None else v for v in row])
+        ws.append(["" if v is None else v for v in row] + [wm["wm_value"]])
+
+    # (1) Header / Footer (灰色 10pt, 业务方打印/预览/打开都能看到)
+    ws.oddHeader.left.text = "Archery · 内部资料 · 严禁外传"
+    ws.oddHeader.center.text = f"申请人: {user_name} · 审批人: 研发组长"
+    ws.oddHeader.right.text = f"工单 ID: wf{export.id} · 实例: {instance_name}"
+    ws.oddFooter.left.text = f"实例/库: {instance_name} / {db_name}"
+    ws.oddFooter.center.text = f"导出时间: {wm['now']}"
+    ws.oddFooter.right.text = "机密等级: 内部"
+    for header in (ws.oddHeader, ws.oddFooter):
+        for pos in ("left", "center", "right"):
+            getattr(header, pos).size = 10
+            getattr(header, pos).color = "808080"
+
+    # (3) 溯源列样式: 灰底 + 小字 (视觉干扰小, 选中复制仍能带走)
+    if ws.max_row >= 1:
+        header_cell = ws.cell(row=1, column=wm_col_idx)
+        header_cell.fill = PatternFill(
+            start_color="f0f0f0", end_color="f0f0f0", fill_type="solid"
+        )
+        header_cell.font = Font(name="Arial", size=10, color="808080", bold=True)
+        for row_idx in range(2, ws.max_row + 1):
+            cell = ws.cell(row=row_idx, column=wm_col_idx)
+            cell.fill = PatternFill(
+                start_color="fafafa", end_color="fafafa", fill_type="solid"
+            )
+            cell.font = Font(name="Arial", size=9, color="999999")
+    # 溯源列窄一些 (50 chars hash 已经够)
+    col_letter = ws.cell(row=1, column=wm_col_idx).column_letter
+    ws.column_dimensions[col_letter].width = 50
+
     wb.save(file_path)
     return os.path.getsize(file_path)
 
@@ -77,9 +163,11 @@ def _save_format_file(export, result, columns, temp_dir: str) -> str:
     file_name = f"{base}.{ext}"
     file_path = os.path.join(temp_dir, file_name)
     if ext == "csv":
-        _save_csv(file_path, result, columns)
+        ## CUSTOM-MODIFIED: v0.9.8 (DBA-bug 41) _save_csv 加 export 入参 @ 2026-10-14 @ mavis
+        _save_csv(file_path, result, columns, export)
     elif ext == "xlsx":
-        _save_xlsx(file_path, result, columns)
+        ## CUSTOM-MODIFIED: v0.9.8 (DBA-bug 41) _save_xlsx 加 export 入参 @ 2026-10-14 @ mavis
+        _save_xlsx(file_path, result, columns, export)
     else:
         raise ValueError(f"Unsupported export_format: {ext}")
     # 压缩成 zip (跟 offlinedownload.py 一致)
