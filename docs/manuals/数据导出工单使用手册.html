@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>数据导出工单使用手册</title>
+<style>
+/* ============================================================
+   白底黑字手册样式
+   ============================================================ */
+* { box-sizing: border-box; }
+body {
+  background: #fff;
+  color: #000;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+               "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 32px 28px 80px;
+  line-height: 1.75;
+  font-size: 15px;
+}
+
+/* ----- 标题 ----- */
+h1 {
+  font-size: 28px;
+  font-weight: 700;
+  border-bottom: 3px double #000;
+  padding-bottom: 12px;
+  margin-bottom: 8px;
+}
+h1 .meta { display: block; font-size: 13px; font-weight: 400; color: #555; margin-top: 8px; }
+h2 {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 40px 0 16px;
+  border-left: 6px solid #000;
+  padding-left: 12px;
+  background: #fafafa;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+h3 {
+  font-size: 17px;
+  font-weight: 700;
+  margin: 24px 0 10px;
+  border-bottom: 1px dashed #000;
+  padding-bottom: 4px;
+}
+h4 {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 16px 0 6px;
+}
+
+/* ----- 段落 / 列表 ----- */
+p { margin: 8px 0; }
+ol, ul { padding-left: 28px; }
+ol li, ul li { margin: 4px 0; }
+strong { font-weight: 700; }
+code {
+  background: #f3f3f3;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-family: Consolas, Monaco, "Courier New", monospace;
+  font-size: 13px;
+  border: 1px solid #ddd;
+}
+
+/* ----- 提示框 ----- */
+.callout {
+  border: 1.5px solid #000;
+  border-left: 8px solid #000;
+  padding: 12px 16px;
+  margin: 16px 0;
+  background: #fff;
+}
+.callout .title { font-weight: 700; margin-bottom: 4px; }
+.callout.warn { border-style: dashed; }
+.callout .icon { font-weight: 700; margin-right: 4px; }
+
+/* ----- 步骤徽章 ----- */
+.step {
+  display: inline-block;
+  width: 28px;
+  height: 28px;
+  line-height: 28px;
+  text-align: center;
+  background: #000;
+  color: #fff;
+  border-radius: 50%;
+  margin-right: 8px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+/* ----- 模拟 Archery UI 元素 ----- */
+.mock-window {
+  border: 1px solid #999;
+  border-radius: 4px;
+  margin: 18px 0;
+  overflow: hidden;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+}
+.mock-titlebar {
+  background: #f0f0f0;
+  padding: 8px 12px;
+  border-bottom: 1px solid #999;
+  font-size: 12px;
+  color: #666;
+  display: flex;
+  justify-content: space-between;
+}
+.mock-url { font-family: Consolas, monospace; }
+.mock-tabs {
+  display: flex;
+  background: #f5f5f5;
+  border-bottom: 1px solid #ddd;
+  font-size: 13px;
+}
+.mock-tab {
+  padding: 8px 16px;
+  border-right: 1px solid #ddd;
+  color: #666;
+}
+.mock-tab.active { background: #fff; color: #000; font-weight: 700; border-bottom: 2px solid #337ab7; }
+.mock-body { padding: 16px 18px; }
+
+/* 按钮 */
+.btn {
+  display: inline-block;
+  padding: 6px 14px;
+  border: 1px solid #ccc;
+  background: #fff;
+  color: #000;
+  border-radius: 3px;
+  font-size: 13px;
+  cursor: default;
+  text-decoration: none;
+}
+.btn-primary { background: #337ab7; color: #fff; border-color: #2e6da4; }
+.btn-success { background: #5cb85c; color: #fff; border-color: #4cae4c; }
+.btn-info    { background: #5bc0de; color: #fff; border-color: #46b8da; }
+.btn-warn    { background: #f0ad4e; color: #fff; border-color: #eea236; }
+.btn-danger  { background: #d9534f; color: #fff; border-color: #d43f3a; }
+.btn-default { background: #fff; color: #000; }
+.btn-xs { padding: 1px 6px; font-size: 12px; }
+
+/* 状态徽章 */
+.label {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 3px;
+  font-size: 12px;
+  color: #fff;
+  background: #777;
+}
+.label-default { background: #777; }
+.label-info    { background: #5bc0de; }
+.label-warn    { background: #f0ad4e; }
+.label-success { background: #5cb85c; }
+.label-danger  { background: #d9534f; }
+
+/* 表格 */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+  font-size: 13px;
+}
+th, td {
+  border: 1px solid #ccc;
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+th { background: #f5f5f5; font-weight: 700; }
+tr:nth-child(even) td { background: #fafafa; }
+
+/* 输入框 */
+.input {
+  display: inline-block;
+  border: 1px solid #ccc;
+  background: #fff;
+  padding: 4px 8px;
+  font-size: 13px;
+  border-radius: 3px;
+  min-width: 200px;
+  color: #000;
+}
+.select {
+  display: inline-block;
+  border: 1px solid #ccc;
+  background: #fff;
+  padding: 4px 8px;
+  font-size: 13px;
+  border-radius: 3px;
+  min-width: 140px;
+  color: #000;
+}
+.label-text { display: inline-block; min-width: 90px; font-weight: 700; }
+
+/* 顶部导航 */
+.topbar {
+  background: #2c3e50;
+  color: #fff;
+  padding: 8px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+}
+.topbar .brand { font-weight: 700; font-size: 16px; }
+.topbar .user { display: flex; align-items: center; gap: 16px; }
+.topbar .bell {
+  display: inline-block;
+  background: #e74c3c;
+  color: #fff;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+/* 左侧菜单 */
+.layout {
+  display: flex;
+  min-height: 240px;
+}
+.sidebar {
+  width: 180px;
+  background: #f5f5f5;
+  border-right: 1px solid #ddd;
+  padding: 12px 0;
+  font-size: 13px;
+}
+.sidebar .group { color: #999; font-size: 11px; padding: 8px 16px 4px; text-transform: uppercase; }
+.sidebar .item { padding: 6px 16px; color: #333; }
+.sidebar .item:hover { background: #eee; }
+.sidebar .item.active { background: #337ab7; color: #fff; font-weight: 700; }
+.sidebar .item .sub { padding-left: 14px; font-size: 12px; color: #555; }
+.main { flex: 1; padding: 16px 18px; }
+
+/* 页脚 */
+.footer {
+  margin-top: 60px;
+  padding-top: 20px;
+  border-top: 1px solid #ccc;
+  text-align: center;
+  color: #888;
+  font-size: 12px;
+}
+
+/* 工具类 */
+.toc { background: #fafafa; border: 1px solid #ddd; padding: 12px 18px; margin: 16px 0 32px; }
+.toc ul { list-style: none; padding-left: 8px; }
+.toc a { color: #000; text-decoration: none; }
+.toc a:hover { text-decoration: underline; }
+.flex-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.mb-8 { margin-bottom: 8px; }
+.mb-16 { margin-bottom: 16px; }
+.mt-8 { margin-top: 8px; }
+.mt-16 { margin-top: 16px; }
+.muted { color: #666; }
+hr { border: none; border-top: 1px dashed #999; margin: 28px 0; }
+</style>
+</head>
+<body>
+
+<h1>数据导出工单使用手册
+<span class="meta">适用 Archery v0.9.7+（含 v0.9.7.1 hotfix） · 最后更新 2026-10-14 · 内部 DBA 团队</span>
+</h1>
+
+<div class="callout">
+<div class="title">手册速读</div>
+本手册讲怎么在 Archery 平台发起"数据导出工单"、谁会审批、怎么下载结果文件。<br>
+流程是 <strong>① 提交 → ② 研发组长审批 → ③ 下载</strong> 三步，全程在浏览器里走完，不需任何命令行操作。
+</div>
+
+<div class="toc">
+<strong>目录</strong>
+<ul>
+  <li><a href="#access">一、入口速查</a></li>
+  <li><a href="#flow">二、3 步流程总览</a></li>
+  <li><a href="#step1">三、第 1 步：提交导出工单</a>
+    <ul>
+      <li><a href="#step1-1">3.1 入口与按钮</a></li>
+      <li><a href="#step1-2">3.2 填写工单</a></li>
+      <li><a href="#step1-3">3.3 提交后状态</a></li>
+    </ul>
+  </li>
+  <li><a href="#step2">四、第 2 步：研发组长审批</a>
+    <ul>
+      <li><a href="#step2-1">4.1 研发组长在哪看到待办</a></li>
+      <li><a href="#step2-2">4.2 通过 / 驳回操作</a></li>
+      <li><a href="#step2-3">4.3 业务方怎么查"谁会审我"</a></li>
+    </ul>
+  </li>
+  <li><a href="#step3">五、第 3 步：下载文件</a>
+    <ul>
+      <li><a href="#step3-1">5.1 单条下载（详情页）</a></li>
+      <li><a href="#step3-2">5.2 批量导出当前查询结果（v0.9.7 新）</a></li>
+    </ul>
+  </li>
+  <li><a href="#faq">六、常见问题</a></li>
+  <li><a href="#contacts">七、找谁问</a></li>
+</ul>
+</div>
+
+<h2 id="access">一、入口速查</h2>
+
+<table>
+  <tr>
+    <th>环境</th>
+    <th>URL</th>
+    <th>用途</th>
+  </tr>
+  <tr>
+    <td><strong>110 prod</strong>（生产）</td>
+    <td><code>http://prodarchery.ahggwl.com:9123/</code></td>
+    <td>真实业务数据，审批走真审批流，下载到本地</td>
+  </tr>
+</table>
+
+<p class="muted">登录账号用你的域账号 / LDAP 账号，跟平时办公电脑一致。superuser 账号 <code>archery</code> 仅 DBA 内部使用。</p>
+
+<h2 id="flow">二、3 步流程总览</h2>
+
+<div class="mock-window">
+<div class="mock-body" style="text-align:center; padding: 24px 12px;">
+<svg viewBox="0 0 820 100" style="width:100%; max-width:800px; height: auto;">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#000"/>
+    </marker>
+  </defs>
+  <!-- Step 1 -->
+  <rect x="20"  y="20" width="200" height="60" fill="#fff" stroke="#000" stroke-width="2"/>
+  <text x="120" y="48" text-anchor="middle" font-size="16" font-weight="700" fill="#000">① 业务方提交工单</text>
+  <text x="120" y="68" text-anchor="middle" font-size="12" fill="#555">在 Archery 网页发起</text>
+  <!-- arrow -->
+  <line x1="222" y1="50" x2="278" y2="50" stroke="#000" stroke-width="2" marker-end="url(#arrow)"/>
+  <!-- Step 2 -->
+  <rect x="290" y="20" width="200" height="60" fill="#fff" stroke="#000" stroke-width="2"/>
+  <text x="390" y="48" text-anchor="middle" font-size="16" font-weight="700" fill="#000">② 研发组长审批</text>
+  <text x="390" y="68" text-anchor="middle" font-size="12" fill="#555">申请人所在 group leader</text>
+  <!-- arrow -->
+  <line x1="492" y1="50" x2="548" y2="50" stroke="#000" stroke-width="2" marker-end="url(#arrow)"/>
+  <!-- Step 3 -->
+  <rect x="560" y="20" width="200" height="60" fill="#fff" stroke="#000" stroke-width="2"/>
+  <text x="660" y="48" text-anchor="middle" font-size="16" font-weight="700" fill="#000">③ 业务方下载</text>
+  <text x="660" y="68" text-anchor="middle" font-size="12" fill="#555">列表 / 详情页拿 XLSX</text>
+</svg>
+</div>
+</div>
+
+<div class="callout">
+<div class="title">关键节点</div>
+<ul style="margin: 4px 0;">
+  <li>工单提交后，<strong>状态 = 待审核</strong>，会出现在审批人顶部红铃铛的待办里</li>
+  <li>审批通过后，<strong>状态 = 审批通过</strong> → 后台自动开始导出 → 状态变 <strong>导出完成</strong></li>
+  <li>状态 = <strong>导出完成</strong>（绿色徽章）后才能下载文件</li>
+</ul>
+</div>
+
+<h2 id="step1">三、第 1 步：提交导出工单</h2>
+
+<h3 id="step1-1">3.1 入口与按钮</h3>
+<p>登录 Archery 后，从左侧菜单点 <strong>SQL 审核 → 数据查询导出</strong> 进入列表页：</p>
+
+<div class="mock-window">
+  <div class="topbar">
+    <div class="brand">Archery · 数据查询导出</div>
+    <div class="user">
+      <span>你好，李渊</span>
+      <span>🔔 待办<span class="bell">3</span></span>
+    </div>
+  </div>
+  <div class="layout">
+    <div class="sidebar">
+      <div class="group">主菜单</div>
+      <div class="item">Dashboard</div>
+      <div class="item active">▾ SQL 审核</div>
+      <div class="item sub">▸ SQL 提交</div>
+      <div class="item sub">▸ SQL 审核历史</div>
+      <div class="item sub" style="background:#e7f0f7; color:#337ab7;"><strong>▸ 数据查询导出</strong></div>
+      <div class="item sub">▸ DDL 任务</div>
+      <div class="item">权限申请</div>
+    </div>
+    <div class="main">
+      <h3 style="margin: 0 0 8px 0;">数据导出工单列表</h3>
+      <div class="flex-row mb-16">
+        <span class="btn btn-primary">＋ 新建导出工单</span>
+        <span class="btn btn-success">📥 导出当前查询</span>
+        <span class="muted">共 20 条</span>
+      </div>
+      <p class="muted">列表上方有两个按钮：</p>
+      <ul>
+        <li><strong>＋ 新建导出工单</strong>（蓝）：发起一条新的导出工单</li>
+        <li><strong>📥 导出当前查询</strong>（绿，<span class="label label-success">v0.9.7 新增</span>）：把当前列表查到的所有工单一键导出成 XLSX 文件，方便对账</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<h3 id="step1-2">3.2 填写工单</h3>
+<p>点 <span class="btn btn-primary">＋ 新建导出工单</span> 后，弹出提单页：</p>
+
+<div class="mock-window">
+  <div class="mock-titlebar">
+    <span>新建数据导出工单</span>
+    <span class="muted">必填项标 *</span>
+  </div>
+  <div class="mock-body">
+    <div class="mb-8"><span class="label-text">工单名称 *</span><span class="input" style="width: 380px;">线上存量佣金配置结构调整</span></div>
+    <div class="mb-8"><span class="label-text">目标实例 *</span><span class="select">ETC-本地查询 ▾</span> <span class="muted">（自动按你账号权限列出可访问实例）</span></div>
+    <div class="mb-8"><span class="label-text">目标库 *</span><span class="select">etc_biz ▾</span></div>
+    <div class="mb-8">
+      <div class="label-text">SQL 语句 *</div>
+      <div style="border: 1px solid #ccc; padding: 8px 10px; font-family: Consolas, monospace; font-size: 13px; background: #fafafa; min-height: 80px;">
+SELECT id, user_id, commission_amount, status, created_at<br>
+FROM commission_config<br>
+WHERE created_at >= '2026-01-01'<br>
+&nbsp;&nbsp;AND status IN (1, 2)<br>
+ORDER BY created_at DESC<br>
+LIMIT 5000;
+      </div>
+    </div>
+    <div class="mb-8">
+      <span class="label-text">导出格式 *</span>
+      <span class="select">XLSX (.xlsx) ▾</span>
+      <span class="muted" style="margin-left: 12px;">可选 CSV / XLSX</span>
+    </div>
+    <div class="mb-8">
+      <span class="label-text">最大行数 *</span>
+      <span class="input" style="width: 80px;">5000</span>
+      <span class="muted" style="margin-left: 8px;">（按你账号权限自动填上限，可手动调小）</span>
+    </div>
+    <div class="mb-16 muted" style="font-size: 12px;">💡 资源组、审批人已按你账号所在 group 自动选好（研发组长审批），无需手填</div>
+    <div>
+      <span class="btn btn-primary">提交工单</span>
+      <span class="btn btn-default" style="margin-left: 8px;">取消</span>
+    </div>
+  </div>
+</div>
+
+<h4>字段说明</h4>
+<table>
+  <tr><th>字段</th><th>必填</th><th>说明</th></tr>
+  <tr><td>工单名称</td><td>是</td><td>简明描述要导什么，例如"12 月会员消费明细"</td></tr>
+  <tr><td>目标实例</td><td>是</td><td>从你账号有权限访问的实例里选</td></tr>
+  <tr><td>目标库</td><td>是</td><td>选具体库名</td></tr>
+  <tr><td>SQL 语句</td><td>是</td><td>建议只 <code>SELECT</code>，不带 <code>;</code> 结尾，工单系统会跑</td></tr>
+  <tr><td>导出格式</td><td>是</td><td>XLSX（推荐）/ CSV</td></tr>
+  <tr><td>最大行数</td><td>是</td><td>默认按你权限上限填，可手动调小</td></tr>
+</table>
+
+<div class="callout warn">
+<div class="title">⚠️ SQL 编写建议</div>
+<ul>
+  <li>写完整 <code>SELECT</code>，不要只写 <code>WHERE</code> 条件</li>
+  <li>加上 <code>LIMIT</code>，避免意外全表扫描</li>
+  <li>避免 <code>SELECT *</code>，明确列出字段</li>
+  <li>大数据量（如 &gt; 10 万行）请先跟 DBA 沟通分批方案</li>
+</ul>
+</div>
+
+<div class="callout warn">
+<div class="title">⚠️ 业务描述怎么写（dba-bug 40 待修）</div>
+<ul>
+  <li>业务背景、需求来源、紧急程度 → 写在 <strong>工单名称</strong> 字段（显示在列表 / 详情页顶部）</li>
+  <li><strong>不要</strong>把业务描述写在 SQL 顶部的 <code>--</code> 注释行 —— 提单 view 会把 <code>--</code> 注释剥掉，详情页看不到（dba-bug 40 待修）</li>
+  <li>复杂业务说明 → 提交后到工单详情页"提交信息"里补完整说明</li>
+</ul>
+</div>
+
+<h3 id="step1-3">3.3 提交后状态</h3>
+<p>提交成功后，工单进入 <strong>待审核</strong> 状态，列表里能看到：</p>
+
+<div class="mock-window">
+  <div class="mock-body" style="padding: 0;">
+<table>
+  <tr>
+    <th>工单ID</th><th>工单名称</th><th>申请人</th><th>目标实例</th><th>格式</th><th>状态</th><th>创建时间</th><th>操作</th>
+  </tr>
+  <tr>
+    <td>23</td>
+    <td>线上存量佣金配置结构调整</td>
+    <td>liy（李渊）</td>
+    <td>ETC-本地查询</td>
+    <td>XLSX</td>
+    <td><span class="label label-warn">待审核</span></td>
+    <td>2026-10-14 10:42</td>
+    <td><span class="btn btn-info btn-xs">详情</span></td>
+  </tr>
+  <tr>
+    <td>22</td>
+    <td>12 月销售明细导出</td>
+    <td>wyh（王悦华）</td>
+    <td>prod core for etc</td>
+    <td>XLSX</td>
+    <td><span class="label label-success">导出完成</span></td>
+    <td>2026-10-13 16:20</td>
+    <td>
+      <span class="btn btn-info btn-xs">详情</span>
+      <span class="btn btn-success btn-xs">下载</span>
+    </td>
+  </tr>
+</table>
+  </div>
+</div>
+
+<p>状态颜色对照：</p>
+<table>
+  <tr><th>状态</th><th>徽章</th><th>含义</th></tr>
+  <tr><td>0 待审核</td><td><span class="label label-warn">待审核</span></td><td>已提交，等研发组长审批</td></tr>
+  <tr><td>1 审核中</td><td><span class="label label-info">审核中</span></td><td>多级审批流转中</td></tr>
+  <tr><td>2 审批通过</td><td><span class="label label-info">审批通过</span></td><td>已通过，等系统导出</td></tr>
+  <tr><td>3 驳回</td><td><span class="label label-danger">驳回</span></td><td>审批未通过，可看详情里的驳回原因</td></tr>
+  <tr><td>4 导出中</td><td><span class="label label-info">导出中</span></td><td>系统正在执行 SQL 写文件</td></tr>
+  <tr><td>5 导出完成</td><td><span class="label label-success">导出完成</span></td><td>✅ 文件已生成，可下载</td></tr>
+  <tr><td>6 导出失败</td><td><span class="label label-danger">导出失败</span></td><td>SQL 执行出错，详情页有错误信息</td></tr>
+</table>
+
+<h2 id="step2">四、第 2 步：研发组长审批</h2>
+
+<h3 id="step2-1">4.1 研发组长在哪看到待办</h3>
+<p>研发组长登录 Archery 后，<strong>顶部右上角的红色铃铛</strong>会有数字提示：</p>
+
+<div class="mock-window">
+  <div class="topbar">
+    <div class="brand">Archery</div>
+    <div class="user">
+      <span>你好，李组长</span>
+      <span style="font-size: 18px;">🔔<span class="bell">5</span></span>
+    </div>
+  </div>
+</div>
+
+<p>点铃铛 或 左侧菜单 <strong>数据导出</strong>，看到本组所有需要你处理的工单：</p>
+
+<div class="mock-window">
+  <div class="mock-body" style="padding: 0;">
+<table>
+  <tr>
+    <th>类型</th><th>工单</th><th>申请人</th><th>提交时间</th><th>操作</th>
+  </tr>
+  <tr>
+    <td>SQL 导出</td>
+    <td>线上存量佣金配置结构调整（ID 23）</td>
+    <td>liy（李渊）</td>
+    <td>2026-10-14 10:42</td>
+    <td>
+      <span class="btn btn-success btn-xs">通过</span>
+      <span class="btn btn-danger btn-xs">驳回</span>
+      <span class="btn btn-info btn-xs">详情</span>
+    </td>
+  </tr>
+  <tr>
+    <td>SQL 导出</td>
+    <td>10 月订单明细（ID 21）</td>
+    <td>hcl（黄春玲）</td>
+    <td>2026-10-14 09:15</td>
+    <td>
+      <span class="btn btn-success btn-xs">通过</span>
+      <span class="btn btn-danger btn-xs">驳回</span>
+      <span class="btn btn-info btn-xs">详情</span>
+    </td>
+  </tr>
+</table>
+  </div>
+</div>
+
+<h3 id="step2-2">4.2 通过 / 驳回操作</h3>
+<p>点 <span class="btn btn-info btn-xs">详情</span> 进工单详情页，能看到：</p>
+<ul>
+  <li>申请人、SQL 全文、目标实例 / 库、最大行数</li>
+  <li>历史审批记录（多级审批时显示每一级）</li>
+  <li><strong>SQL 审核结果</strong>（自动审核引擎）</li>
+</ul>
+
+<p>审完决定：</p>
+<ul>
+  <li><span class="btn btn-success btn-xs">通过</span>：进入下一步（多级审批流转 → 审批通过 → 系统开始导出）</li>
+  <li><span class="btn btn-danger btn-xs">驳回</span>：填写驳回原因（必填），工单状态变 <span class="label label-danger">驳回</span>，申请人会看到驳回原因</li>
+</ul>
+
+<div class="callout">
+<div class="title">研发组长审批重点检查（业务视角）</div>
+<ul>
+  <li><strong>业务合理性</strong>：申请人拿这个数据做什么、是不是真需要（避免不必要的数据外流）</li>
+  <li><strong>数据范围</strong>：行数是否合理（&gt; 10 万行建议打回让分批）、是否限定了时间窗口</li>
+  <li><strong>敏感字段</strong>：是否涉及手机号、身份证、密码 hash、支付信息等 — 涉及要打回脱敏或转 DBA 加严审</li>
+  <li><strong>申请人身份</strong>：是不是本组组员，外组/外包人员要特别关注</li>
+</ul>
+<p class="muted" style="margin-top: 8px;">💡 SQL 写法、索引、性能等技术细节<strong>不是研发组长的审批范围</strong>，统一让 DBA 评估。可在工单里 @DBA 让其介入。</p>
+</div>
+
+<h3 id="step2-3">4.3 业务方怎么查"谁会审我"</h3>
+<p>提交时系统会<strong>自动</strong>按下面规则选审批人：</p>
+<ol>
+  <li>看工单类型是 <code>SQL_EXPORT</code>（数据导出）</li>
+  <li>看申请人所在的 <strong>user group</strong>（不是 DBA 角色）</li>
+  <li>该 group 的 <strong>研发组长</strong>（group leader）就是审批人</li>
+</ol>
+
+<div class="callout">
+<div class="title">目前 Archery 没有 DBA 审批环节</div>
+当前的审批流配置是 <strong>各业务组研发组长</strong>，<strong>不经过 DBA</strong>。<br>
+不清楚自己属于哪个 group、或不清楚组长是谁的，可以：
+<ul>
+  <li>看 Archery 右上角"我的资料 / 我的组"</li>
+  <li>提单后看详情页"审批人"字段</li>
+  <li>问 DBA 团队确认（仅做身份确认，不参与审批）</li>
+</ul>
+</div>
+
+<h2 id="step3">五、第 3 步：下载文件</h2>
+
+<h3 id="step3-1">5.1 单条下载（详情页）</h3>
+<p>工单状态变 <span class="label label-success">导出完成</span> 后，列表里会出现绿色的 <span class="btn btn-success btn-xs">下载</span> 按钮：</p>
+
+<div class="mock-window">
+  <div class="mock-body" style="padding: 0;">
+<table>
+  <tr>
+    <th>工单ID</th><th>工单名称</th><th>申请人</th><th>状态</th><th>操作</th>
+  </tr>
+  <tr>
+    <td>22</td>
+    <td>12 月销售明细导出</td>
+    <td>wyh（王悦华）</td>
+    <td><span class="label label-success">导出完成</span></td>
+    <td>
+      <span class="btn btn-info btn-xs">详情</span>
+      <span class="btn btn-success btn-xs">下载</span>
+    </td>
+  </tr>
+</table>
+  </div>
+</div>
+
+<p>或者点详情页 → 右上角"下载结果文件"按钮：</p>
+
+<div class="mock-window">
+  <div class="mock-titlebar">
+    <span>工单详情 · ID 22 · 12 月销售明细导出</span>
+    <span><span class="btn btn-success btn-xs">下载结果文件</span></span>
+  </div>
+  <div class="mock-body">
+    <table>
+      <tr><th>工单名称</th><td>12 月销售明细导出</td></tr>
+      <tr><th>申请人</th><td>wyh（王悦华）</td></tr>
+      <tr><th>目标实例 / 库</th><td>prod core for etc / etc_sales</td></tr>
+      <tr><th>导出格式</th><td>XLSX</td></tr>
+      <tr><th>实际导出行数</th><td>5,432 行</td></tr>
+      <tr><th>文件大小</th><td>892 KB</td></tr>
+      <tr><th>状态</th><td><span class="label label-success">导出完成</span></td></tr>
+      <tr><th>审批人</th><td>研发组长-张组长（已通过）</td></tr>
+      <tr><th>完成时间</th><td>2026-10-13 16:25</td></tr>
+    </table>
+  </div>
+</div>
+
+<p>下载的文件名类似 <code>sqlexport_22_20261013_162500.xlsx</code>，含工单 ID 和完成时间戳。</p>
+
+<h3 id="step3-2">5.2 批量导出当前查询结果（v0.9.7 新）</h3>
+<p>如果你想<strong>把当前列表看到的全部工单一键导出成 XLSX</strong>（对账 / 汇报用），用这个功能：</p>
+
+<div class="mock-window">
+  <div class="mock-body">
+    <ol>
+      <li>在列表页用顶部 <strong>状态</strong>下拉过滤（例如只看过完的 → 选"导出完成"）</li>
+      <li>（可选）在 <strong>搜索框</strong> 输入关键词，进一步过滤</li>
+      <li>点 <span class="btn btn-success">📥 导出当前查询</span> 按钮</li>
+      <li>浏览器自动下载 XLSX 文件，文件名 <code>sqlexport_list_&lt;时间戳&gt;.xlsx</code></li>
+    </ol>
+    <p class="muted">⚠️ 这个导出的是<strong>工单列表</strong>（每行是一条工单），不是工单的结果文件。要拿结果文件请走 5.1 单条下载。</p>
+  </div>
+</div>
+
+<p>导出的 XLSX 含 16 列：</p>
+<table>
+  <tr><th>列</th><th>列</th><th>列</th><th>列</th></tr>
+  <tr><td>工单ID</td><td>工单名称</td><td>申请人</td><td>申请人中文名</td></tr>
+  <tr><td>工单组</td><td>目标实例</td><td>数据库</td><td>格式</td></tr>
+  <tr><td>状态</td><td>审批人</td><td>创建时间</td><td>审批通过时间</td></tr>
+  <tr><td>完成时间</td><td>文件大小</td><td>导出行数</td><td>错误信息</td></tr>
+</table>
+
+<h2 id="faq">六、常见问题</h2>
+
+<h4>Q1：提交后多久能审？</h4>
+<p>工作日 9:00–18:00 一般 <strong>1–2 小时内</strong>审完（研发组长就在你身边，响应最直接）；非工作日 / 夜间会延后到次工作日上午。可在详情页留言 @组长 加速。</p>
+
+<h4>Q2：状态停在"待审核"很久，要不要重新提？</h4>
+<p>不要重复提单（会造成多个重复工单）。在工单详情页留言 @你所在 group 的研发组长，或钉钉群"DBA 协作组"里 ping 一下。</p>
+
+<h4>Q3：导出失败怎么办？</h4>
+<p>看详情页"错误信息"字段，常见原因：</p>
+<ul>
+  <li>SQL 语法错 → 复制到查询页跑一遍 debug</li>
+  <li>表 / 字段权限不足 → 找 DBA 加权限后重新提单</li>
+  <li>实例临时不可达 → 等 5 分钟重提</li>
+  <li>超时（默认 5 分钟）→ SQL 太慢，让 DBA 看索引或缩小行数后重提</li>
+</ul>
+
+<h4>Q4：能不能直接 SELECT 整张表不要 WHERE？</h4>
+<p>不推荐，会被研发组长打回（业务合理性不充分）。如确有需要（例如表就几十行），请在工单名称 / 详情里说明原因。</p>
+
+<h4>Q5：能下到本地数据库吗？</h4>
+<p>目前只能下载 XLSX / CSV 文件到本地，不支持直接灌到本地 MySQL。如需灌库请用 <code>mysqldump</code> + 工单流程另议。</p>
+
+<h4>Q6：导出的文件含敏感信息，怎么处理？</h4>
+<p>按公司信息安全规定：</p>
+<ul>
+  <li>文件不能发群、外网、云盘</li>
+  <li>存本地加密盘或受控目录</li>
+  <li>用完即删</li>
+</ul>
+<p>涉及手机号 / 身份证 / 银行卡等敏感字段，研发组长审批会卡得严，建议走脱敏方案（如 SQL 里 <code>CONCAT(SUBSTR(mobile,1,3), '****', SUBSTR(mobile,-4))</code>）。</p>
+
+<h4>Q7：审批通过后是 DBA 帮我导出吗？</h4>
+<p>不是。Archery 后台自动执行 SQL 并写 XLSX 文件，<strong>不需要 DBA 介入</strong>。DBA 只在 SQL 出错 / 性能有问题时被找。</p>
+
+<h2 id="contacts">七、找谁问</h2>
+
+<table>
+  <tr><th>场景</th><th>联系人</th><th>方式</th></tr>
+  <tr><td>工单审批 / 谁会审我</td><td>你所在 group 的<strong>研发组长</strong></td><td>Archery 工单详情页 @组长 / 钉钉私聊</td></tr>
+  <tr><td>SQL 写法 / 索引 / 性能</td><td>DBA 团队</td><td>钉钉群"DBA 协作组" / 邮箱 dba@ahggwl.com</td></tr>
+  <tr><td>系统 bug / 异常 / 报错</td><td>DBA 团队</td><td>工单里 @DBA + 截图，群里同步</td></tr>
+  <tr><td>权限申请 / 加库 / 实例不可访问</td><td>DBA 团队</td><td>Archery 顶部"权限申请"菜单走流程</td></tr>
+  <tr><td>紧急业务（如线上故障需立刻导数据）</td><td>DBA oncall</td><td>电话：见公司通讯录</td></tr>
+</table>
+
+<div class="footer">
+本文档版本 v0.9.7.1 · 配套 Archery v0.9.7+ · 维护：DBA 团队 · 反馈请发钉钉群"DBA 协作组"
+</div>
+
+</body>
+</html>
