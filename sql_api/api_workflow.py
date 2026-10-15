@@ -218,10 +218,19 @@ class WorkflowList(generics.ListAPIView):
         ## 关联: docs/changelogs/2026-10-08-dba-bug-pure-non-alter-block-gh-ost.md
         ## 业务: 前端 disable checkbox 之后, 业务方可能直接调 API (curl / postman / 浏览器 DevTools) 绕过
         ##       后端必在 wf.enable_gh_ost=True 写入前再检查一次 SQL 是否纯非 ALTER, 不让 gh-ost 模式被滥用
+        ## CUSTOM-MODIFIED: 2026-10-15 hotfix 补 full_sql 定义 @ 2026-10-15 @ mavis
+        ## 关联: docs/changelogs/2026-10-15_dba-bug-15-hotfix-workflowlist-fullsql.md
+        ## 业务: 10/15 10:35 业务方 110 prod /submitsql/ 勾 gh-ost 提交 500 NameError 'full_sql' 未定义
+        ## 根因: 引入 commit 0255bcb (DBA-bug-15 2026-10-09) 引用 full_sql 但 WorkflowList.post() 函数体里漏定义
+        ##       (跟 ExecuteCheck.post() line 93 误共用变量名, 实际不同函数)
+        ## 修法: 从 request.data 拿 full_sql 重新定义, 跟 ExecuteCheck.post() line 93 一致
+        ##       .get('full_sql') or '' 兜底防止 serializer 字段名变更踩坑
+        ## 实战 (跨项目): 同一变量名跨函数复用是高危操作, 抽函数或每次都从 request.data 拿
         if (request.data.get("enable_ghost")
                 and getattr(settings, "CUSTOM_GH_OST_ENABLED", False)):
             from sql.extensions.ddl_gh_ost.views import _parse_all_statements
-            _na_parsed = _parse_all_statements(full_sql or "")
+            _full_sql_post = (request.data.get("full_sql") or "").strip()
+            _na_parsed = _parse_all_statements(_full_sql_post)
             _na_alter = sum(1 for s in _na_parsed if s["stmt_type"] == "ALTER")
             _na_other = sum(1 for s in _na_parsed if s["stmt_type"] not in ("ALTER", "USE", "OTHER"))
             if _na_alter == 0 and _na_other > 0:
