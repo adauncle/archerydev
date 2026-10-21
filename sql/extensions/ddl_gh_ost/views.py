@@ -435,7 +435,41 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
 
         ## CUSTOM v0: smart 模式判断大表
         is_big = False
+        ## CUSTOM-MODIFIED: DBA-bug-47 INSTANT ADD COLUMN 预判 @ 2026-10-21 @ mavis
+        ## 关联: docs/changelogs/2026-10-21_dba-bug-47-instant-add-column-native.md
+        ## 业务: 8.0.12+ 纯 ADD COLUMN 是 INSTANT 算法 (只改数据字典, 秒级, 与表大小无关)。
+        ##       让 5000 万行的表为一次秒级加列去跑 gh-ost (建 ghost 表+全量拷贝+binlog 追平+换表)
+        ##       是纯粹的资源浪费 → smart 模式下预判通过的直接走原生。
+        ## 拍板 (2026-10-21 18:51 阿达叔叔): 预判失败**一律走 gh-ost** (保守),
+        ##       注意这与上面 size_info 失败当小表的 fallback 方向**相反**, 生产 DDL 上
+        ##       "查不到就当小表" 是危险方向。
+        ## 拍板: 8.0.12+ 且 AFTER/FIRST 一律不走原生 (AFTER 在 8.0.12-8.0.28 会静默降级
+        ##       INPLACE 重写全表, 这是存储格式硬约束 —— instant column 只能追加到行尾)。
+        can_instant = False
+        instant_reason = ""
+        instant_report = None
         if gh_ost_mode == "smart":
+            try:
+                from sql.extensions.ddl_gh_ost.services.instant_add_column import (
+                    can_use_instant_add_column,
+                )
+                can_instant, instant_reason, instant_report = can_use_instant_add_column(
+                    instance=instance, db_name=db_name, table_name=table_name,
+                    alter_sql=stmt["full"],
+                )
+                logger.info(
+                    "DBA-bug-47 instant precheck: %s.%s stmt#%s can_instant=%s reason=%s",
+                    db_name, table_name, idx, can_instant, instant_reason,
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "DBA-bug-47 instant precheck 异常 %s.%s, 按保守走 gh-ost",
+                    db_name, table_name, exc_info=True,
+                )
+                can_instant = False
+                instant_reason = "预判异常，走 gh-ost（保守）"
+
+        if gh_ost_mode == "smart" and not can_instant:
             try:
                 from sql.views import _get_table_size_info
                 size_info = _get_table_size_info(
@@ -451,16 +485,32 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
                                db_name, table_name, exc_info=True)
                 # size_info 失败时 fallback 当小表处理 (避免业务方因查不到而强制走 gh-ost)
 
-        ## CUSTOM v0: 分流决策
-        if gh_ost_mode == "all_native" or (gh_ost_mode == "smart" and not is_big):
-            # 小表 / 全原生 → 加入 small_alters, 不创建 gh-ost task
-            small_alters.append({
+        ## CUSTOM-MODIFIED: DBA-bug-47 @ 2026-10-21 分流决策纳入 INSTANT 预判
+        ## 命中 INSTANT → 强制走原生, 不看表大小 (哪怕 5000 万行)
+        route_native = (
+            gh_ost_mode == "all_native"
+            or (gh_ost_mode == "smart" and can_instant)
+            or (gh_ost_mode == "smart" and not is_big)
+        )
+        if route_native:
+            # 小表 / 全原生 / INSTANT 加列 → 加入 small_alters, 不创建 gh-ost task
+            item = {
                 "statement_index": idx,
                 "db": db_name,
                 "table": table_name,
                 "alter": stmt["full"],
                 "status": "pending",  # status: pending -> running -> success/failed
-            })
+            }
+            ## CUSTOM-MODIFIED: DBA-bug-47 记录走原生的原因, 供工单页展示 + 审计
+            if gh_ost_mode == "smart" and can_instant:
+                item["route_reason"] = "instant"
+                item["route_detail"] = instant_reason
+                item["instant_report"] = instant_report
+            elif gh_ost_mode == "all_native":
+                item["route_reason"] = "all_native"
+            else:
+                item["route_reason"] = "small_table"
+            small_alters.append(item)
             continue
         # 大表 / all_ghost → 创建 gh-ost task
 
@@ -514,10 +564,24 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
                 f"全部 {total_count} 条 ALTER 走 gh-ost (含 {small_count} 条小表也走 gh-ost)"
             )
         else:  # smart
-            summary = (
-                f"smart 模式分流: {big_count} 条大表 gh-ost + {small_count} 条小表原生 "
-                f"(共 {total_count} 条 ALTER)"
+            ## CUSTOM-MODIFIED: DBA-bug-47 汇总区分 INSTANT 加列 @ 2026-10-21 @ mavis
+            _instant_cnt = sum(
+                1 for i in small_alters if i.get("route_reason") == "instant"
             )
+            _small_cnt = sum(
+                1 for i in small_alters if i.get("route_reason") == "small_table"
+            )
+            if _instant_cnt:
+                summary = (
+                    f"smart 模式分流: {big_count} 条大表 gh-ost + "
+                    f"{_instant_cnt} 条 INSTANT 快速加列 (8.0.12+ 秒级原生) + "
+                    f"{_small_cnt} 条小表原生 (共 {total_count} 条 ALTER)"
+                )
+            else:
+                summary = (
+                    f"smart 模式分流: {big_count} 条大表 gh-ost + "
+                    f"{_small_cnt} 条小表原生 (共 {total_count} 条 ALTER)"
+                )
     else:
         summary = (
             f"{len(created_tasks) - len(failed_summaries)}/{len(created_tasks)} 预检通过; "
@@ -601,9 +665,25 @@ def _trigger_native_alters(workflow):
         try:
             # 用 mysql 原生 execute 直连 ALTER (不走 GoInception)
             # engine.execute() 返回 ResultSet; ALTER 成功时 result.error 为空
+            ## CUSTOM-MODIFIED: DBA-bug-47 INSTANT 路线追加 ALGORITHM=INSTANT @ 2026-10-21
+            ## 关联: docs/changelogs/2026-10-21_dba-bug-47-instant-add-column-native.md
+            ## 业务: MySQL 默认"尽量"选 INSTANT, 但不满足条件时会**静默降级**为 INPLACE/COPY
+            ##       并继续执行 —— 看到的是"成功", 实际锁表几小时。
+            ##       显式追加后不满足条件会**立刻报错 1845/1846**, 把风险暴露在执行当场,
+            ##       而不是等业务报警。这是对预判的兜底, 不是替代。
+            _alter_sql = item["alter"]
+            if item.get("route_reason") == "instant":
+                from sql.extensions.ddl_gh_ost.services.instant_add_column import (
+                    build_instant_alter_sql,
+                )
+                _alter_sql = build_instant_alter_sql(_alter_sql)
+                logger.info(
+                    "DBA-bug-47 强制 INSTANT: wf=%s table=%s sql=%s",
+                    workflow.id, item.get("table"), _alter_sql,
+                )
             result = engine.execute(
                 db_name=item["db"],
-                sql=item["alter"],
+                sql=_alter_sql,
                 close_conn=True,
             )
             if getattr(result, "error", None):
@@ -763,17 +843,58 @@ def start(request: HttpRequest, workflow_id: int) -> JsonResponse:
     perm_resp = _require_change_perm(request, "start")
     if perm_resp is not None:
         return perm_resp
+    ## CUSTOM-MODIFIED: DBA-bug-47 需要 workflow 对象读 native_alter_results @ 2026-10-21
+    workflow = get_object_or_404(SqlWorkflow, pk=workflow_id)
     # v0: 取该工单所有 ghost task, 按 statement_index 排序, 找第一个 queued 的启动
     all_tasks = list(
         DdlGhostTask.objects.filter(
             workflow_id=workflow_id, task_type="ghost",
         ).order_by("statement_index", "id")
     )
+    ## CUSTOM-MODIFIED: DBA-bug-47 允许"无 ghost task, 只有原生 ALTER"的工单启动 @ 2026-10-21
+    ## 关联: docs/changelogs/2026-10-21_dba-bug-47-instant-add-column-native.md
+    ## 根因: 8.0.12+ 大表 ADD COLUMN 走 INSTANT 原生后, 一个工单里可能**一条 ghost task 都没有**
+    ##       (全是 native)。老代码 line 852 `if not all_tasks: return 404` 会把这类工单全挡住,
+    ##       _trigger_native_alters 永远调不到 → 特性形同虚设。
+    ##       大表加字段恰恰是最常见业务场景, 不是边缘 case。
+    ## 修法: 没有 ghost task 但有 pending 原生 ALTER 时, 跳过 ghost 启动流程, 直接跑原生。
+    _pending_native = [
+        i for i in (workflow.native_alter_results or []) if i.get("status") == "pending"
+    ]
     if not all_tasks:
+        if not _pending_native:
+            return JsonResponse({
+                "ok": False,
+                "error": "工单没有关联 ghost task，也没有待执行的原生 ALTER，请先启用 gh-ost",
+            }, status=404)
+        logger.info(
+            "DBA-bug-47: wf=%s 无 ghost task, 直接触发 %d 条原生 ALTER",
+            workflow_id, len(_pending_native),
+        )
+        _trigger_native_alters(workflow)
+        workflow.refresh_from_db()
+        _done = [
+            i for i in (workflow.native_alter_results or [])
+            if i.get("status") in ("success", "failed", "skipped")
+        ]
+        _ok = [i for i in _done if i.get("status") == "success"]
+        _fail = [i for i in _done if i.get("status") in ("failed", "skipped")]
         return JsonResponse({
-            "ok": False,
-            "error": "工单没有关联 ghost task，请先启用 gh-ost",
-        }, status=404)
+            "ok": len(_fail) == 0,
+            "status": "success" if len(_fail) == 0 else "failed",
+            "native_only": True,
+            "native_total": len(_done),
+            "native_success": len(_ok),
+            "native_failed": len(_fail),
+            "message": (
+                "全部 %d 条 ALTER 走原生 INSTANT，已完成" % len(_ok) if not _fail
+                else "%d 条原生 ALTER 失败: %s" % (
+                    len(_fail),
+                    "; ".join("%s: %s" % (i.get("table"), (i.get("errormessage") or "")[:120])
+                              for i in _fail),
+                )
+            ),
+        })
     task = next((t for t in all_tasks if t.status == "queued"), None)
     if task is None:
         return JsonResponse({
