@@ -113,6 +113,26 @@ def build_ghost_command(task, instance=None, rebuild_mode: bool = False) -> List
         "--verbose",
         # 重试
         "--default-retries=120",
+        ## CUSTOM-MODIFIED: DBA-bug 46 跳过 MySQL port 校验 @ 2026-10-21 @ mavis
+        ## 关联: docs/changelogs/2026-10-21_dba-bug-46-ghost-skip-port-validation.md
+        ## 业务: 18:17 阿达叔叔授权修 gh-ost 识别 DNS 域名问题 (DBA-bug 45 遗留项)
+        ## 根因 (群实例 / 端口转发实例, e.g. 物流-用户中心-变更 172.20.2.20):
+        ##   1. instance 配 6446 (读写端口, 路由到主库 logisticsdbm)
+        ##   2. MySQL 报 @@port=3306, gh-ost 1.1.10 严格校验 @@port == 连接port -> FATAL
+        ##   3. **port 校验失败后连带触发 "Recursively searching for replication master"**
+        ##      读 @@hostname = logisticsdbm 去做 DNS 解析
+        ##   4. logisticsdbm/logisticsdbs 是 MySQL 群内部名, 只在 DB 机器本地 /etc/hosts 有
+        ##      Archery 机器 DNS (114.114.114.114) 解析不了 -> "no such host"
+        ## 关键洞察: DNS 报错不是独立问题, 是 port 校验失败的**连带后果**.
+        ##          跳过 port 校验就根本走不到解析 hostname 那一步.
+        ## 生产实测 (110 prod dry-run, 5 组 flag 组合):
+        ##   默认 flag                                  -> rc=1 no_such_host
+        ##   --throttle-control-replicas=               -> rc=1 no_such_host (无效)
+        ##   --assume-master-host=:3306                 -> rc=1 super-read-only (3306 是只读端口)
+        ##   --assume-master-host=:6446                 -> rc=1 port 校验失败 (无效)
+        ##   --skip-port-validation (本改动)            -> rc=0 无 FATAL ✅
+        ## 安全性: 只放宽启动期一项非致命自检, 不影响行数统计/throttle/cut-over/ghost 表逻辑
+        "--skip-port-validation",
     ]
     return cmd
 
