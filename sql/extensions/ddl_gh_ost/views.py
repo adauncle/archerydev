@@ -420,9 +420,24 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
     ## 拍板: 9/16 21:42 阿达叔叔 同意 5A
     ## 业务: smart 模式按表大小自动分流; all_ghost 强制全 gh-ost; all_native 强制全原生
     gh_ost_mode = getattr(workflow, "gh_ost_mode", "smart") or "smart"
-    ## 取大表阈值 (复用 CUSTOM_BIG_TABLE_ROW_THRESHOLD / SIZE_THRESHOLD_MB)
-    row_threshold = int(getattr(settings, "CUSTOM_BIG_TABLE_ROW_THRESHOLD", 100000))
-    size_threshold_mb = int(getattr(settings, "CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB", 100))
+
+    ## CUSTOM-MODIFIED: DBA-bug-48 分流改走统一风险评估服务 @ 2026-10-21 @ mavis
+    ## 关联: docs/changelogs/2026-10-21_dba-bug-48-risk-tiered-threshold.md
+    ## 业务: 老逻辑对**所有** ALTER 用同一组阈值 (10万行/100MB), 但不同操作的原生风险
+    ##       差 3 个数量级 —— MODIFY (COPY 锁写) 和 ADD COLUMN (INSTANT 秒级) 用同一阈值。
+    ## 拍板 (2026-10-21 19:14 阿达叔叔):
+    ##   1. COPY 类   字节 >= 30MB -> gh-ost
+    ##   2. INPLACE 类 字节 >= 50MB -> gh-ost
+    ##   3. 查不到表信息/版本 -> **一律 gh-ost** (保守)
+    ## 拍板 (2026-10-21 18:51 DBA-bug-47): 8.0.12+ 纯 ADD COLUMN -> INSTANT 秒级原生,
+    ##       无视表大小; AFTER/FIRST 一律不走原生 (8.0.12-8.0.28 会静默降级 INPLACE 重写全表)。
+    ## 说明: table_risk.evaluate_ddl_risk 已完整包含 DBA-bug-47 的三重门
+    ##       (版本门 + 形态门 + 表条件门), 所以这里**不再单独跑 can_use_instant_add_column**,
+    ##       避免两套逻辑漂移。
+    from sql.extensions.ddl_gh_ost.services.table_risk import (
+        copy_threshold_mb,
+        inplace_threshold_mb,
+    )
 
     for idx, stmt in enumerate(parsed_all):
         db_name = stmt["db"] or workflow.db_name
@@ -433,67 +448,42 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
                 "error": f"第 {idx + 1} 条 ALTER 无法解析 db/table: {stmt['full'][:100]}",
             }
 
-        ## CUSTOM v0: smart 模式判断大表
-        is_big = False
-        ## CUSTOM-MODIFIED: DBA-bug-47 INSTANT ADD COLUMN 预判 @ 2026-10-21 @ mavis
-        ## 关联: docs/changelogs/2026-10-21_dba-bug-47-instant-add-column-native.md
-        ## 业务: 8.0.12+ 纯 ADD COLUMN 是 INSTANT 算法 (只改数据字典, 秒级, 与表大小无关)。
-        ##       让 5000 万行的表为一次秒级加列去跑 gh-ost (建 ghost 表+全量拷贝+binlog 追平+换表)
-        ##       是纯粹的资源浪费 → smart 模式下预判通过的直接走原生。
-        ## 拍板 (2026-10-21 18:51 阿达叔叔): 预判失败**一律走 gh-ost** (保守),
-        ##       注意这与上面 size_info 失败当小表的 fallback 方向**相反**, 生产 DDL 上
-        ##       "查不到就当小表" 是危险方向。
-        ## 拍板: 8.0.12+ 且 AFTER/FIRST 一律不走原生 (AFTER 在 8.0.12-8.0.28 会静默降级
-        ##       INPLACE 重写全表, 这是存储格式硬约束 —— instant column 只能追加到行尾)。
-        can_instant = False
-        instant_reason = ""
-        instant_report = None
+        risk_decision = None
         if gh_ost_mode == "smart":
             try:
-                from sql.extensions.ddl_gh_ost.services.instant_add_column import (
-                    can_use_instant_add_column,
+                from sql.extensions.ddl_gh_ost.services.table_risk import (
+                    evaluate_ddl_risk,
                 )
-                can_instant, instant_reason, instant_report = can_use_instant_add_column(
+                risk_decision = evaluate_ddl_risk(
                     instance=instance, db_name=db_name, table_name=table_name,
                     alter_sql=stmt["full"],
                 )
                 logger.info(
-                    "DBA-bug-47 instant precheck: %s.%s stmt#%s can_instant=%s reason=%s",
-                    db_name, table_name, idx, can_instant, instant_reason,
+                    "DBA-bug-48 risk eval: %s.%s stmt#%s risk=%s use_ghost=%s reason=%s",
+                    db_name, table_name, idx,
+                    risk_decision["risk_level"], risk_decision["use_ghost"],
+                    risk_decision["reason"],
                 )
             except Exception:  # noqa: BLE001
                 logger.warning(
-                    "DBA-bug-47 instant precheck 异常 %s.%s, 按保守走 gh-ost",
+                    "DBA-bug-48 risk eval 异常 %s.%s, 按保守走 gh-ost",
                     db_name, table_name, exc_info=True,
                 )
-                can_instant = False
-                instant_reason = "预判异常，走 gh-ost（保守）"
+                risk_decision = {
+                    "use_ghost": True, "risk_level": "unknown",
+                    "reason": "预判异常，走 gh-ost（保守）",
+                    "degraded": True, "table": table_name,
+                    "threshold_mb": 0, "threshold_source": "",
+                    "size_mb": None, "rows": None, "version": None,
+                }
 
-        if gh_ost_mode == "smart" and not can_instant:
-            try:
-                from sql.views import _get_table_size_info
-                size_info = _get_table_size_info(
-                    instance=instance, db_name=db_name, table_name=table_name,
-                )
-                if size_info and (
-                    size_info.get("rows", 0) >= row_threshold
-                    or size_info.get("size_mb", 0) >= size_threshold_mb
-                ):
-                    is_big = True
-            except Exception:  # noqa: BLE001
-                logger.warning("v0 gh-ost smart mode: _get_table_size_info failed for %s.%s",
-                               db_name, table_name, exc_info=True)
-                # size_info 失败时 fallback 当小表处理 (避免业务方因查不到而强制走 gh-ost)
-
-        ## CUSTOM-MODIFIED: DBA-bug-47 @ 2026-10-21 分流决策纳入 INSTANT 预判
-        ## 命中 INSTANT → 强制走原生, 不看表大小 (哪怕 5000 万行)
+        ## CUSTOM-MODIFIED: DBA-bug-48 @ 2026-10-21 分流决策改走风险分档
         route_native = (
             gh_ost_mode == "all_native"
-            or (gh_ost_mode == "smart" and can_instant)
-            or (gh_ost_mode == "smart" and not is_big)
+            or (gh_ost_mode == "smart" and not risk_decision["use_ghost"])
         )
         if route_native:
-            # 小表 / 全原生 / INSTANT 加列 → 加入 small_alters, 不创建 gh-ost task
+            # 全原生 / 风险评估判定可原生 -> 加入 small_alters, 不创建 gh-ost task
             item = {
                 "statement_index": idx,
                 "db": db_name,
@@ -501,19 +491,18 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
                 "alter": stmt["full"],
                 "status": "pending",  # status: pending -> running -> success/failed
             }
-            ## CUSTOM-MODIFIED: DBA-bug-47 记录走原生的原因, 供工单页展示 + 审计
-            if gh_ost_mode == "smart" and can_instant:
-                item["route_reason"] = "instant"
-                item["route_detail"] = instant_reason
-                item["instant_report"] = instant_report
-            elif gh_ost_mode == "all_native":
+            ## CUSTOM-MODIFIED: DBA-bug-48 记录分流依据, 供工单页展示 + 审计
+            if gh_ost_mode == "all_native":
                 item["route_reason"] = "all_native"
+                item["route_detail"] = "用户指定全原生模式"
             else:
-                item["route_reason"] = "small_table"
+                item["route_reason"] = risk_decision["risk_level"]
+                item["route_detail"] = risk_decision["reason"]
+                item["risk_report"] = risk_decision
             small_alters.append(item)
             continue
-        # 大表 / all_ghost → 创建 gh-ost task
 
+        # 风险评估判定走 gh-ost (大表 / INPLACE-COPY 超阈值 / all_ghost) → 创建 gh-ost task
         report = run_all_prechecks(
             workflow=workflow,
             instance=instance,
@@ -564,24 +553,29 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
                 f"全部 {total_count} 条 ALTER 走 gh-ost (含 {small_count} 条小表也走 gh-ost)"
             )
         else:  # smart
-            ## CUSTOM-MODIFIED: DBA-bug-47 汇总区分 INSTANT 加列 @ 2026-10-21 @ mavis
-            _instant_cnt = sum(
-                1 for i in small_alters if i.get("route_reason") == "instant"
+            ## CUSTOM-MODIFIED: DBA-bug-48 汇总按风险等级分档 @ 2026-10-21 @ mavis
+            ## 关联: docs/changelogs/2026-10-21_dba-bug-48-risk-tiered-threshold.md
+            _by_reason = {}
+            for _i in small_alters:
+                _k = _i.get("route_reason", "small_table")
+                _by_reason[_k] = _by_reason.get(_k, 0) + 1
+            _parts = []
+            if _by_reason.get("instant"):
+                _parts.append(f"{_by_reason['instant']} 条 INSTANT 快速加列 (8.0.12+ 秒级原生)")
+            if _by_reason.get("inplace"):
+                _parts.append(f"{_by_reason['inplace']} 条 INPLACE 小表原生 (<{inplace_threshold_mb()}MB)")
+            if _by_reason.get("copy"):
+                _parts.append(f"{_by_reason['copy']} 条 COPY 小表原生 (<{copy_threshold_mb()}MB)")
+            _other = sum(v for k, v in _by_reason.items()
+                         if k not in ("instant", "inplace", "copy"))
+            if _other:
+                _parts.append(f"{_other} 条其它原生")
+            if not _parts:
+                _parts.append(f"{small_count} 条原生")
+            summary = (
+                f"smart 风险分档: {big_count} 条走 gh-ost + "
+                f"{' + '.join(_parts)} (共 {total_count} 条 ALTER)"
             )
-            _small_cnt = sum(
-                1 for i in small_alters if i.get("route_reason") == "small_table"
-            )
-            if _instant_cnt:
-                summary = (
-                    f"smart 模式分流: {big_count} 条大表 gh-ost + "
-                    f"{_instant_cnt} 条 INSTANT 快速加列 (8.0.12+ 秒级原生) + "
-                    f"{_small_cnt} 条小表原生 (共 {total_count} 条 ALTER)"
-                )
-            else:
-                summary = (
-                    f"smart 模式分流: {big_count} 条大表 gh-ost + "
-                    f"{_small_cnt} 条小表原生 (共 {total_count} 条 ALTER)"
-                )
     else:
         summary = (
             f"{len(created_tasks) - len(failed_summaries)}/{len(created_tasks)} 预检通过; "

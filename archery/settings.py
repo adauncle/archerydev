@@ -424,6 +424,35 @@ CUSTOM_GH_OST_LOG_DIR = env(
 CUSTOM_BIG_TABLE_ROW_THRESHOLD = env("CUSTOM_BIG_TABLE_ROW_THRESHOLD", default=100000)
 CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB = env("CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB", default=100)
 
+## CUSTOM-MODIFIED: DBA-bug-48 DDL 风险分档阈值 @ 2026-10-21 @ mavis
+## 关联: docs/changelogs/2026-10-21_dba-bug-48-risk-tiered-threshold.md
+##
+## 业务: 老逻辑对**所有** ALTER 用同一组阈值 (上面那两个), 但不同操作的原生风险差
+##      3 个数量级 —— MODIFY/CONVERT 是 COPY 锁写, ADD INDEX 是 INPLACE rebuild,
+##      ADD COLUMN 在 8.0.12+ 是 INSTANT 秒级 (DBA-bug-47 已短路)。
+##      现按「操作类型 × 表字节数」分档决定走原生还是 gh-ost。
+##
+## 拍板 (2026-10-21 19:14 阿达叔叔):
+##   1. COPY 类 (MODIFY/CHANGE COLUMN, CONVERT CHARSET, ENGINE=, ROW_FORMAT=)
+##      字节 >= 30MB → gh-ost   [CUSTOM_DDL_RISK_COPY_THRESHOLD_MB]
+##   2. INPLACE 类 (ADD/DROP INDEX, ADD COLUMN..AFTER, DROP COLUMN, ADD CONSTRAINT)
+##      字节 >= 50MB → gh-ost   [CUSTOM_DDL_RISK_INPLACE_THRESHOLD_MB]
+##   3. 查不到表信息 / 版本 → **一律 gh-ost** (保守, 修正老代码"当小表"的方向错误)
+##
+## 生产实测依据 (2026-10-21 110 prod 只读):
+##   - 15 个业务实例全部 8.0.22+, 零个 5.7 → 不为 5.7 单独设阈值
+##   - 每行字节数 122B~1612B 跨度 13 倍 → 阈值主判据改**字节数**, 行数仅作展示
+##   - 字节阈值命中: >=30MB 命中 14/333 表, >=50MB 命中 10/333 表
+##
+## 一键退回旧行为: CUSTOM_DDL_RISK_BYTE_BASED=False
+CUSTOM_DDL_RISK_BYTE_BASED = env("CUSTOM_DDL_RISK_BYTE_BASED", default=True)
+CUSTOM_DDL_RISK_COPY_THRESHOLD_MB = env(
+    "CUSTOM_DDL_RISK_COPY_THRESHOLD_MB", default=30,
+)
+CUSTOM_DDL_RISK_INPLACE_THRESHOLD_MB = env(
+    "CUSTOM_DDL_RISK_INPLACE_THRESHOLD_MB", default=50,
+)
+
 if CUSTOM_GH_OST_ENABLED:
     INSTALLED_APPS += ("sql.extensions.ddl_gh_ost.apps.DdlGhOstConfig",)
 

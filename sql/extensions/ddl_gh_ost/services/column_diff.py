@@ -297,7 +297,13 @@ def _fetch_current_indexes(instance, db_name: str, table_name: str) -> dict:
         return {}
 
 
-def _build_big_table_alert(size_info: dict) -> dict:
+## CUSTOM-MODIFIED: DBA-bug-48 改走统一风险评估 @ 2026-10-21 @ mavis
+## 关联: docs/changelogs/2026-10-21_dba-bug-48-risk-tiered-threshold.md
+## 业务: 这里原来自己读阈值判断, 与 ddl_gh_ost/views.py smart 分流是两份实现, 容易漂移。
+##       现统一走 table_risk, 保证字段diff 弹窗的告警与实际分流一致。
+## 注意: 需要 alter_sql 才能判断风险等级 (COPY/INPLACE/INSTANT), 传空则退化为按字节判大表。
+def _build_big_table_alert(size_info: dict, instance=None, db_name: str = "",
+                           table_name: str = "", alter_sql: str = "") -> dict:
     """CUSTOM: 拼大表 DDL 防呆 alert 字典 (SQL 提交页 + 详情页共用).
 
     返回 dict 给前端渲染, 包含阈值 + 实际值, 跟 detail.html big_table_alert 字段一致。
@@ -305,6 +311,20 @@ def _build_big_table_alert(size_info: dict) -> dict:
     """
     if not size_info:
         return None
+    ## CUSTOM-MODIFIED: DBA-bug-48 优先走 table_risk @ 2026-10-21
+    if instance is not None and db_name and table_name:
+        try:
+            from sql.extensions.ddl_gh_ost.services.table_risk import (
+                build_big_table_alert,
+            )
+            return build_big_table_alert(
+                instance=instance, db_name=db_name, table_name=table_name,
+                alter_sql=alter_sql,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("DBA-bug-48 table_risk 失败, fallback 到旧字节判据",
+                           exc_info=True)
+    ## fallback: table_risk 不可用时保留旧行为 (行数 + 字节双阈值)
     from django.conf import settings as dj_settings
     row_threshold = int(getattr(dj_settings, "CUSTOM_BIG_TABLE_ROW_THRESHOLD", 100000))
     size_threshold_mb = int(getattr(dj_settings, "CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB", 100))
@@ -969,7 +989,11 @@ def _diff_single_table(instance, db_name: str, alter_sql: str, force_table_name:
 
     # 0.5 大表 alert 检查 (DBA-bug-3: 提前到 changes 解析之前, 让 not changes 时也能触发)
     size_info = _fetch_table_size(instance, db_name, table_name)
-    big_table_alert = _build_big_table_alert(size_info)
+    ## CUSTOM-MODIFIED: DBA-bug-48 传入 instance/alter_sql 走风险分档 @ 2026-10-21
+    big_table_alert = _build_big_table_alert(
+        size_info, instance=instance, db_name=db_name,
+        table_name=table_name, alter_sql=alter_sql,
+    )
 
     changes = _parse_alter_column_changes(alter_sql)
     # CUSTOM-MODIFIED: DBA-bug-8 索引重复判断 @ 2026-09-16 @ mavis

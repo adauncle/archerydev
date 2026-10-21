@@ -1234,26 +1234,30 @@ def detail(request, workflow_id):
             for stmt in all_alters:
                 if not stmt.get("table"):
                     continue
-                size_info = _get_table_size_info(
-                    instance=workflow_detail.instance,
-                    db_name=stmt.get("db") or workflow_detail.db_name,
-                    table_name=stmt["table"],
-                )
-                if size_info:
-                    row_threshold = int(getattr(settings, "CUSTOM_BIG_TABLE_ROW_THRESHOLD", 100000))
-                    size_threshold_mb = int(getattr(settings, "CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB", 100))
-                    if (size_info["rows"] >= row_threshold
-                            or size_info["size_mb"] >= size_threshold_mb):
-                        alert = {
-                            "table_name": stmt["table"],
-                            "rows": size_info["rows"],
-                            "size_mb": size_info["size_mb"],
-                            "row_threshold": row_threshold,
-                            "size_threshold_mb": size_threshold_mb,
-                        }
-                        big_tables.append(alert)
-                        if big_table_alert is None:
-                            big_table_alert = alert  # 兼容老字段
+                ## CUSTOM-MODIFIED: DBA-bug-48 改走统一风险评估 @ 2026-10-21 @ mavis
+                ## 关联: docs/changelogs/2026-10-21_dba-bug-48-risk-tiered-threshold.md
+                ## 业务: 老代码在这里自己读阈值判断, 与 ddl_gh_ost/views.py 的 smart 分流
+                ##       是**两份独立实现**, 容易漂移 (DBA-bug 47 加 INSTANT 短路时这两边
+                ##       就已经不同步了)。现统一调 table_risk.build_big_table_alert,
+                ##       保证"页面红色告警"与"实际分流"永远一致。
+                try:
+                    from sql.extensions.ddl_gh_ost.services.table_risk import (
+                        build_big_table_alert,
+                    )
+                    alert = build_big_table_alert(
+                        instance=workflow_detail.instance,
+                        db_name=stmt.get("db") or workflow_detail.db_name,
+                        table_name=stmt["table"],
+                        alter_sql=stmt["full"],
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.warning("DBA-bug-48 big_table_alert failed: %s.%s",
+                                   stmt.get("db"), stmt["table"], exc_info=True)
+                    alert = None
+                if alert:
+                    big_tables.append(alert)
+                    if big_table_alert is None:
+                        big_table_alert = alert  # 兼容老字段
             # DBA-bug-9.5: 检测非 ALTER
             non_alter_stmts = _detect_non_alter(sql_text)
         except Exception:  # noqa: BLE001
