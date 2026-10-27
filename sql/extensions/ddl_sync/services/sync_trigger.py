@@ -172,12 +172,25 @@ def _extract_table_name(sql_content: str) -> str:
 def _should_sync(pair: DdlSyncPair, table_name: str) -> bool:
     """根据 pair.sync_mode + DdlSyncTable sync_type 判定是否要同步.
 
-    sync_mode=blacklist (默认 R1): 业务库全同步, 显式排除
-      → DdlSyncTable(sync_type='blacklist', table_name=t) 存在 = 不同步 (返 False)
-      → 其他 = 同步 (返 True)
-    sync_mode=whitelist: DBA 显式选要同步的
-      → DdlSyncTable(sync_type='whitelist', table_name=t) 存在 = 同步 (返 True)
-      → 其他 = 不同步 (返 False)
+    ## CUSTOM-MODIFIED: DBA-bug-49 白名单成为真正的同步范围 @ 2026-10-27 @ mavis
+    ## 关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
+    ##
+    ## 业务 (10/27 17:58 wf#5020 -> 镜像工单 wf#5021 目标库无表失败):
+    ##   老逻辑 (blacklist 模式): "不在黑名单 = 要同步", **白名单条目一条都不生效**
+    ##   → DBA 在「同步表清单」里配的白名单是死条目, 页面又把它和黑名单混在一起展示
+    ##   → DBA 误判 "没配 = 不同步", 实际 "没配 = 同步"
+    ##   → 源库新表 (历史库没有的) 照样生成镜像工单 -> 执行必然失败
+    ##   根因 1 (黑名单语义) + 根因 2 (目标库无表) 双重叠加
+    ##
+    ## 新逻辑 (两种模式统一, 2026-10-27 18:05 阿达叔叔拍板 "让白名单真正生效"):
+    ##   1. 在黑名单    -> 不同步  (显式排除, 优先级最高)
+    ##   2. 不在白名单  -> 不同步  (★ 核心变化: 清单成为真正的同步范围)
+    ##   3. 在白名单    -> 同步    (显式确认)
+    ##
+    ## 兼容性 (生产实测 2026-10-27):
+    ##   19 个库对里 17 个行为完全不变, 总同步量只减少 16 张表;
+    ##   白名单表 100% 在目标库存在 (1098/1098), 白/黑名单冲突 0 条。
+    ##   pair.sync_mode 保留但不再影响判定结果 (blacklist / whitelist 行为一致)。
     """
     # CUSTOM-MODIFIED: 修 D10 演练发现 UnboundLocalError @ 2026-09-02 @ mavis
     # 关联: docs/changelogs/2026-09-02_ddl-sync-w2-d10-drill.md
@@ -185,18 +198,72 @@ def _should_sync(pair: DdlSyncPair, table_name: str) -> bool:
     from ..models import DdlSyncTable
     if not table_name:
         return False
-    if pair.sync_mode == "blacklist":
-        # 黑名单模式: 在黑名单 = 排除, 不在 = 同步
-        in_blacklist = DdlSyncTable.objects.filter(
-            pair=pair, table_name=table_name, sync_type="blacklist"
-        ).exists()
-        return not in_blacklist
-    else:
-        # 白名单模式: 在白名单 = 同步, 不在 = 排除
-        in_whitelist = DdlSyncTable.objects.filter(
-            pair=pair, table_name=table_name, sync_type="whitelist"
-        ).exists()
-        return in_whitelist
+    # 1. 黑名单优先 (显式排除)
+    if DdlSyncTable.objects.filter(
+        pair=pair, table_name=table_name, sync_type="blacklist"
+    ).exists():
+        return False
+    # 2. 必须显式在白名单里才同步 (DBA-bug-49: 清单 = 同步范围)
+    return DdlSyncTable.objects.filter(
+        pair=pair, table_name=table_name, sync_type="whitelist"
+    ).exists()
+
+
+# ===== 目标库表存在性预检 (DBA-bug-49) =====
+
+def _target_table_exists(pair: DdlSyncPair, table_name: str) -> tuple:
+    """查目标历史库有没有这张表。
+
+    ## CUSTOM-MODIFIED: DBA-bug-49 新增 @ 2026-10-27 @ mavis
+    ## 关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
+    ##
+    ## 业务: 历史库是定期归档的快照, 源库新表在历史库**不存在**。
+    ##       这类表做 DDL 同步, 生成的镜像工单 100% 失败
+    ##       (10/27 wf#5021: "表 'hly_whitebar.deduct_way_change_record' 不存在")。
+    ##       历史库同步的前提是**两边有对应的表**, 所以要先确认目标库有这张表。
+    ##
+    ## Returns:
+    ##   (exists: bool, reason: str)
+    ##   - (True,  "")            目标库有这张表, 可以同步
+    ##   - (False, "目标历史库无此表...")  目标库没这张表, 跳过
+    ##   - (False, "查目标库失败...")      查不动 (连不上/权限不足), 保守跳过
+    """
+    if not table_name:
+        return False, "表名为空, 跳过同步"
+    try:
+        import pymysql
+        ti = pair.target_instance
+        user, password = ti.get_username_password()
+        conn = pymysql.connect(
+            host=ti.host, port=ti.port, user=user, password=password,
+            database=pair.target_db, connect_timeout=5, autocommit=True,
+            charset="utf8mb4",
+        )
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT TABLE_NAME FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s AND TABLE_TYPE='BASE TABLE'",
+                    (pair.target_db, table_name),
+                )
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        if row:
+            return True, ""
+        return False, (
+            "目标历史库 %s.%s 无此表 (源库有/历史库无), 跳过同步"
+            % (pair.target_db, table_name)
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "ddl_sync: 查目标库表存在性失败 pair=%s db=%s table=%s: %s",
+            pair.id, pair.target_db, table_name, exc,
+        )
+        return False, (
+            "查目标历史库 %s.%s 失败 (%s), 保守跳过同步"
+            % (pair.target_db, table_name, str(exc)[:120])
+        )
 
 
 # ===== transform_rule 转换 (Phase 3 简化版) =====
@@ -386,6 +453,46 @@ def workflow_passed_handler(sender, instance, created, **kwargs):
                 )
 
             # 5.3 没 kept ALTER → 不创建镜像工单 (但已写 skipped history, 给 DBA 排查)
+            if not kept_alters:
+                continue
+
+            ## CUSTOM-MODIFIED: DBA-bug-49 目标库表存在性预检 @ 2026-10-27 @ mavis
+            ## 关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
+            ## 业务: 历史库是定期归档的快照, 源库新表在历史库**不存在**。
+            ##       这类表生成镜像工单后执行必然失败 (10/27 wf#5021 实例:
+            ##       "表 'hly_whitebar.deduct_way_change_record' 不存在")。
+            ##       历史库同步的前提是**两边有对应的表**, 所以生成工单前先确认。
+            ## 修法: 目标库没这张表 → 不生成镜像工单, 记 skipped + 明确原因。
+            ##       查不动 (连不上/权限不足) → 同样跳过 (保守: 不能确认就不生成)。
+            ## BUGFIX (10/27 E2E 抓到): 初版写成 `kept_alters, target_missing_alters = [], []`,
+            ##       先把 kept_alters 清空再 for 遍历 → 遍历空列表 → kept 永远为空
+            ##       → `if not kept_alters: continue` → **一个镜像工单都不会生成** (100% 静默失效)。
+            ##       修法: 用新变量 still_kept 收集, 最后再赋回 kept_alters。
+            target_missing_alters = []
+            still_kept = []
+            for alter in kept_alters:
+                _exists, _reason = _target_table_exists(pair, alter["table"])
+                if _exists:
+                    still_kept.append(alter)
+                else:
+                    target_missing_alters.append((alter, _reason))
+            kept_alters = still_kept
+
+            for alter, _reason in target_missing_alters:
+                DdlSyncHistory.objects.create(
+                    pair=pair,
+                    source_workflow=instance,
+                    table_name=alter["table"],
+                    ddl_text=alter["full"],
+                    sync_status="skipped",
+                    error_message=_reason,
+                    finished_at=timezone.now(),
+                )
+                logger.info(
+                    "ddl_sync: 目标库无此表, 跳过同步 pair=%s table=%s: %s",
+                    pair.id, alter["table"], _reason,
+                )
+
             if not kept_alters:
                 continue
 

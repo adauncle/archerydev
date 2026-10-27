@@ -177,6 +177,16 @@ def pair_detail(request, pair_id):
         tables_page_obj = tables_paginator.get_page(1)
     tables = tables_page_obj.object_list
 
+    ## CUSTOM-MODIFIED: DBA-bug-49 传同步范围实际生效数给模板 @ 2026-10-27 @ mavis
+    ## 关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
+    ## 业务: 老页面把白/黑名单条目混在一起展示, 不说明哪个在生效 →
+    ##       DBA 误判 "没配 = 不同步" (实际 blacklist 模式是 "没配 = 同步"),
+    ##       10/27 wf#5021 误生成镜像工单就是这么来的。
+    ##       现在白名单才是同步范围, 页面必须把这一点说明白。
+    _all_tables = pair.tables.all()
+    effective_whitelist_count = _all_tables.filter(sync_type="whitelist").count()
+    effective_blacklist_count = _all_tables.filter(sync_type="blacklist").count()
+
     # 同步历史 tab - D33 改: 加分页 (每页 HISTORY_PER_PAGE 条)
     HISTORY_PER_PAGE = 20
     history_qs = pair.history.select_related("source_workflow", "target_workflow").order_by("-created_at")
@@ -227,6 +237,9 @@ def pair_detail(request, pair_id):
         "tables_per_page_choices": TABLES_PER_PAGE_CHOICES,
         "sync_type_filter": sync_type_filter,  # D38 续 3 server-side filter
         "search_filter": search_filter,  # D38 续 3 server-side filter
+        # CUSTOM-MODIFIED: DBA-bug-49 同步范围生效数 @ 2026-10-27
+        "effective_whitelist_count": effective_whitelist_count,
+        "effective_blacklist_count": effective_blacklist_count,
         "history": history,
         "history_count": history_count,
         "history_page_obj": history_page_obj,
