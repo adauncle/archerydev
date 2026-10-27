@@ -92,12 +92,15 @@
   <label>关键词:</label>
   <input type="text" name="keyword" value="{{ keyword }}" placeholder="名称 / 业务库 / 历史库" style="width: 200px;">
 
-  <label>同步模式:</label>
-  <select name="sync_mode">
-    <option value="">全部</option>
-    <option value="blacklist" {% if sync_mode_filter == "blacklist" %}selected{% endif %}>黑名单 (默认)</option>
-    <option value="whitelist" {% if sync_mode_filter == "whitelist" %}selected{% endif %}>白名单</option>
-  </select>
+  {% comment %}
+  CUSTOM-MODIFIED: DBA-bug-50 删掉「同步模式」筛选下拉 @ 2026-10-27 @ mavis
+  关联: docs/changelogs/2026-10-27_dba-bug-50-pair-list-count-fanout-and-sync-scope-display.md
+  原因: DBA-bug-49 之后 sync_mode 已完全不参与判定 (两种模式行为一致),
+        生产的 19 个库对全是 blacklist -> DBA 选「白名单」会筛出 0 条, 反而加深误解。
+        字段和编辑页保留不动, 以后要恢复按模式区分随时可用。
+  注意: 必须用 {% comment %} 不用 {# #} —— Django 的 {# #} 只支持单行,
+        多行 {# #} 会被当普通文本原样渲染到页面上 (DBA-bug-50 实战踩坑)。
+  {% endcomment %}
 
   <label>状态:</label>
   <select name="enabled">
@@ -122,7 +125,7 @@
         <th>名称</th>
         <th>源 (业务库)</th>
         <th>目标 (历史库)</th>
-        <th>同步模式</th>
+        <th>同步范围</th>
         <th>状态</th>
         <th>同步表数</th>
         <th>历史数</th>
@@ -147,9 +150,14 @@
           <div class="ddlsync-db">{{ pair.target_db }}</div>
         </td>
         <td>
-          <span class="ddlsync-badge {{ pair.sync_mode }}">
-            {% if pair.sync_mode == "blacklist" %}黑名单 (默认){% else %}白名单{% endif %}
-          </span>
+          {% comment %}
+          CUSTOM-MODIFIED: DBA-bug-50 同步模式 badge 改真实语义 @ 2026-10-27 @ mavis
+          关联: docs/changelogs/2026-10-27_dba-bug-50-pair-list-count-fanout-and-sync-scope-display.md
+          原因: DBA-bug-49 之后 sync_mode 不参与判定, 显示「黑名单 (默认)」会让 DBA
+                以为白名单不生效 —— 正是 10/27 wf#5021 误生成工单的认知根源。
+          {% endcomment %}
+          <span class="ddlsync-badge whitelist" title="白名单里的表会同步, 黑名单显式排除, 清单外不同步">白名单为准</span>
+          <div class="ddlsync-db">清单 {{ pair.list_table_total }} · 排除 {{ pair.list_blacklist_count }}</div>
         </td>
         <td>
           {% if pair.enabled %}
@@ -158,8 +166,8 @@
           <span class="ddlsync-badge disabled">禁用</span>
           {% endif %}
         </td>
-        <td>{{ pair.table_count|default:0 }}</td>
-        <td>{{ pair.history_count|default:0 }}</td>
+        <td title="白名单里真正会同步到历史库的表数">{{ pair.sync_table_count }}</td>
+        <td>{{ pair.list_history_count }}</td>
         <td>{{ pair.created_by.username|default:pair.created_by }}</td>
         <td>{{ pair.created_at|date:"Y-m-d H:i" }}</td>
         <td>
@@ -174,7 +182,7 @@
       {% empty %}
       <tr>
         <td colspan="11" style="text-align: center; padding: 40px; color: #909399;">
-          {% if keyword or sync_mode_filter or enabled_filter %}
+          {% if keyword or enabled_filter %}
             没有匹配的库对, <a href="{% url 'ddl_sync:pair_list' %}" class="ddlsync-link">清空筛选</a>
           {% else %}
             暂无库对配置, {% if perms.ddl_sync.add_ddlsyncpair %}<a href="{% url 'ddl_sync:pair_create' %}" class="ddlsync-link">新建一个</a>{% else %}请联系 DBA{% endif %}
@@ -191,19 +199,19 @@
 <nav aria-label="分页" style="margin-top: 20px; display: flex; justify-content: center;">
   <ul class="pagination" style="display: flex; gap: 4px; list-style: none; padding: 0;">
     {% if page_obj.has_previous %}
-    <li><a href="?page={{ page_obj.previous_page_number }}&keyword={{ keyword }}&sync_mode={{ sync_mode_filter }}&enabled={{ enabled_filter }}" class="ddlsync-link" style="padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 4px;">‹ 上一页</a></li>
+    <li><a href="?page={{ page_obj.previous_page_number }}&keyword={{ keyword }}&enabled={{ enabled_filter }}" class="ddlsync-link" style="padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 4px;">‹ 上一页</a></li>
     {% endif %}
 
     {% for num in page_obj.paginator.page_range %}
     {% if page_obj.number == num %}
     <li><span style="padding: 6px 12px; background: #409EFF; color: #fff; border-radius: 4px;">{{ num }}</span></li>
     {% else %}
-    <li><a href="?page={{ num }}&keyword={{ keyword }}&sync_mode={{ sync_mode_filter }}&enabled={{ enabled_filter }}" class="ddlsync-link" style="padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 4px;">{{ num }}</a></li>
+    <li><a href="?page={{ num }}&keyword={{ keyword }}&enabled={{ enabled_filter }}" class="ddlsync-link" style="padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 4px;">{{ num }}</a></li>
     {% endif %}
     {% endfor %}
 
     {% if page_obj.has_next %}
-    <li><a href="?page={{ page_obj.next_page_number }}&keyword={{ keyword }}&sync_mode={{ sync_mode_filter }}&enabled={{ enabled_filter }}" class="ddlsync-link" style="padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 4px;">下一页 ›</a></li>
+    <li><a href="?page={{ page_obj.next_page_number }}&keyword={{ keyword }}&enabled={{ enabled_filter }}" class="ddlsync-link" style="padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 4px;">下一页 ›</a></li>
     {% endif %}
   </ul>
 </nav>

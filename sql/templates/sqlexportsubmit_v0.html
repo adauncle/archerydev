@@ -1,12 +1,16 @@
 {% extends "base.html" %}
 
-{# CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 2026-10-09 @ mavis
-   关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
-   业务: v0-alpha 只建了 SqlExportWorkflow 表 + sqlexportsubmit_create POST 端点, 缺创建页 form
-         v0.1 起新增 /sqlexportsubmit_v0/ 路径, 接收 GET URL 参数预填 (instance_name/db_name/max_rows/sql_base64)
-         form 提交走 POST /sqlexportsubmit_create/ (v0-alpha 端点 + max_rows 参数)
-         上游老 /sqlexportsubmit/ (34KB 模板) 保留不破坏 bookmark
-   风格: 跟 sqlexportworkflow_detail.html 一致 (Bootstrap 3 panel + table + btn + label) #}
+{% comment %}
+CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 2026-10-09 @ mavis
+关联: docs/changelogs/2026-10-09_v0-sql-export-v0.1-query-export-button.md
+业务: v0-alpha 只建了 SqlExportWorkflow 表 + sqlexportsubmit_create POST 端点, 缺创建页 form
+      v0.1 起新增 /sqlexportsubmit_v0/ 路径, 接收 GET URL 参数预填 (instance_name/db_name/max_rows/sql_base64)
+      form 提交走 POST /sqlexportsubmit_create/ (v0-alpha 端点 + max_rows 参数)
+      上游老 /sqlexportsubmit/ (34KB 模板) 保留不破坏 bookmark
+风格: 跟 sqlexportworkflow_detail.html 一致 (Bootstrap 3 panel + table + btn + label)
+注意: 本段原为多行 {# #} 注释, Django 的单行注释语法不支持跨行, 整段会被当普通文本
+      原样渲染到页面上 (DBA-bug-50 实战踩坑) -> 已改为 comment 标签。
+{% endcomment %}
 
 {% block content %}
 <div class="container-fluid" style="margin-top: 10px;">

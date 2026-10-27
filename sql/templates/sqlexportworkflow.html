@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 
-{# CUSTOM-MODIFIED: v0-delta 重写数据导出工单列表页 @ 2026-10-09 @ mavis
-   关联: docs/changelogs/2026-10-09_v0-sql-export-workflow-delta.md
-   业务: 老的 sqlexportworkflow.html JS 拉 /sqlworkflow_list/ (SqlWorkflow 列表), 业务方看不到 SqlExportWorkflow 数据
-         阿达叔叔 134 dev 验证截图"没有找到匹配的记录" 根因
-   修法: JS 改拉 /sqlexport_list/ (新 API), 字段适配 SqlExportWorkflow 7 状态机 #}
+{% comment %}
+CUSTOM-MODIFIED: v0-delta 重写数据导出工单列表页 @ 2026-10-09 @ mavis
+关联: docs/changelogs/2026-10-09_v0-sql-export-workflow-delta.md
+业务: 老的 sqlexportworkflow.html JS 拉 /sqlworkflow_list/ (SqlWorkflow 列表), 业务方看不到 SqlExportWorkflow 数据
+      134 dev 验证截图"没有找到匹配的记录" 根因
+修法: JS 改拉 /sqlexport_list/ (新 API), 字段适配 SqlExportWorkflow 7 状态机
+注意: 本段原为多行 {# #} 注释, Django 的单行注释语法不支持跨行, 整段会被当普通文本
+      原样渲染到页面上 (DBA-bug-50 实战踩坑) -> 已改为 comment 标签。
+{% endcomment %}
 
 {% block content %}
     <!-- 自定义操作按钮-->

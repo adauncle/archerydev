@@ -89,21 +89,24 @@ def pair_list(request):
     """
     # 搜索 + 过滤
     keyword = request.GET.get("keyword", "").strip()
-    sync_mode_filter = request.GET.get("sync_mode", "").strip()
     enabled_filter = request.GET.get("enabled", "").strip()
 
-    qs = DdlSyncPair.objects.select_related("source_instance", "target_instance", "created_by").annotate(
-        table_count=Count("tables"),
-        history_count=Count("history"),
-    )
+    ## CUSTOM-MODIFIED: DBA-bug-50 去掉跨关系 Count 聚合 + 去掉 sync_mode 筛选 @ 2026-10-27 @ mavis
+    ## 关联: docs/changelogs/2026-10-27_dba-bug-50-pair-list-count-fanout-and-sync-scope-display.md
+    ##
+    ## 1) 老代码 annotate(Count("tables"), Count("history")) 会在**同一个 JOIN** 里跨两张表,
+    ##    两边行互相笛卡尔积 -> Count 全被放大成「清单数 × 历史数」。
+    ##    生产实测 pair#1: 607 × 18 = 10926, 页面两列都显示 10926 (真实值 607 / 18)。
+    ##    修法: 改用三条**独立 grouped 查询**在 view 里组 dict, 从根上避开跨关系 JOIN。
+    ## 2) sync_mode 在 DBA-bug-49 之后已完全不参与判定 (两种模式行为一致),
+    ##    列表页那个筛选下拉筛不出东西 (生产 19 个库对全是 blacklist), 移除。
+    qs = DdlSyncPair.objects.select_related("source_instance", "target_instance", "created_by").order_by("id")
     if keyword:
         qs = qs.filter(
             Q(name__icontains=keyword) |
             Q(source_db__icontains=keyword) |
             Q(target_db__icontains=keyword)
         )
-    if sync_mode_filter:
-        qs = qs.filter(sync_mode=sync_mode_filter)
     if enabled_filter == "true":
         qs = qs.filter(enabled=True)
     elif enabled_filter == "false":
@@ -114,10 +117,38 @@ def pair_list(request):
     page_number = request.GET.get("page", 1)
     page_obj = paginator.get_page(page_number)
 
+    # 清单构成 (按 pair_id 分组)
+    table_stats = {
+        r["pair_id"]: r
+        for r in DdlSyncTable.objects.values("pair_id").annotate(
+            total=Count("id"),
+            whitelist=Count("id", filter=Q(sync_type="whitelist")),
+            blacklist=Count("id", filter=Q(sync_type="blacklist")),
+        )
+    }
+    # 历史同步条数 (按 pair_id 分组)
+    history_stats = {
+        r["pair_id"]: r["n"]
+        for r in DdlSyncHistory.objects.values("pair_id").annotate(n=Count("id"))
+    }
+    # 白/黑名单冲突 (同一张表在白名单和黑名单各有一条) -> 黑名单优先, 这些表实际不同步
+    conflict_stats = {}
+    for r in (DdlSyncTable.objects.values("pair_id", "table_name")
+              .annotate(n=Count("id")).filter(n__gt=1)):
+        conflict_stats[r["pair_id"]] = conflict_stats.get(r["pair_id"], 0) + 1
+
+    for pair in page_obj:
+        st = table_stats.get(pair.id, {})
+        conflict = conflict_stats.get(pair.id, 0)
+        pair.list_table_total = st.get("total", 0)
+        pair.list_blacklist_count = st.get("blacklist", 0)
+        # ★ 真正会同步到历史库的表数 = 白名单数 - 白黑冲突数
+        pair.sync_table_count = max(st.get("whitelist", 0) - conflict, 0)
+        pair.list_history_count = history_stats.get(pair.id, 0)
+
     context = {
         "page_obj": page_obj,
         "keyword": keyword,
-        "sync_mode_filter": sync_mode_filter,
         "enabled_filter": enabled_filter,
         "total_count": paginator.count,
     }
@@ -177,15 +208,10 @@ def pair_detail(request, pair_id):
         tables_page_obj = tables_paginator.get_page(1)
     tables = tables_page_obj.object_list
 
-    ## CUSTOM-MODIFIED: DBA-bug-49 传同步范围实际生效数给模板 @ 2026-10-27 @ mavis
-    ## 关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
-    ## 业务: 老页面把白/黑名单条目混在一起展示, 不说明哪个在生效 →
-    ##       DBA 误判 "没配 = 不同步" (实际 blacklist 模式是 "没配 = 同步"),
-    ##       10/27 wf#5021 误生成镜像工单就是这么来的。
-    ##       现在白名单才是同步范围, 页面必须把这一点说明白。
-    _all_tables = pair.tables.all()
-    effective_whitelist_count = _all_tables.filter(sync_type="whitelist").count()
-    effective_blacklist_count = _all_tables.filter(sync_type="blacklist").count()
+    ## CUSTOM-MODIFIED: DBA-bug-50 移除 effective_* 变量 @ 2026-10-27 @ mavis
+    ## 关联: docs/changelogs/2026-10-27_dba-bug-50-pair-list-count-fanout-and-sync-scope-display.md
+    ## 业务: DBA-bug-49 加的「同步范围说明」alert 由产品负责人拍板**不需要展示**, 模板已删。
+    ##       这两个变量没有模板消费了, 一并移除 (别留没人用的 context)。
 
     # 同步历史 tab - D33 改: 加分页 (每页 HISTORY_PER_PAGE 条)
     HISTORY_PER_PAGE = 20
@@ -237,9 +263,6 @@ def pair_detail(request, pair_id):
         "tables_per_page_choices": TABLES_PER_PAGE_CHOICES,
         "sync_type_filter": sync_type_filter,  # D38 续 3 server-side filter
         "search_filter": search_filter,  # D38 续 3 server-side filter
-        # CUSTOM-MODIFIED: DBA-bug-49 同步范围生效数 @ 2026-10-27
-        "effective_whitelist_count": effective_whitelist_count,
-        "effective_blacklist_count": effective_blacklist_count,
         "history": history,
         "history_count": history_count,
         "history_page_obj": history_page_obj,

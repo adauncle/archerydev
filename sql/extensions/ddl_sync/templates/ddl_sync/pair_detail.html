@@ -129,9 +129,7 @@
 <div class="ddlsync-detail-header">
   <div class="ddlsync-detail-name">
     {{ pair.name }}
-    <span class="ddlsync-badge ddlsync-badge-{{ pair.sync_mode }}">
-      {% if pair.sync_mode == "blacklist" %}黑名单 (默认){% else %}白名单{% endif %}
-    </span>
+    <span class="ddlsync-badge ddlsync-badge-whitelist" title="白名单里的表会同步, 黑名单显式排除, 清单外不同步">白名单为准</span>
     {% if pair.enabled %}
     <span class="ddlsync-badge ddlsync-badge-enabled">启用</span>
     {% else %}
@@ -174,7 +172,7 @@
       <div class="ddlsync-basic-grid">
         <div><label>配对名</label><span>{{ pair.name }}</span></div>
         <div><label>启用状态</label><span>{% if pair.enabled %}<span class="ddlsync-badge ddlsync-badge-enabled">启用</span>{% else %}<span class="ddlsync-badge ddlsync-badge-disabled">禁用</span>{% endif %}</span></div>
-        <div><label>同步模式</label><span>{% if pair.sync_mode == "blacklist" %}<span class="ddlsync-badge ddlsync-badge-blacklist">黑名单 (默认)</span> - 业务库全同步, 显式排除{% else %}<span class="ddlsync-badge ddlsync-badge-whitelist">白名单</span> - DBA 显式选要同步的{% endif %}</span></div>
+        <div><label>同步范围</label><span><span class="ddlsync-badge ddlsync-badge-whitelist">白名单为准</span> - 白名单里的表会同步, 黑名单显式排除, 清单外不同步</span></div>
         <div><label>创建人</label><span>{{ pair.created_by.username|default:pair.created_by }}</span></div>
         <div><label>创建时间</label><span>{{ pair.created_at|date:"Y-m-d H:i" }}</span></div>
         <div><label>更新时间</label><span>{{ pair.updated_at|date:"Y-m-d H:i" }}</span></div>
@@ -198,21 +196,14 @@
   <!-- tab 2: 同步表清单 -->
   <div class="tab-pane fade" id="tab-tables">
     <div class="ddlsync-tab-pane">
-      {# CUSTOM-MODIFIED: DBA-bug-49 同步范围语义说明 @ 2026-10-27 @ mavis
-         关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
-         业务: 老页面把白/黑名单混在一起展示且不说明哪个生效, DBA 误判 "没配 = 不同步",
-               10/27 wf#5021 误生成镜像工单就是这么来的。现在白名单才是同步范围, 必须说明白。 #}
-      <div class="alert alert-info" style="font-size: 12px; padding: 10px 14px; margin-bottom: 12px;">
-        <strong>同步范围说明：</strong>
-        只有<strong>白名单</strong>里的 {{ effective_whitelist_count }} 张表会同步到历史库；
-        <strong>黑名单</strong>里的 {{ effective_blacklist_count }} 张表被排除；
-        <strong>清单里没有的表一律不同步</strong>。
-        <br>
-        <span style="color: #666;">
-          另：即使在白名单里，若目标历史库<strong>没有对应的表</strong>，也不会生成镜像工单
-          （历史库同步的前提是两边有对应的表）。
-        </span>
-      </div>
+      {% comment %}
+      CUSTOM-MODIFIED: DBA-bug-50 删掉「同步范围说明」alert @ 2026-10-27 @ mavis
+      关联: docs/changelogs/2026-10-27_dba-bug-50-pair-list-count-fanout-and-sync-scope-display.md
+      原因: 产品负责人 2026-10-27 18:46 拍板这一行不需要展示。
+            同步范围的语义改由详情页「库对详情 -> 同步范围」那一行说明。
+      注意: 必须用 {% comment %} 不用 {# #} —— Django 的 {# #} 只支持单行,
+            多行 {# #} 会被当普通文本原样渲染到页面上 (DBA-bug-50 实战踩坑)。
+      {% endcomment %}
       <h5>同步表清单 (共 {{ table_count }} 张{% if tables_paginator.num_pages > 1 %}, 第 {{ tables_page_obj.number }}/{{ tables_paginator.num_pages }} 页{% endif %})</h5>
       <div class="ddlsync-table-toolbar">
         {# D38 续 3: server-side filter - form GET 提交, 搜索/筛选条件持久化到 URL #}
