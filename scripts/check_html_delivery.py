@@ -9,12 +9,16 @@
   - 零外网资源引用 (<link>/<script> 的 href/src)
   - 身份标识黑名单
   - 组件齐全性
-注: "待办类内容黑名单" 是**对外稿**专用; 本次是内部实施规划,
-    明确包含待决策项, 故不适用 —— 在这里显式声明, 不静默跳过。
+  - 待办类内容黑名单 (决策已拍板后启用; "待启动" 是**刻意状态**, 白名单放行)
 """
 import io
 import re
 import sys
+
+try:                                  # Windows 控制台默认 cp936, 中文会乱码
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
 
 path = sys.argv[1]
 html = io.open(path, "r", encoding="utf-8").read()
@@ -81,6 +85,11 @@ REQUIRED = {
     "datasource_id": 1,
     "instancepermission": 0,
     "SysConfig": 0,
+    # 决策落地后的新增内容 (2026-10-28)
+    "runbook": 3,
+    "已选": 2,
+    "待启动": 1,
+    "已砍掉": 1,
 }
 for kw, minimum in REQUIRED.items():
     n = html.count(kw)
@@ -105,8 +114,15 @@ for b in BANNED_ID:
         err("命中身份标识黑名单: %r" % b)
 print("[5] 身份标识: %d 项黑名单均未命中 -> OK" % len(BANNED_ID))
 
-# ---------- 6. 待办类内容 (对外稿专用, 内部规划不适用) ----------
-print("[6] 待办类内容: **本次不适用** (内部实施规划, 明确含待决策项, 显式声明不静默跳过)")
+# ---------- 6. 待办类内容 ----------
+# 决策已全部拍板 (2026-10-28), 本文稿不该再留"待拍板/待评审"这类悬空项。
+# 白名单: "待启动" 是**刻意状态**(Phase 0 决策为暂不执行), 不是遗留待办。
+PENDING_BAN = ["TODO", "TBD", "FIXME", "待拍板", "待评审", "待定", "待补充", "待完善"]
+for p in PENDING_BAN:
+    if p in html:
+        err("命中待办类内容黑名单: %r" % p)
+print("[6] 待办类内容: %d 项黑名单均未命中 (白名单放行 '待启动' = 刻意状态) -> OK"
+      % len(PENDING_BAN))
 
 # ---------- 7. 组件齐全性 ----------
 COMPONENTS = {

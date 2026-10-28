@@ -192,6 +192,8 @@ svg{max-width:100%}
 .opt{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;display:flex;flex-direction:column;gap:8px;transition:transform .2s,box-shadow .2s,border-color .2s}
 .opt:hover{transform:translateY(-2px);box-shadow:0 8px 20px -6px rgba(0,0,0,.08)}
 .opt.rec{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+.opt.sel{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft);background:linear-gradient(180deg,var(--primary-soft) 0%,var(--card) 42%)}
+.opt.dim{opacity:.52}
 .opt-h{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .opt-t{font-size:14px;font-weight:600;color:var(--ink)}
 .opt-b{font-size:12.5px;color:var(--ink-2);margin:0}
@@ -228,7 +230,7 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
       <a href="#s3">路线图</a>
       <a href="#s4">Phase 0</a>
       <a href="#s5">风险</a>
-      <a href="#s6">待拍板</a>
+      <a href="#s6">决策落地</a>
     </nav>
   </div>
 </div>
@@ -243,6 +245,13 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
       <strong>可行性验证</strong>从未执行。两个月过去，RaccoonX 换了三个版本，
       所有"它能做什么"的说法还停留在两个月前的假设里。
     </p>
+    <div class="callout gate" style="margin:18px 0 0">
+      <strong>决策已拍板（2026-10-28）：</strong>
+      闭环 <strong>C · 只做展示</strong>（Phase 3 工单联动砍掉）·
+      范围 <strong>A · 只做巡检</strong> ·
+      Phase 0 <strong>暂不执行</strong>，六步执行步骤已写成 runbook 备好待命。
+      <strong>连带一条硬约束：Phase 0 没跑完，Phase 1 不许开工。</strong> 详见第 6 节。
+    </div>
     <div class="stats">
       <div class="stat">
         <div class="stat-n">10</div>
@@ -272,7 +281,7 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
         <li><a href="#s3">实施路线</a></li>
         <li><a href="#s4">Phase 0 明细</a></li>
         <li><a href="#s5">风险登记</a></li>
-        <li><a href="#s6">两个待拍板</a></li>
+        <li><a href="#s6">决策落地</a></li>
       </ol>
     </aside>
     <div class="toc-mobile">
@@ -282,7 +291,7 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
         <li><a href="#s3">实施路线</a></li>
         <li><a href="#s4">Phase 0 明细</a></li>
         <li><a href="#s5">风险登记</a></li>
-        <li><a href="#s6">两个待拍板</a></li>
+        <li><a href="#s6">决策落地</a></li>
       </ol>
     </div>
 
@@ -513,10 +522,10 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
 
             <!-- 边界提示 -->
             <rect x="452" y="196" width="284" height="52" rx="10" fill="#fdf3f3" stroke="rgba(176,99,103,.28)"/>
-            <text x="466" y="216" font-size="12" fill="#b06367" font-weight="600">⚠ 边界待拍板</text>
-            <text x="466" y="233" font-size="11" fill="#7c7a72">RaccoonX 自带工单闭环 + SQL 审核</text>
+            <text x="466" y="216" font-size="12" fill="#2f6f5e" font-weight="600">✓ 决策 C · 只做展示</text>
+            <text x="466" y="233" font-size="11" fill="#7c7a72">不接工单闭环 · 复制 SQL 是唯一落地通道</text>
           </svg>
-          <figcaption>Archery 只做"发现 · 展示 · 落地"，巡检引擎交给 RaccoonX；工单闭环归属见第 6 节</figcaption>
+          <figcaption>Archery 只做"发现 · 展示"，巡检引擎交给 RaccoonX；按决策 C 不接工单闭环，落地靠复制 SQL</figcaption>
         </figure>
       </section>
 
@@ -530,9 +539,9 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
 
         <ol class="timeline" style="margin-top:22px">
           <li class="gate">
-            <div class="tl-t">Phase 0 · 门槛验证 <span class="tag tag-warn">生死线</span><span class="tag tag-mute">0.5~1 天</span></div>
+            <div class="tl-t">Phase 0 · 门槛验证 <span class="tag tag-warn">生死线</span><span class="tag tag-mute">待启动</span></div>
             <p class="tl-d">134 dev 装 RaccoonX 源码（裸机 systemd，不用 Docker）→ 配 1 个 MySQL 数据源 → AI 关闭跑一次巡检 → <strong>用 8/19 那条 50 万行全表扫描验证能不能给出"建议加索引"</strong> → 实测 4 个 API 端点抄下真实契约</p>
-            <div class="tl-b">产出：<code class="mono">docs/designs/2026-10-28_raccoonx-api-probe.md</code> + 一次"做 / 不做"拍板</div>
+            <div class="tl-b">状态：<strong>决策"暂不执行"</strong>，六步已写成可照做的 runbook 存进仓库 → <code class="mono">docs/plans/2026-10-28-raccoonx-phase0-runbook.md</code></div>
           </li>
           <li>
             <div class="tl-t">Phase 1 · 最小闭环 <span class="tag tag-mute">3~5 天</span></div>
@@ -545,9 +554,9 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
             <div class="tl-b">验证：DBA 配 cron → 到点真跑 → 钉钉真收到日报</div>
           </li>
           <li>
-            <div class="tl-t">Phase 3 · 工单闭环 <span class="tag tag-gold">待拍板</span><span class="tag tag-mute">不定</span></div>
-            <p class="tl-d">巡检"建议加索引" → 一键转成 Archery DDL 工单（走现有审批 + gh-ost 无锁变更）</p>
-            <div class="tl-b">等 Phase 1 真有人用起来之后再评估，不预先排期</div>
+            <div class="tl-t">Phase 3 · 工单闭环 <span class="tag tag-mute">已砍掉</span><span class="tag tag-mute">决策 C</span></div>
+            <p class="tl-d">不做巡检 → 工单的联动，也不接 RaccoonX 自带的工单闭环</p>
+            <div class="tl-b">"两套工单打架"的风险随之消失；代价是落地通道收窄为"复制 SQL"，Phase 1 的复制交互必须做扎实</div>
           </li>
         </ol>
       </section>
@@ -566,7 +575,7 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
             <tr><td class="mono">0.1</td><td>134 dev 装 RaccoonX 源码（Python 3.10 venv + systemd + <code class="mono">archery</code> 用户，装 <code class="mono">/opt/raccoonx/</code>）</td><td>5003 端口起来</td><td><span class="tag tag-mute">环境</span></td></tr>
             <tr><td class="mono">0.2</td><td>RaccoonX Web UI 配 1 个 MySQL 数据源（134 dev 自己的库）</td><td>测试连接通过</td><td><span class="tag tag-mute">环境</span></td></tr>
             <tr><td class="mono">0.3</td><td>跑一次全库巡检，<strong>AI 模式关闭</strong>（8/19 数据出境教训）</td><td>拿到 Word 报告</td><td><span class="tag tag-mute">环境</span></td></tr>
-            <tr style="background:var(--warn-soft)"><td class="mono">0.4</td><td><strong>业务验证</strong>：用 8/19 那条 <code class="mono">WHERE create_time &gt;= '...'</code> 的 50 万行全表扫描，看报告里有没有"建议加 idx_xxx 索引"</td><td><strong style="color:var(--warn)">给不出 → 整个项目停</strong></td><td><span class="tag tag-warn">生死线</span></td></tr>
+            <tr style="background:var(--warn-soft)"><td class="mono">0.4</td><td><strong>业务验证</strong>：用 8/19 那条 <code class="mono">WHERE create_time &gt;= '...'</code> 的 50 万行全表扫描，看报告里有没有"建议加 idx_xxx 索引"</td><td><strong style="color:var(--warn)">按 A/B/C/D 四结局矩阵判定，C/D → 停</strong></td><td><span class="tag tag-warn">生死线</span></td></tr>
             <tr><td class="mono">0.5</td><td>用 <code class="mono">curl</code> 实测 4 个 API 端点，把真实 payload / 返回结构抄下来</td><td>填掉设计稿全部假设</td><td><span class="tag tag-ok">契约</span></td></tr>
             <tr><td class="mono">0.6</td><td>确认三件事：健康分是否存在、巡检怎么指定库、<code class="mono">db_name</code> 字段叫什么</td><td>出结论</td><td><span class="tag tag-ok">契约</span></td></tr>
           </tbody>
@@ -578,12 +587,25 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
           8/19 SOAR 跑那条 SQL 给了 100 分 + OK，但<strong>没给任何加索引建议</strong> ——
           业务要的恰恰是这个。RaccoonX 如果也给不出来，那它对咱们就是又一台"装上了但没用"的工具，
           应该像 SQLAdvisor 一样被否掉，改走 v0.4.1 慢 SQL 索引解析路线。
+          <strong>具体怎么判 → 看下面那条的四结局矩阵。</strong>
+        </div>
+
+        <div class="callout gate" style="margin-top:12px">
+          <strong>当前状态：待启动（2026-10-28 决策"先不装"）。</strong>
+          六步的执行步骤已写成可逐步照做的 runbook，每步都带命令、判定标准和回滚方式 ——
+          <code class="mono">docs/plans/2026-10-28-raccoonx-phase0-runbook.md</code>。
+          届时只动 134 dev（新增 <code class="mono">/opt/raccoonx/</code> 目录、一个 systemd 服务、占用 5003 端口），
+          <strong>不碰 110 prod</strong>，且完全可逆。
         </div>
 
         <div class="callout" style="margin-top:12px">
-          <strong>需要点头的动作：</strong>
-          0.1 会在 134 dev 新增 <code class="mono">/opt/raccoonx/</code> 目录、一个 systemd 服务、占用 5003 端口。
-          <strong>只动 134 dev，不碰 110 prod。</strong>
+          <strong>⚠ 本 runbook 修正了 8/21 设计稿的一个模型错误：</strong>
+          8/21 定的生死线是"拿那条 50 万行全表扫描 SQL 走一遍，看报告里有没有建议加索引"，
+          但 <strong>RaccoonX 是"巡检数据库"的工具，不是"审一条 SQL"的工具</strong>（那是 SOAR 的形态）。
+          所以生死线必须拆成两问 —— ① 库级能不能发现"缺索引" ② 能不能对具体 SQL 给加索引建议 ——
+          对应 <strong>A / B / C / D 四种结局</strong>。
+          <strong>结局 C、D 必须认账停手</strong>，不能降标准硬上 Phase 1。
+          完整判定矩阵见 runbook 第 1 节。
         </div>
       </section>
 
@@ -601,7 +623,7 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
             <tr>
               <td><strong>给不出"加索引"建议</strong></td>
               <td><span class="tag tag-warn">极高</span></td>
-              <td>Phase 0 第 0.4 步验证，给不出就停</td>
+              <td>Phase 0 第 0.4 步按 A/B/C/D 四结局矩阵判定，<strong>C、D 结局直接停</strong></td>
               <td>8/19 SQLAdvisor / SOAR 双双"装上但没用"</td>
             </tr>
             <tr>
@@ -629,10 +651,16 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
               <td>本规划偏差 3</td>
             </tr>
             <tr>
-              <td>两套工单体系打架</td>
-              <td><span class="tag tag-gold">中</span></td>
-              <td>Phase 3 开工前必须先拍板边界</td>
+              <td>~~两套工单体系打架~~</td>
+              <td><span class="tag tag-ok">已消除</span></td>
+              <td>决策 C 砍掉 Phase 3，不接 RaccoonX 工单闭环 —— 没有第二个审批入口</td>
               <td>第 6 节决策点 ①</td>
+            </tr>
+            <tr>
+              <td><strong>Phase 0 未执行 → API 契约仍是 8/21 的假设值</strong></td>
+              <td><span class="tag tag-warn">高</span></td>
+              <td><strong>Phase 1 开工前必须先跑完 Phase 0</strong>（runbook 已备）；客户端做字段缺失降级不崩</td>
+              <td>本规划偏差 1/2/3 都是拿 README 推的，不是实测</td>
             </tr>
             <tr>
               <td>110 prod 上线 migration 风险</td>
@@ -653,52 +681,103 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
 
       <!-- ======== 6 决策 ======== -->
       <section id="s6">
-        <div class="sec-head"><span class="sec-num">06</span><h2>两个需要拍板的决策</h2></div>
+        <div class="sec-head"><span class="sec-num">06</span><h2>决策落地：三个拍板 + 连锁影响</h2></div>
         <p class="lead-para">
-          这两件事会改变施工方案，剩下所有细节我可以直接定 —— 只有方向需要你拍。
+          2026-10-28 三个方向全部拍完。落选项已按拍板结果标注，
+          <strong>每一处连锁影响都会改到后面的施工细节</strong> —— 这节是 Phase 1 开工前要照着改的清单。
         </p>
 
-        <h3>决策一 · 巡检发现的风险，闭环在哪一边做？</h3>
+        <h3>决策一 · 巡检发现的风险，闭环在哪一边做？ → <span class="tag tag-ok">已选 C</span></h3>
         <p style="font-size:13px;color:var(--muted);margin-bottom:12px">
           RaccoonX 自带工单闭环（诊断一键生成工单 → 审批 → 执行 → 快照 → 回滚），
           Archery 也有 SQL 工单 + 审批 + gh-ost。两者重叠，必须选一条主线。
         </p>
         <div class="card-grid g3">
-          <div class="opt rec">
-            <div class="opt-h"><span class="opt-t">A · 收进 Archery</span><span class="tag tag-ok">推荐</span></div>
+          <div class="opt dim">
+            <div class="opt-h"><span class="opt-t">A · 收进 Archery</span><span class="tag tag-mute">未选</span></div>
             <p class="opt-b">Archery 只做"发现 + 展示 + 复制 SQL"，Phase 3 做"一键转 Archery DDL 工单"，走现有审批 + gh-ost 无锁变更</p>
             <p class="opt-l">单一工单体系，审批流 / 权限 / 审计全打通</p>
           </div>
-          <div class="opt">
-            <div class="opt-h"><span class="opt-t">B · 交给 RaccoonX</span></div>
+          <div class="opt dim">
+            <div class="opt-h"><span class="opt-t">B · 交给 RaccoonX</span><span class="tag tag-mute">未选</span></div>
             <p class="opt-b">巡检在 RaccoonX 跑，RaccoonX 自己闭环，Archery 只做入口跳转</p>
             <p class="opt-l">改动最小，但两套工单并存，Archery 的 gh-ost 用不上</p>
           </div>
-          <div class="opt">
-            <div class="opt-h"><span class="opt-t">C · 只做展示</span></div>
+          <div class="opt sel">
+            <div class="opt-h"><span class="opt-t">C · 只做展示</span><span class="tag tag-ok">已选</span></div>
             <p class="opt-b">Phase 3 都不做，先看用户认不认巡检结论</p>
-            <p class="opt-l">最快见效，但闭环断在"人肉复制 SQL"</p>
+            <p class="opt-l">最快见效；一次性砍掉"两套工单打架"这个风险；不写第二套审批逻辑</p>
           </div>
         </div>
 
-        <h3 style="margin-top:30px">决策二 · 接入范围</h3>
+        <h3 style="margin-top:30px">决策二 · 接入范围 → <span class="tag tag-ok">已选 A</span></h3>
         <div class="card-grid g2">
-          <div class="opt rec">
-            <div class="opt-h"><span class="opt-t">A · 只做巡检</span><span class="tag tag-ok">推荐</span></div>
+          <div class="opt sel">
+            <div class="opt-h"><span class="opt-t">A · 只做巡检</span><span class="tag tag-ok">已选</span></div>
             <p class="opt-b">任务列表 / 详情 / 一键巡检 / 定时 / 趋势看板 —— 一个场景做透，验证价值后再扩</p>
-            <p class="opt-l">监控大屏随时能加一条 iframe，但它不解决"巡检结论怎么落地"</p>
+            <p class="opt-l">不嵌监控大屏、不做 iframe 入口、不做 SSO 跳转；RaccoonX 只当后端引擎，对用户不可见</p>
           </div>
-          <div class="opt">
-            <div class="opt-h"><span class="opt-t">B · 巡检 + 监控大屏</span></div>
+          <div class="opt dim">
+            <div class="opt-h"><span class="opt-t">B · 巡检 + 监控大屏</span><span class="tag tag-mute">未选</span></div>
             <p class="opt-b">把 RaccoonX 实时监控大屏 iframe 嵌进 Archery</p>
             <p class="opt-l">成本低但首屏重，且属于"看监控"不是"管工单"</p>
           </div>
         </div>
 
+        <h3 style="margin-top:30px">决策三 · Phase 0 什么时候执行 → <span class="tag tag-gold">待启动</span></h3>
+        <div class="card" style="margin-top:10px">
+          <dl class="kv">
+            <dt>结论</dt><dd><strong>暂不执行</strong> —— 决策人明确"先不装，等另行安排"</dd>
+            <dt>执行步骤</dt><dd>已写成可逐步照做的 runbook：<code class="mono">docs/plans/2026-10-28-raccoonx-phase0-runbook.md</code>（六步各带命令、判定标准、回滚方式）</dd>
+            <dt>动哪台机器</dt><dd>只动 <strong>134 dev</strong>（新增 <code class="mono">/opt/raccoonx/</code> + 一个 systemd 服务 + 5003 端口），<strong>不碰 110 prod</strong></dd>
+            <dt>写不写代码</dt><dd>一行业务代码都不写</dd>
+            <dt>可逆性</dt><dd>完全可逆 —— 卸载脚本见 runbook 第 10 节，删干净即回到今天的状态</dd>
+          </dl>
+        </div>
+
+        <h3 style="margin-top:30px">连锁影响清单（Phase 1 开工前照着改）</h3>
+        <div class="tbl-wrap" style="margin-top:10px">
+        <table>
+          <thead>
+            <tr><th style="width:300px">影响</th><th style="width:96px">方向</th><th>具体怎么改</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>"两套工单体系打架"风险</td>
+              <td><span class="tag tag-ok">消失</span></td>
+              <td>不接 RaccoonX 工单闭环，也没有第二个审批入口 —— 这条风险从登记表里划掉</td>
+            </tr>
+            <tr>
+              <td>巡检结论的落地通道</td>
+              <td><span class="tag tag-warn">收窄</span></td>
+              <td><strong>只剩"复制 SQL"</strong>。它从附赠功能升级为 Phase 1 的核心交互：一键复制 + 可编辑 + 必须保留 finding 原文 / 规则名 / 严重级别 + 旁边给"提工单"文字提示（指向现有 SQL 上线工单入口，<strong>不做自动联动</strong>）</td>
+            </tr>
+            <tr>
+              <td>Phase 1 工期</td>
+              <td><span class="tag tag-gold">微升</span></td>
+              <td>原方案不含复制细节，现在要做成正经交互；但相对原 Phase 3（工单联动）仍省 3~5 天</td>
+            </tr>
+            <tr>
+              <td>不需要实现的</td>
+              <td><span class="tag tag-ok">减法</span></td>
+              <td>Archery 侧工单创建 API、finding → SQLWorkflow 映射、gh-ost 联动触发</td>
+            </tr>
+            <tr>
+              <td>Phase 0 未执行</td>
+              <td><span class="tag tag-warn">新增约束</span></td>
+              <td><strong>Phase 1 开工前必须先跑完 Phase 0。</strong>规划纠正的 3 处偏差全是拿 README 推的、不是实测的；更糟的是写完才发现巡检给不出"建议加索引"，那 3~5 天全白搭。<strong>Phase 0 是"要不要做"的判定，Phase 1 是"怎么做"</strong></td>
+            </tr>
+          </tbody>
+        </table>
+        </div>
+
         <div class="callout gate" style="margin-top:22px">
-          <strong>我的建议：A + A。</strong>
-          把巡检引擎交给 RaccoonX，把"结论怎么落地"留在 Archery —— 这才叫接入 Archery 管理，
-          而不是多了一个跳转链接。范围上先只做巡检，让业务先看到价值。
+          <strong>为什么"先不装"不是拖延：</strong>
+          8/21 到今天两个月，Archery 从 v0.5.0-alpha 走到了 v0.9.x，
+          RaccoonX 从 v26.8.15.0 迭代到 v26.10.27.1（默认分支也从 master 变成了 main）。
+          <strong>现在所有关于"它能做什么"的说法，都还是两个月前从 README 推出来的假设值</strong> ——
+          与其再写十页设计稿，不如装上跑一次。
+          但决策人既然选了暂缓，那就把执行步骤备好，等什么时候要跑，一条命令就能起来。
         </div>
       </section>
 
@@ -707,9 +786,10 @@ figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
           <div>详细设计稿 · <a href="../designs/2026-08-21_raccoonx-integration-design.md">2026-08-21_raccoonx-integration-design.md</a></div>
           <div>8/19 业务痛点原文 · <a href="../changelogs/2026-08-19_110prod-soar-install.md">2026-08-19_110prod-soar-install.md</a></div>
           <div>规划全文 · <a href="2026-10-28-raccoonx-integration-plan.md">2026-10-28-raccoonx-integration-plan.md</a></div>
+          <div>Phase 0 执行 runbook · <a href="2026-10-28-raccoonx-phase0-runbook.md">2026-10-28-raccoonx-phase0-runbook.md</a></div>
           <div>RaccoonX 官网 · <a href="http://dbcheck.top/">dbcheck.top</a></div>
         </div>
-        <p style="margin-top:14px">本文档为内部实施规划，含待决策项。字体与资源全部本地加载，零外网依赖。</p>
+        <p style="margin-top:14px">本文档为内部实施规划，三个决策已拍板并落地。字体与资源全部本地加载，零外网依赖。</p>
       </div>
 
     </main>
