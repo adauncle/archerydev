@@ -1,0 +1,1252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RaccoonX 接入 Archery · 详细设计 v2</title>
+<style>
+:root{
+  --bg:#f7f5f0; --card:#fff; --ink:#14171e; --ink-2:#3d4250; --muted:#7c7a72;
+  --line:#e9e3d6; --line-soft:#f2eee5; --cream:#fffdf8;
+  --primary:#2f6f5e; --primary-soft:#eef4f1;
+  --warn:#b06367; --warn-soft:#fdf3f3;
+  --gold:#8a6a2f; --gold-soft:#fbf5e6;
+  --font-serif:"DM Serif Display","Songti SC","STSong","SimSun",Georgia,serif;
+  --font-sans:"Outfit","PingFang SC","Microsoft YaHei","Hiragino Sans GB",system-ui,sans-serif;
+  --font-mono:"JetBrains Mono","Cascadia Mono",Consolas,"Courier New",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-sans);font-size:15px;line-height:1.75;-webkit-font-smoothing:antialiased}
+
+/* ---------- 顶栏 ---------- */
+.topbar{background:#fffdf9;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:50}
+.topbar-in{max-width:1024px;margin:0 auto;padding:0 24px;display:flex;align-items:center;gap:18px;height:52px}
+.topbar-brand{font-family:var(--font-mono);font-size:12.5px;color:var(--primary);letter-spacing:.06em;white-space:nowrap}
+.topbar nav{display:flex;gap:2px;flex-wrap:wrap;margin-left:auto}
+.topbar nav a{color:var(--ink-2);text-decoration:none;font-size:12.5px;padding:5px 8px;border-radius:5px;white-space:nowrap}
+.topbar nav a:hover{background:var(--primary-soft);color:var(--primary)}
+
+.wrap{max-width:1024px;margin:0 auto;padding:34px 24px 70px}
+
+/* ---------- Hero ---------- */
+.hero{margin-bottom:34px}
+.kicker{font-family:var(--font-mono);font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:12px}
+.hero h1{font-family:var(--font-serif);font-weight:400;font-size:clamp(27px,4.2vw,40px);line-height:1.18;margin:0 0 16px;letter-spacing:-.01em}
+.hero h1 em{font-style:normal;color:var(--primary)}
+.lede{font-size:16px;color:var(--ink-2);max-width:68ch;margin:0 0 20px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:12px;margin-top:20px}
+.stats>*{min-width:0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:15px 17px}
+.stat-n{font-family:var(--font-serif);font-size:30px;line-height:1.05;color:var(--ink)}
+.stat-n.warn{color:var(--warn)} .stat-n.ok{color:var(--primary)}
+.stat-l{font-size:12.5px;color:var(--ink-2);margin-top:3px}
+.stat-sub{font-family:var(--font-mono);font-size:10.5px;color:var(--muted);margin-top:6px;word-break:break-all}
+
+/* ---------- 布局 ---------- */
+/* ⚠ grid/flex 项默认 min-width:auto → 内容多宽就多宽, 撑破视口 (实测 OVERFLOW=132px)
+   修法: 网格项一律 min-width:0, 移动端列宽用 minmax(0,1fr) 而不是 1fr */
+.layout{display:grid;grid-template-columns:194px minmax(0,1fr);gap:30px;align-items:start}
+.layout>*{min-width:0}
+@media(max-width:900px){.layout{grid-template-columns:minmax(0,1fr)}.toc{display:none}}
+.toc{position:sticky;top:70px;font-size:13px;min-width:0}
+.toc ol{list-style:none;margin:0;padding:0;counter-reset:t}
+.toc li{counter-increment:t;margin:0 0 1px}
+.toc a{display:block;padding:7px 10px;color:var(--ink-2);text-decoration:none;border-left:2px solid transparent;border-radius:0 6px 6px 0}
+.toc a:hover{background:var(--card);color:var(--primary);border-left-color:var(--primary)}
+.toc a::before{content:counter(t,decimal-leading-zero);font-family:var(--font-mono);font-size:10.5px;color:var(--muted);margin-right:8px}
+.toc-mobile{display:none;background:var(--card);border:1px solid var(--line);border-radius:11px;padding:10px 12px;margin-bottom:18px}
+.toc-mobile ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px}
+.toc-mobile a{display:block;padding:5px 9px;font-size:12.5px;color:var(--ink-2);text-decoration:none;background:var(--bg);border-radius:6px}
+@media(max-width:900px){.toc-mobile{display:block}}
+
+/* ---------- 章节 ---------- */
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 28px;margin-bottom:20px}
+.sec-head{display:flex;align-items:baseline;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.sec-num{font-family:var(--font-mono);font-size:11.5px;color:var(--primary);opacity:.75}
+h2{font-family:var(--font-serif);font-weight:400;font-size:25px;margin:0;letter-spacing:-.005em;line-height:1.25}
+h3{font-size:15.5px;font-weight:600;margin:26px 0 10px;color:var(--ink);display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+h4{font-size:13.5px;font-weight:600;margin:18px 0 8px;color:var(--ink-2)}
+p{margin:0 0 11px;color:var(--ink-2)}
+.lead-para{color:var(--ink-2);font-size:14.5px;max-width:66ch}
+.note{font-size:12.5px;color:var(--muted);margin-top:8px}
+ul,ol{margin:0 0 12px;padding-left:22px;color:var(--ink-2)}
+li{margin:0 0 5px}
+code{font-family:var(--font-mono);font-size:12px;background:var(--line-soft);padding:1.5px 5px;border-radius:4px;overflow-wrap:anywhere}
+.mono{font-family:var(--font-mono)}
+
+/* ---------- 卡片 ---------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:16px 18px}
+.card-grid{display:grid;gap:12px;margin:16px 0}
+.card-grid>*{min-width:0}
+.g2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:860px){.g2,.g3,.g4{grid-template-columns:minmax(0,1fr)}}
+.card h4{margin:0 0 8px}
+.card p:last-child{margin-bottom:0}
+
+/* ---------- KV ---------- */
+.kv{display:grid;grid-template-columns:120px minmax(0,1fr);row-gap:0;column-gap:16px;margin:0}
+.kv>*{min-width:0}
+.kv dt{color:var(--muted);font-size:12.5px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.kv dd{margin:0;padding:8px 0;border-bottom:1px dashed var(--line);font-size:13.5px;color:var(--ink)}
+
+/* ---------- 表 ---------- */
+.tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:12px;margin:14px 0}
+table{width:100%;border-collapse:collapse;font-size:13px;background:var(--card);border:1px solid var(--line)}
+th{text-align:left;font-weight:600;font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);padding:10px 13px;background:#faf8f4;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:10px 13px;border-bottom:1px solid var(--line-soft);color:var(--ink-2);vertical-align:top}
+tr:last-child td{border-bottom:none}
+td.mono{font-family:var(--font-mono);font-size:12px}
+
+/* ---------- 徽标 ---------- */
+.tag{display:inline-block;font-size:11px;font-family:var(--font-mono);padding:2px 7px;border-radius:5px;white-space:nowrap}
+.tag-ok{background:var(--primary-soft);color:var(--primary)}
+.tag-warn{background:var(--warn-soft);color:var(--warn)}
+.tag-gold{background:var(--gold-soft);color:var(--gold)}
+.tag-mute{background:#f1efe9;color:var(--muted)}
+
+/* ---------- callout ---------- */
+.callout{background:var(--warn-soft);border:1px solid rgba(176,99,103,.22);border-radius:12px;padding:13px 16px;font-size:13px;color:var(--ink-2)}
+.callout strong{color:var(--warn)}
+.callout.gate{background:var(--primary-soft);border-color:rgba(47,111,94,.22)}
+.callout.gate strong{color:var(--primary)}
+.callout.gold{background:var(--gold-soft);border-color:rgba(138,106,47,.22)}
+.callout.gold strong{color:var(--gold)}
+
+/* ---------- bench ---------- */
+.bench{display:grid;grid-template-columns:150px minmax(0,1fr) 74px;gap:12px;align-items:center;padding:6px 0}
+.bench>*{min-width:0}
+.bench-label{font-size:12.5px;color:var(--ink-2)}
+.bench-track{height:13px;background:var(--line-soft);border-radius:6px;overflow:hidden}
+.bench-fill{height:100%;border-radius:6px}
+.bench-val{font-family:var(--font-mono);font-size:11.5px;text-align:right;color:var(--muted)}
+
+/* ---------- 时间线 ---------- */
+.timeline{list-style:none;padding:0;margin:0;position:relative}
+.timeline::before{content:"";position:absolute;left:8px;top:8px;bottom:8px;width:2px;background:var(--primary);opacity:.3}
+.timeline li{position:relative;padding:0 0 20px 32px}
+.timeline li:last-child{padding-bottom:0}
+.timeline li::before{content:"";position:absolute;left:2px;top:4px;width:14px;height:14px;border-radius:50%;background:var(--cream);border:2px solid var(--primary)}
+.timeline li.gate::before{border-color:var(--warn);box-shadow:0 0 0 4px var(--warn-soft)}
+.timeline li.gate .tl-t{color:var(--warn)}
+.timeline li.cut::before{border-color:var(--muted);background:var(--bg)}
+.timeline li.cut .tl-t{color:var(--muted);text-decoration:line-through}
+.tl-t{font-size:14px;font-weight:600;color:var(--ink);margin-bottom:3px;display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.tl-d{font-size:12.5px;color:var(--muted);margin:0}
+.tl-b{margin-top:6px;font-size:12.5px;color:var(--ink-2)}
+
+/* ---------- 选项卡 ---------- */
+.opt{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:15px 17px;display:flex;flex-direction:column;gap:7px}
+.opt.sel{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft);background:linear-gradient(180deg,var(--primary-soft) 0%,var(--card) 42%)}
+.opt.dim{opacity:.55}
+.opt-h{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.opt-t{font-size:14px;font-weight:600;color:var(--ink)}
+.opt-b{font-size:12.5px;color:var(--ink-2);margin:0}
+.opt-l{font-size:12px;color:var(--muted);margin:0}
+
+/* ---------- 线框 ---------- */
+.wire{background:#fbfaf7;border:1px solid var(--line);border-radius:11px;padding:16px 18px;font-family:var(--font-mono);font-size:11.5px;line-height:1.62;color:var(--ink-2);overflow-x:auto;white-space:pre;margin:12px 0;max-width:100%}
+.wire b{color:var(--primary);font-weight:700}
+.wire i{color:var(--warn);font-style:normal;font-weight:700}
+.wire u{color:var(--gold);text-decoration:none;font-weight:700}
+
+/* ---------- 规格表 ---------- */
+.spec{list-style:none;padding:0;margin:12px 0;counter-reset:s}
+.spec li{counter-increment:s;position:relative;padding:9px 0 9px 40px;border-bottom:1px dashed var(--line);font-size:13px}
+.spec li::before{content:counter(s);position:absolute;left:0;top:9px;width:24px;height:24px;border-radius:50%;background:var(--primary-soft);color:var(--primary);font-family:var(--font-mono);font-size:11.5px;display:flex;align-items:center;justify-content:center;font-weight:600}
+.spec li:last-child{border-bottom:none}
+.spec b{color:var(--ink)}
+
+/* ---------- 确定性分区 ---------- */
+.certain{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin:16px 0}
+.certain>*{min-width:0}
+@media(max-width:760px){.certain{grid-template-columns:minmax(0,1fr)}}
+.cbox{border-radius:12px;padding:15px 17px;border:1px solid}
+.cbox.fix{background:var(--primary-soft);border-color:rgba(47,111,94,.24)}
+.cbox.tbd{background:var(--gold-soft);border-color:rgba(138,106,47,.24)}
+.cbox h4{margin:0 0 8px;font-size:13.5px}
+.cbox.fix h4{color:var(--primary)} .cbox.tbd h4{color:var(--gold)}
+.cbox ul{margin:0;padding-left:19px;font-size:12.5px}
+.cbox li{margin:0 0 4px}
+
+/* ---------- 图 ---------- */
+figure{margin:16px 0}
+figcaption{font-size:12px;color:var(--muted);margin-top:9px;text-align:center}
+svg{max-width:100%;height:auto;display:block}
+
+/* ---------- 底注 ---------- */
+.foot{margin-top:30px;padding-top:20px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.foot-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 22px}
+.foot-grid>*{min-width:0}
+@media(max-width:700px){.foot-grid{grid-template-columns:1fr}}
+.foot a{color:var(--primary);text-decoration:none}
+.foot a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-in">
+    <span class="topbar-brand">raccoonx × archery · design v2</span>
+    <nav>
+      <a href="#s1">前提</a>
+      <a href="#s2">架构</a>
+      <a href="#s3">数据模型</a>
+      <a href="#s4">时序</a>
+      <a href="#s5">后端</a>
+      <a href="#s6">前端</a>
+      <a href="#s7">部署</a>
+      <a href="#s8">测试发版</a>
+      <a href="#s9">风险</a>
+    </nav>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <header class="hero">
+    <div class="kicker">详细设计 v2 · 2026-10-28 · 决策落地版</div>
+    <h1>RaccoonX 接入 Archery<br><em>可直接动手写代码的详细设计</em></h1>
+    <p class="lede">
+      本版基于 2026-10-28 三个拍板决策重写，<strong>取代</strong> 8/21 的 v1 设计稿。
+      v1 是"没装过 RaccoonX 时写的设计" —— 里面有 3 处凭 README 推出来的假设、
+      1 处解密方式写错、1 处异步机制在多 worker 下会丢任务。本版把这些全部落到实测或改对。
+    </p>
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-n">3</div>
+        <div class="stat-l">新增数据表 · 不是 4 张</div>
+        <div class="stat-sub">砍掉 datasource_map</div>
+      </div>
+      <div class="stat">
+        <div class="stat-n">5</div>
+        <div class="stat-l">新增页面</div>
+        <div class="stat-sub">Phase1 三个 + Phase2 两个</div>
+      </div>
+      <div class="stat">
+        <div class="stat-n">4</div>
+        <div class="stat-l">新增 perm</div>
+        <div class="stat-sub">view/add/change/delete</div>
+      </div>
+      <div class="stat">
+        <div class="stat-n warn">12</div>
+        <div class="stat-l">待 Phase 0 回填项</div>
+        <div class="stat-sub">含生死线结论</div>
+      </div>
+      <div class="stat">
+        <div class="stat-n ok">4.5~5</div>
+        <div class="stat-l">Phase 1 工时(天)</div>
+        <div class="stat-sub">比 v1 多 1 天(复制SQL做扎实)</div>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+
+    <aside class="toc">
+      <ol>
+        <li><a href="#s1">设计前提</a></li>
+        <li><a href="#s2">总体架构</a></li>
+        <li><a href="#s3">数据模型</a></li>
+        <li><a href="#s4">巡检时序</a></li>
+        <li><a href="#s5">后端设计</a></li>
+        <li><a href="#s6">前端设计</a></li>
+        <li><a href="#s7">部署设计</a></li>
+        <li><a href="#s8">测试与发版</a></li>
+        <li><a href="#s9">风险与回填</a></li>
+      </ol>
+    </aside>
+    <div class="toc-mobile">
+      <ol>
+        <li><a href="#s1">设计前提</a></li>
+        <li><a href="#s2">总体架构</a></li>
+        <li><a href="#s3">数据模型</a></li>
+        <li><a href="#s4">巡检时序</a></li>
+        <li><a href="#s5">后端设计</a></li>
+        <li><a href="#s6">前端设计</a></li>
+        <li><a href="#s7">部署设计</a></li>
+        <li><a href="#s8">测试与发版</a></li>
+        <li><a href="#s9">风险与回填</a></li>
+      </ol>
+    </div>
+
+    <main>
+
+      <!-- ======== 1 前提 ======== -->
+      <section id="s1">
+        <div class="sec-head"><span class="sec-num">01</span><h2>设计前提</h2></div>
+        <p class="lead-para">
+          这一节决定后面每一节怎么写 —— <strong>三个决策 + 一条硬约束 + 一份"哪些已经推翻"的清单</strong>。
+        </p>
+
+        <h3>三个已拍板决策（2026-10-28）</h3>
+        <div class="card-grid g3">
+          <div class="opt sel">
+            <div class="opt-h"><span class="opt-t">① 闭环</span><span class="tag tag-ok">C 只做展示</span></div>
+            <p class="opt-b">Phase 3 工单联动<b>整块不做</b>；「复制 SQL」从附赠功能<b>升级为核心交互</b></p>
+            <p class="opt-l">落地通道收窄为人工复制 → §6 给了 8 条验收规格</p>
+          </div>
+          <div class="opt sel">
+            <div class="opt-h"><span class="opt-t">② 范围</span><span class="tag tag-ok">A 只做巡检</span></div>
+            <p class="opt-b">不嵌监控大屏 → <b>不写 iframe、不做 SSO、不做 nginx 反代</b></p>
+            <p class="opt-l">RaccoonX 对最终用户不可见，只当后端引擎</p>
+          </div>
+          <div class="opt sel">
+            <div class="opt-h"><span class="opt-t">③ Phase 0</span><span class="tag tag-gold">暂不执行</span></div>
+            <p class="opt-b">API 契约仍是假设 → 全文用 <b>✅已确定 / 🔶待实测</b> 分区标记</p>
+            <p class="opt-l">runbook 已就绪，随时可启动</p>
+          </div>
+        </div>
+
+        <h3>设计确定性分区 <span class="tag tag-ok">最重要的一节</span></h3>
+        <p>这份设计里有一部分<b>不需要等 Phase 0</b> 就能开工，另一部分<b>必须等实测契约出来才能定</b>。</p>
+        <div class="certain">
+          <div class="cbox fix">
+            <h4>✅ 已确定 · 现在就能写</h4>
+            <ul>
+              <li>数据模型（3 张表）</li>
+              <li>权限模型（4 perm + 实例隔离）</li>
+              <li>路由骨架 + 页面框架</li>
+              <li>部署脚本 + systemd + 目录约定</li>
+              <li>测试脚手架 + 契约 fixture 机制</li>
+              <li>菜单挂载 + UI 规范</li>
+            </ul>
+          </div>
+          <div class="cbox tbd">
+            <h4>🔶 待 Phase 0 实测回填</h4>
+            <ul>
+              <li>触发 payload 的真实字段名</li>
+              <li>巡检库粒度（能否指定 db_name）</li>
+              <li>finding 数组路径 + severity 取值</li>
+              <li>建议 SQL 的字段名与内容形态</li>
+              <li>健康分是否存在</li>
+              <li>任务状态枚举</li>
+              <li>巡检耗时 / 资源占用</li>
+              <li><b>生死线结论（做 / 不做）</b></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="callout gate">
+          <strong>硬约束：Phase 0 没跑完，Phase 1 不许开工。</strong>
+          三条理由每条都能独立致命 ——
+          <b>①</b> 契约风险：纠正的 3 处偏差全是拿 README 推的，任何一条不符客户端整体重写；
+          <b>②</b> 价值风险：写完才发现巡检根本给不出"建议加索引"，4~5 天全白搭（8/19 的 SQLAdvisor / SOAR 就是这么被否的）；
+          <b>③</b> 投入风险：Phase 0 判定的是"要不要做"，Phase 1 解决的是"怎么做"。
+        </div>
+
+        <h3>本版推翻的 8/21 内容（逐条 + 原因）</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:36px">#</th><th style="width:230px">8/21 写法</th><th style="width:230px">本版改成</th><th>原因</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">1</td><td>4 张表（含 <code>ext_inspect_datasource_map</code>）</td><td><b>3 张表，砍掉映射表</b></td><td>触发 payload 是<b>直连凭据</b>不是 <code>datasource_id</code>，省一张表 + 一个同步脚本 + 消灭双维护</td></tr>
+            <tr><td class="mono">2</td><td><code>threading.Thread</code> 起轮询</td><td><b>django-q2 可重入轮询</b></td><td>110 prod 是 gunicorn 多 worker，worker 被杀时后台线程连带消失 → 任务永远卡在"巡检中"</td></tr>
+            <tr><td class="mono">3</td><td><code>AESDecryptor().decrypt(instance.password)</code></td><td><b><code>instance.get_username_password()</code></b></td><td><b>v1 写错了</b>。Instance 用的是 mirage-field 的 <code>EncryptedCharField</code> + <code>PasswordMixin</code></td></tr>
+            <tr><td class="mono">4</td><td>模板 / 深度三档</td><td><b>不做这个概念</b></td><td>RaccoonX 实际是"巡检章节管理"，跟"深度三档"不是一回事，臆造 UI 会被打脸</td></tr>
+            <tr><td class="mono">5</td><td>健康分"上游直接给"</td><td><b>无则 Archery 侧自算</b></td><td>官方 README 全文<b>没提过健康分</b>，v1 的 <code>health_score</code> 是设计者自己加的</td></tr>
+            <tr><td class="mono">6</td><td>免登录报告链接给用户</td><td><b>只存 URL 不外链</b></td><td>免登录 = 无鉴权公开面</td></tr>
+            <tr><td class="mono">7</td><td>数据源同步脚本</td><td><b>删除</b></td><td>同 #1</td></tr>
+            <tr><td class="mono">8</td><td>nginx 反代 <code>/raccoonx/</code></td><td><b>不写</b></td><td>决策 A 没有用户入口，不留没人用的公开面</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </section>
+
+      <!-- ======== 2 架构 ======== -->
+      <section id="s2">
+        <div class="sec-head"><span class="sec-num">02</span><h2>总体架构</h2></div>
+        <p class="lead-para">
+          三个进程、两个数据库、一条回环链路。RaccoonX 只是个<b>后端引擎</b>，所有用户交互都发生在 Archery 页面里。
+        </p>
+
+        <figure>
+          <svg viewBox="0 0 760 428" role="img" aria-label="接入架构：浏览器访问 Archery，Archery 通过 REST 调 RaccoonX，RaccoonX 直连业务 MySQL">
+            <defs>
+              <marker id="ar1" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+                <path d="M0,0 L7,3.2 L0,6.4 z" fill="#2f6f5e"/>
+              </marker>
+              <marker id="ar2" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+                <path d="M0,0 L7,3.2 L0,6.4 z" fill="#b06367"/>
+              </marker>
+              <marker id="ar3" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+                <path d="M0,0 L7,3.2 L0,6.4 z" fill="#8a6a2f"/>
+              </marker>
+            </defs>
+
+            <!-- 浏览器 -->
+            <rect x="20" y="14" width="300" height="52" rx="11" fill="#fbfaf7" stroke="#e9e3d6"/>
+            <text x="36" y="36" font-size="12.5" fill="#14171e" font-weight="600">浏览器 · 业务 RD / DBA</text>
+            <text x="36" y="54" font-size="11" fill="#7c7a72">Archery 页面「数据库巡检」= 唯一入口</text>
+
+            <path d="M170,66 L170,104" stroke="#2f6f5e" stroke-width="1.8" fill="none" marker-end="url(#ar1)"/>
+            <text x="180" y="90" font-size="10.5" fill="#2f6f5e" font-family="JetBrains Mono,Consolas,monospace">HTTP (登录态)</text>
+
+            <!-- Archery -->
+            <rect x="20" y="104" width="300" height="176" rx="14" fill="#ffffff" stroke="#2f6f5e" stroke-width="1.6"/>
+            <text x="40" y="128" font-size="11" fill="#2f6f5e" font-family="JetBrains Mono,Consolas,monospace" letter-spacing="1.4">ARCHERY</text>
+            <text x="40" y="146" font-size="11" fill="#7c7a72">gunicorn 多 worker + qcluster</text>
+            <rect x="40" y="158" width="260" height="28" rx="7" fill="#eef4f1"/>
+            <text x="54" y="177" font-size="11.5" fill="#14171e">sql/extensions/sql_inspect/</text>
+            <rect x="40" y="192" width="260" height="28" rx="7" fill="#f4f1ea"/>
+            <text x="54" y="211" font-size="11.5" fill="#14171e">views · tasks · services · models</text>
+            <rect x="40" y="226" width="260" height="28" rx="7" fill="#f4f1ea"/>
+            <text x="54" y="245" font-size="11.5" fill="#14171e">3 张表 · 4 perm · 实例隔离</text>
+
+            <!-- Archery 元库 -->
+            <rect x="20" y="300" width="300" height="66" rx="12" fill="#fbfaf7" stroke="#e9e3d6"/>
+            <text x="40" y="322" font-size="11.5" fill="#14171e" font-weight="600">Archery 元库 (MySQL)</text>
+            <text x="40" y="340" font-size="11" fill="#7c7a72">ext_inspect_task / _finding / _schedule</text>
+            <text x="40" y="356" font-size="11" fill="#7c7a72">SysConfig（API Key 加密）</text>
+            <path d="M170,280 L170,300" stroke="#2f6f5e" stroke-width="1.5" fill="none" marker-end="url(#ar1)"/>
+
+            <!-- RaccoonX -->
+            <rect x="440" y="104" width="300" height="176" rx="14" fill="#ffffff" stroke="#b06367" stroke-width="1.6"/>
+            <text x="460" y="128" font-size="11" fill="#b06367" font-family="JetBrains Mono,Consolas,monospace" letter-spacing="1.4">RACCOONX :5003</text>
+            <text x="460" y="146" font-size="11" fill="#7c7a72">裸机 systemd · 用户 archery · 只监听回环</text>
+            <rect x="460" y="158" width="260" height="28" rx="7" fill="#fdf3f3"/>
+            <text x="474" y="177" font-size="11.5" fill="#14171e">巡检引擎 · MySQL 35+ 规则</text>
+            <rect x="460" y="192" width="260" height="28" rx="7" fill="#f4f1ea"/>
+            <text x="474" y="211" font-size="11.5" fill="#14171e">Word / PDF 报告（自动脱敏）</text>
+            <rect x="460" y="226" width="260" height="28" rx="7" fill="#f4f1ea"/>
+            <text x="474" y="245" font-size="11.5" fill="#14171e">AI 全部关闭（8/19 数据出境教训）</text>
+
+            <!-- 业务 MySQL -->
+            <rect x="440" y="300" width="300" height="66" rx="12" fill="#fbfaf7" stroke="#e9e3d6"/>
+            <text x="460" y="322" font-size="11.5" fill="#14171e" font-weight="600">业务 MySQL 实例</text>
+            <text x="460" y="340" font-size="11" fill="#7c7a72">master / slave · 含 6446 端口转发的 cluster</text>
+            <text x="460" y="356" font-size="11" fill="#7c7a72">凭据：内存明文传递，全程只读</text>
+
+            <!-- 箭头 -->
+            <path d="M320,196 L434,196" stroke="#2f6f5e" stroke-width="1.8" fill="none" marker-end="url(#ar1)"/>
+            <text x="377" y="186" text-anchor="middle" font-size="10" fill="#2f6f5e" font-family="JetBrains Mono,Consolas,monospace">POST inspect</text>
+            <path d="M434,238 L320,238" stroke="#b06367" stroke-width="1.8" fill="none" marker-end="url(#ar2)"/>
+            <text x="377" y="258" text-anchor="middle" font-size="10" fill="#b06367" font-family="JetBrains Mono,Consolas,monospace">GET result</text>
+            <path d="M590,280 L590,300" stroke="#8a6a2f" stroke-width="1.8" fill="none" marker-end="url(#ar3)"/>
+            <text x="602" y="295" font-size="10" fill="#8a6a2f" font-family="JetBrains Mono,Consolas,monospace">直连</text>
+
+            <!-- 边界说明 -->
+            <rect x="20" y="378" width="720" height="34" rx="10" fill="#fbf5e6" stroke="rgba(138,106,47,.28)"/>
+            <text x="36" y="399" font-size="11.5" fill="#8a6a2f">
+              <tspan font-weight="700">决策 C：</tspan>不接 RaccoonX 自带工单闭环，也不做巡检→工单联动；落地通道只有「复制 SQL」→ 人工提进现有 DDL 工单
+            </text>
+          </svg>
+          <figcaption>系统上下文：RaccoonX 是后端引擎，对最终用户不可见</figcaption>
+        </figure>
+
+        <h3>组件清单</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:190px">组件</th><th style="width:270px">位置</th><th>职责</th><th style="width:96px">新建/复用</th></tr></thead>
+          <tbody>
+            <tr><td>RaccoonX 服务</td><td class="mono">/opt/raccoonx/ · systemd · 5003</td><td>巡检引擎 + 报告生成</td><td><span class="tag tag-mute">新建</span></td></tr>
+            <tr><td>RaccoonX 客户端</td><td class="mono">services/raccoonx_client.py</td><td>4 端点 + 多候选字段名容错</td><td><span class="tag tag-mute">新建</span></td></tr>
+            <tr><td>凭据解密</td><td class="mono">services/credentials.py</td><td>解 instance 凭据 + 探测真实 MySQL 端口</td><td><span class="tag tag-mute">新建</span></td></tr>
+            <tr><td>结果解析</td><td class="mono">services/result_parser.py</td><td>原始 JSON → finding（脱敏 + 幂等）</td><td><span class="tag tag-mute">新建</span></td></tr>
+            <tr><td>健康分</td><td class="mono">services/health_score.py</td><td>无上游健康分时的自算口径</td><td><span class="tag tag-mute">新建</span></td></tr>
+            <tr><td>异步执行</td><td class="mono">tasks.py</td><td>django-q2 触发 + 可重入轮询</td><td><span class="tag tag-mute">新建</span></td></tr>
+            <tr><td>定时调度</td><td class="mono">tasks.py::add_inspect_schedule</td><td>django_q.tasks.schedule</td><td><span class="tag tag-ok">复用 OA</span></td></tr>
+            <tr><td>通知</td><td class="mono">services/notify.py</td><td>高风险 / 日报推钉钉</td><td><span class="tag tag-ok">复用 OA</span></td></tr>
+            <tr><td>图表库</td><td class="mono">common/static/echarts/echarts.min.js</td><td>趋势看板折线图</td><td><span class="tag tag-ok">本地已有</span></td></tr>
+            <tr><td>页面</td><td class="mono">templates/sql_inspect/*.html</td><td>5 个页面</td><td><span class="tag tag-ok">复用 ddl_sync 形态</span></td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>明确的边界（不做什么）</h3>
+        <div class="card-grid g2">
+          <div class="card">
+            <h4>决策直接砍掉的</h4>
+            <ul>
+              <li>巡检 → Archery 工单自动联动</li>
+              <li>iframe 嵌 RaccoonX 监控大屏</li>
+              <li>RaccoonX Web UI 的用户入口 / SSO</li>
+              <li>nginx <code>/raccoonx/</code> 反代</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h4>安全边界</h4>
+            <ul>
+              <li>云端 LLM / AI 诊断（8/19 教训）</li>
+              <li>巡检结果的自动执行（任何变更走现有工单）</li>
+              <li>免登录报告链接外发给用户</li>
+              <li>用有写权限的账号跑巡检</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======== 3 数据模型 ======== -->
+      <section id="s3">
+        <div class="sec-head"><span class="sec-num">03</span><h2>数据模型（3 张表）</h2></div>
+        <p class="lead-para">
+          关键设计是 <code>raw_result</code> 字段：<b>上游契约会变</b>（已实测过 3 个版本迭代），
+          原始返回整存下来，契约升级时可以<b>离线重解析</b>，不用重跑几十分钟的巡检。
+        </p>
+
+        <figure>
+          <svg viewBox="0 0 760 340" role="img" aria-label="ER 图：ext_inspect_task 一对多 ext_inspect_finding，ext_inspect_schedule 多对多 instances">
+            <defs>
+              <marker id="er1" markerWidth="8" markerHeight="8" refX="6" refY="2.8" orient="auto">
+                <path d="M0,0 L6,2.8 L0,5.6 z" fill="#2f6f5e"/>
+              </marker>
+            </defs>
+            <!-- task -->
+            <rect x="24" y="24" width="268" height="230" rx="13" fill="#ffffff" stroke="#2f6f5e" stroke-width="1.6"/>
+            <rect x="24" y="24" width="268" height="30" rx="13" fill="#2f6f5e"/>
+            <text x="40" y="44" font-size="12" fill="#ffffff" font-family="JetBrains Mono,Consolas,monospace">ext_inspect_task</text>
+            <text x="40" y="74" font-size="11.5" fill="#14171e">🔑 id</text>
+            <text x="40" y="96" font-size="11.5" fill="#14171e">→ instance_id (FK)</text>
+            <text x="40" y="118" font-size="11.5" fill="#14171e">db_name · inspect_section</text>
+            <text x="40" y="140" font-size="11.5" fill="#14171e">raccoonx_task_id</text>
+            <text x="40" y="162" font-size="11.5" fill="#14171e">status · health_score</text>
+            <text x="40" y="184" font-size="11.5" fill="#14171e">risk_high / medium / low</text>
+            <text x="40" y="206" font-size="11.5" fill="#14171e">raw_result (JSON) ★</text>
+            <text x="40" y="228" font-size="11.5" fill="#14171e">created_by · created_at · finished_at</text>
+
+            <!-- finding -->
+            <rect x="468" y="24" width="268" height="230" rx="13" fill="#ffffff" stroke="#8a6a2f" stroke-width="1.6"/>
+            <rect x="468" y="24" width="268" height="30" rx="13" fill="#8a6a2f"/>
+            <text x="484" y="44" font-size="12" fill="#ffffff" font-family="JetBrains Mono,Consolas,monospace">ext_inspect_finding</text>
+            <text x="484" y="74" font-size="11.5" fill="#14171e">🔑 id</text>
+            <text x="484" y="96" font-size="11.5" fill="#14171e">→ task_id (FK)</text>
+            <text x="484" y="118" font-size="11.5" fill="#14171e">level (high/medium/low)</text>
+            <text x="484" y="140" font-size="11.5" fill="#14171e">category · title</text>
+            <text x="484" y="162" font-size="11.5" fill="#14171e">description</text>
+            <text x="484" y="184" font-size="11.5" fill="#14171e">suggested_sql ★</text>
+            <text x="484" y="206" font-size="11.5" fill="#14171e">affected_object · affected_rows</text>
+            <text x="484" y="228" font-size="11.5" fill="#14171e">extra (JSON, 已脱敏)</text>
+
+            <path d="M292,120 L462,120" stroke="#2f6f5e" stroke-width="1.6" fill="none" marker-end="url(#er1)"/>
+            <text x="377" y="110" text-anchor="middle" font-size="10.5" fill="#2f6f5e">1 : N</text>
+
+            <!-- schedule -->
+            <rect x="24" y="272" width="440" height="62" rx="12" fill="#ffffff" stroke="#b06367" stroke-width="1.5"/>
+            <text x="40" y="292" font-size="12" fill="#b06367" font-family="JetBrains Mono,Consolas,monospace">ext_inspect_schedule</text>
+            <text x="40" y="311" font-size="10.5" fill="#7c7a72">name · ↔ instances (M2M) · db_names · cron_expression</text>
+            <text x="40" y="326" font-size="10.5" fill="#7c7a72">enabled · notify_high_risk · notify_daily_report · last_run_at</text>
+
+            <!-- 提示 -->
+            <rect x="480" y="272" width="256" height="62" rx="12" fill="#fdf3f3" stroke="rgba(176,99,103,.28)"/>
+            <text x="496" y="293" font-size="11.5" fill="#b06367" font-weight="700">⚠ 明细表不加唯一约束</text>
+            <text x="496" y="311" font-size="10.5" fill="#7c7a72">同 category+title 多条是合法场景</text>
+            <text x="496" y="326" font-size="10.5" fill="#7c7a72">加约束会让事务整体回滚</text>
+          </svg>
+          <figcaption>ER 图：★ 标记的是本设计的关键取舍</figcaption>
+        </figure>
+
+        <h3>关键字段设计说明</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:190px">字段</th><th style="width:80px">类型</th><th>为什么这么设计</th></tr></thead>
+          <tbody>
+            <tr>
+              <td class="mono">raw_result</td><td>JSONField</td>
+              <td><b>关键设计</b>：上游契约会变。原始返回整存 → 契约升级时<b>离线重解析</b>即可，不用重跑几十分钟的巡检</td>
+            </tr>
+            <tr>
+              <td class="mono">db_name</td><td>CharField(可空)</td>
+              <td>🔶 待实测 —— 如果 RaccoonX 只支持整实例巡检，库这一维就是空的；<b>不要因为"必须有库名"而卡住触发</b></td>
+            </tr>
+            <tr>
+              <td class="mono">suggested_sql</td><td>TextField</td>
+              <td>决策 C 后这是<b>唯一落地通道</b>，字段必须能装下完整 DDL（含换行）</td>
+            </tr>
+            <tr>
+              <td class="mono">report_url</td><td>CharField(512)</td>
+              <td>只存 URL <b>不外链</b>：免登录链接是无鉴权公开面，仅 DBA 在 admin 里按需取</td>
+            </tr>
+            <tr>
+              <td class="mono">inspect_section</td><td>CharField(空)</td>
+              <td>🔶 占位不暴露 UI。8/21 的"模板/深度三档"是臆造概念，本版不画</td>
+            </tr>
+            <tr>
+              <td class="mono">created_by</td><td>FK(PROTECT)</td>
+              <td>人走了任务记录不能被级联删掉（跟 ddl_gh_ost 一致）</td>
+            </tr>
+            <tr>
+              <td class="mono">(无 unique 约束)</td><td>—</td>
+              <td>一次巡检整个库，"缺索引"规则会命中 N 张表 → N 条 category+title 相同的 finding，<b>这是合法场景</b>。加约束会让第二个 create 抛 IntegrityError 把整个事务回滚 → 引入比原 bug 更严重的新 bug</td>
+            </tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>Migration 计划</h3>
+        <div class="card-grid g2">
+          <div class="card">
+            <h4><code>0001_initial</code></h4>
+            <p class="mono" style="font-size:11.5px">ext_inspect_task<br>ext_inspect_finding</p>
+            <p class="note">JSONField 需 MySQL ≥ 5.7.8 ✅（110 prod 是 5.7.44）· index 名 ≤ 30 字符 ✅</p>
+          </div>
+          <div class="card">
+            <h4><code>0002_inspect_schedule</code></h4>
+            <p class="mono" style="font-size:11.5px">ext_inspect_schedule<br>+ M2M 中间表</p>
+            <p class="note">110 prod 上线前必做 5.7 实例 migrate 演练（跟 ddl_gh_ost 8/18 同套路）</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======== 4 时序 ======== -->
+      <section id="s4">
+        <div class="sec-head"><span class="sec-num">04</span><h2>一次巡检的完整时序</h2></div>
+        <p class="lead-para">
+          HTTP 请求<b>立即返回</b>，不阻塞浏览器。轮询设计成<b>可重入的 qcluster task</b> ——
+          执行一次、若未结束就再排一个。这样任何一个 worker 挂掉都不会丢任务。
+        </p>
+
+        <figure>
+          <svg viewBox="0 0 760 400" role="img" aria-label="巡检时序：用户提交后立即返回，django-q2 触发 RaccoonX，可重入轮询直到终态">
+            <defs>
+              <marker id="sq1" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+                <path d="M0,0 L7,3.2 L0,6.4 z" fill="#2f6f5e"/>
+              </marker>
+              <marker id="sq2" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto">
+                <path d="M0,0 L7,3.2 L0,6.4 z" fill="#b06367"/>
+              </marker>
+            </defs>
+            <!-- 泳道 -->
+            <rect x="14" y="18" width="150" height="360" rx="11" fill="#fbfaf7" stroke="#e9e3d6"/>
+            <text x="89" y="40" text-anchor="middle" font-size="11.5" fill="#14171e" font-weight="600">业务 RD</text>
+            <rect x="186" y="18" width="150" height="360" rx="11" fill="#fbfaf7" stroke="#e9e3d6"/>
+            <text x="261" y="40" text-anchor="middle" font-size="11.5" fill="#14171e" font-weight="600">Archery web</text>
+            <rect x="358" y="18" width="150" height="360" rx="11" fill="#fbfaf7" stroke="#e9e3d6"/>
+            <text x="433" y="40" text-anchor="middle" font-size="11.5" fill="#14171e" font-weight="600">django-q2</text>
+            <rect x="530" y="18" width="150" height="360" rx="11" fill="#fbfaf7" stroke="#e9e3d6"/>
+            <text x="605" y="40" text-anchor="middle" font-size="11.5" fill="#14171e" font-weight="600">RaccoonX</text>
+
+            <!-- 步骤 -->
+            <path d="M89,64 L255,64" stroke="#2f6f5e" stroke-width="1.6" fill="none" marker-end="url(#sq1)"/>
+            <text x="172" y="58" text-anchor="middle" font-size="10" fill="#2f6f5e">① 点「一键巡检」</text>
+
+            <path d="M261,92 L433,92" stroke="#2f6f5e" stroke-width="1.6" fill="none" marker-end="url(#sq1)"/>
+            <text x="347" y="86" text-anchor="middle" font-size="10" fill="#2f6f5e">② 建 task(queued) + ③ async_task</text>
+
+            <path d="M89,120 L255,120" stroke="#2f6f5e" stroke-width="1.6" fill="none" marker-end="url(#sq1)"/>
+            <text x="172" y="114" text-anchor="middle" font-size="10" fill="#2f6f5e">④ 立即返回「已提交」</text>
+
+            <path d="M433,152 L599,152" stroke="#b06367" stroke-width="1.6" fill="none" marker-end="url(#sq2)"/>
+            <text x="516" y="146" text-anchor="middle" font-size="10" fill="#b06367">⑤ 解凭据 + ⑥ POST /inspect</text>
+
+            <path d="M599,184 L439,184" stroke="#b06367" stroke-width="1.6" fill="none" marker-end="url(#sq2)"/>
+            <text x="519" y="178" text-anchor="middle" font-size="10" fill="#b06367">⑦ 返回 task_id</text>
+
+            <path d="M433,216 L261,216" stroke="#2f6f5e" stroke-width="1.6" fill="none" marker-end="url(#sq1)"/>
+            <text x="347" y="210" text-anchor="middle" font-size="10" fill="#2f6f5e">⑧ 存 task_id, status=running</text>
+
+            <path d="M433,248 L433,248" stroke="#2f6f5e" stroke-width="1.6" fill="none"/>
+            <text x="433" y="266" text-anchor="middle" font-size="10" fill="#2f6f5e">⑨ 排一次轮询</text>
+
+            <path d="M433,290 L599,290" stroke="#b06367" stroke-width="1.6" fill="none" marker-end="url(#sq2)"/>
+            <text x="516" y="284" text-anchor="middle" font-size="10" fill="#b06367">⑩ GET /inspect/{id}</text>
+
+            <path d="M599,322 L439,322" stroke="#b06367" stroke-width="1.6" fill="none" marker-end="url(#sq2)"/>
+            <text x="519" y="316" text-anchor="middle" font-size="10" fill="#b06367">⑪ status</text>
+
+            <!-- 分支 -->
+            <rect x="330" y="338" width="206" height="34" rx="9" fill="#eef4f1" stroke="rgba(47,111,94,.25)"/>
+            <text x="433" y="359" text-anchor="middle" font-size="10.5" fill="#2f6f5e">running → 再排一次 · done → 解析落库</text>
+
+            <path d="M433,330 L433,338" stroke="#2f6f5e" stroke-width="1.4" fill="none" marker-end="url(#sq1)"/>
+          </svg>
+          <figcaption>时序：③ 之后 HTTP 立即返回；⑨⑪ 轮询可重入，worker 挂掉不丢任务</figcaption>
+        </figure>
+
+        <div class="card-grid g2">
+          <div class="card">
+            <h4>轮询为什么可重入</h4>
+            <p>不写长循环，而是<b>执行一次轮询 → 若未结束，再排一个 qcluster task</b>。</p>
+            <p>好处：worker 被杀不丢任务（下一个 task 照样跑）· 天然支持轮次上限（超时兜底标 failed）· 不用管线程同步</p>
+          </div>
+          <div class="card">
+            <h4>超时兜底</h4>
+            <p>默认 <code>CUSTOM_SQL_INSPECT_MAX_POLL=120</code> × <code>POLL_INTERVAL=5s</code> = <b>10 分钟</b>上限。</p>
+            <p>超限 → 任务标 <code>failed</code> 并写明原因，<b>不会永久卡在"巡检中"</b></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======== 5 后端 ======== -->
+      <section id="s5">
+        <div class="sec-head"><span class="sec-num">05</span><h2>后端设计</h2></div>
+
+        <h3>目录结构</h3>
+        <div class="wire"><b>sql/extensions/sql_inspect/</b>
+├── apps.py          SqlInspectConfig
+├── models.py        3 张表
+├── urls.py          app_name = "sql_inspect"
+├── views.py         页面 + AJAX 端点
+├── admin.py         admin 后台
+├── tasks.py         django-q2 异步 + 轮询 + schedule
+├── migrations/      0001_initial · 0002_inspect_schedule
+├── services/
+│   ├── raccoonx_client.py    REST 客户端 + 多候选字段名容错
+│   ├── credentials.py        凭据解密 + 真实端口探测
+│   ├── result_parser.py      原始 JSON → finding（脱敏 + 幂等）
+│   ├── health_score.py       健康分口径
+│   └── notify.py             钉钉通知
+└── templates/sql_inspect/   5 个页面</div>
+
+        <h3>配置项（全部走 env，不硬编码）</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:300px">配置</th><th style="width:120px">默认值</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">CUSTOM_SQL_INSPECT_ENABLED</td><td class="mono">False</td><td>开关。<b>默认 False</b> —— 本功能依赖外部服务，没装就开会导致菜单可见但一点就报错</td></tr>
+            <tr><td class="mono">RACCOONX_API_URL</td><td class="mono">http://127.0.0.1:5003</td><td>只走回环，不对外暴露</td></tr>
+            <tr><td class="mono">RACCOONX_API_KEY</td><td class="mono">""</td><td>兜底值；优先读 <code>SysConfig('raccoonx_api_key')</code>（自动加密）</td></tr>
+            <tr><td class="mono">CUSTOM_SQL_INSPECT_TIMEOUT</td><td class="mono">30</td><td>单次 HTTP 超时（秒）</td></tr>
+            <tr><td class="mono">CUSTOM_SQL_INSPECT_POLL_INTERVAL</td><td class="mono">5</td><td>轮询间隔（秒）</td></tr>
+            <tr><td class="mono">CUSTOM_SQL_INSPECT_MAX_POLL</td><td class="mono">120</td><td>最大轮询次数 = 120 × 5s = 10 分钟</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <div class="callout">
+          <strong>踩坑提示（8/21 踩过的）：</strong>
+          <code>env()</code> 第二个位置参数是 <b>cast 不是 default</b> —— 必须写 <code>env("X", default=...)</code>，
+          否则启动直接崩 <code>'bool' object is not callable</code>。
+        </div>
+
+        <h3>凭据解密与端口探测</h3>
+        <div class="card-grid g2">
+          <div class="card">
+            <h4>正确的解密入口</h4>
+            <p>8/21 写的 <code>AESDecryptor().decrypt(instance.password)</code> <b>是错的</b>。</p>
+            <p><code>Instance</code> 用的是 mirage-field 的 <code>EncryptedCharField</code> + <code>PasswordMixin</code>，正确入口是 <code>instance.get_username_password()</code>（跟 gh-ost 业务一致）。</p>
+          </div>
+          <div class="card">
+            <h4>6446 端口转发（8/31 踩过的坑）</h4>
+            <p>110 prod 有 6 个 instance 配的是 <b>6446</b> 端口（SSH 隧道 / 端口转发），MySQL 真实 listen 的是 3306。</p>
+            <p>gh-ost 1.1.10 严格检查 <code>@@port == connection port</code>，不一致直接 FATAL。<b>巡检前先探测 <code>@@port</code> 真实端口再传</b>，探测失败 fallback 用配置端口。</p>
+          </div>
+        </div>
+        <p class="note">
+          密码只在内存传给 RaccoonX，<b>不落盘 / 不进日志 / 不进 raw_result</b>（解析时递归脱敏，
+          剔除 <code>password</code> / <code>secret</code> / <code>token</code> / <code>api_key</code> 等 key）。
+          鉴权统一走 <code>X-API-Key</code> 请求头，API Key 存 <code>SysConfig()</code>（自动加密）。
+        </p>
+
+        <h3>客户端的契约容错策略</h3>
+        <p>
+          上游 API 漂移是常态。客户端<b>不许因为字段缺失而崩</b> ——
+          取值一律走 <code>_pick(data, *keys)</code> 多候选字段名，第一个命中就用；拿不到就降级为 <code>None</code>/空。
+        </p>
+        <div class="wire">FIELD_ALIASES = {
+    "task_id":     ("task_id", "id", "data.task_id"),
+    "status":      ("status", "state", "data.status"),
+    "findings":    ("findings", "items", "results", "data.findings"),
+    "severity":    ("severity", "level", "risk_level"),
+    "suggested_sql": ("suggested_sql", "suggestion", "sql", "fix_sql"),
+    "report_url":  ("report_url", "share_url", "share", "report"),
+    "health_score": ("health_score", "score", "health"),
+}</div>
+        <p class="note">
+          🔶 这张表待 Phase 0 实测后回填 —— <b>回填时只改 <code>FIELD_ALIASES</code> 和 <code>trigger_inspect()</code>，
+          不要改调用方</b>。上游换了字段名，Archery 侧一行代码都不用动。
+        </p>
+
+        <h3>健康分口径（Archery 侧自算分支）</h3>
+        <div class="card">
+          <div class="wire" style="margin:0"><b>penalty = high × 8 + medium × 3 + low × 1</b>
+<b>score   = max(0, 100 - penalty)</b>
+
+0 个问题 → 100 分    1 高 → 92    5高+5中+10低 → 35</div>
+        </div>
+        <p class="note">
+          官方 README 全文没提过健康分，所以这个口径<b>由我们自己定</b> ——
+          好处是 DBA 说了算，不受上游改算法影响。<b>口径变更必须写 changelog</b>，看板的历史趋势依赖口径稳定。
+        </p>
+
+        <h3>权限模型（0 业务代码）</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:250px">Perm</th><th>用途</th><th style="width:150px">默认谁有</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">view_inspecttask</td><td>看菜单 + 列表 + 详情</td><td>DBA 手动勾</td></tr>
+            <tr><td class="mono">add_inspecttask</td><td>一键巡检（发起）</td><td>DBA 手动勾</td></tr>
+            <tr><td class="mono">change_inspecttask</td><td>取消 / 重跑 / 定时配置</td><td>仅 DBA + admin</td></tr>
+            <tr><td class="mono">delete_inspecttask</td><td>删除历史任务</td><td>仅 DBA + admin</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p>
+          实例隔离复用 Archery 的 <code>instancepermission</code> 表：<b>DBA 看全量，业务 RD 自动只看到自己有权限的库</b>
+          —— 跟 gh-ost 任务管理（commit <code>c80c1ad</code>）完全一致，0 业务代码改动。
+        </p>
+
+        <h3>AJAX 端点契约</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:300px">端点</th><th style="width:70px">方法</th><th style="width:150px">入参</th><th style="width:110px">perm</th><th>出参</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">api/start/</td><td>POST</td><td>instance_id, db_name</td><td class="mono">add</td><td>{task_id}</td></tr>
+            <tr><td class="mono">api/task_status/&lt;id&gt;/</td><td>GET</td><td>—</td><td class="mono">view</td><td>{status, health_score, risk_high, risk_medium, risk_low}</td></tr>
+            <tr><td class="mono">api/copy_sql/&lt;tid&gt;/&lt;fid&gt;/</td><td>GET</td><td>—</td><td class="mono">view</td><td>{suggested_sql, title, category, level, affected_object}</td></tr>
+            <tr><td class="mono">api/cancel/&lt;id&gt;/</td><td>POST</td><td>—</td><td class="mono">change</td><td>{ok}</td></tr>
+            <tr><td class="mono">api/rerun/&lt;id&gt;/</td><td>POST</td><td>—</td><td class="mono">add</td><td>{task_id}</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p class="note">
+          <code>api/copy_sql</code> 的设计意图：<b>前端不要把 SQL 直接塞进 HTML</b>（转义/XSS 风险 + 复制不完整）。
+          前端点「复制」→ AJAX 取原文 → 写进剪贴板 → 同时填充可编辑文本区。
+        </p>
+      </section>
+
+      <!-- ======== 6 前端 ======== -->
+      <section id="s6">
+        <div class="sec-head"><span class="sec-num">06</span><h2>前端设计</h2></div>
+
+        <h3>技术选型：为什么不引 Vue / Element UI</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:250px">方案</th><th style="width:80px">结论</th><th>理由</th></tr></thead>
+          <tbody>
+            <tr><td><b>Django template + 手写 CSS + 原生 JS</b></td><td><span class="tag tag-ok">采用</span></td><td>跟 ddl_gh_ost / ddl_sync 4 个 extension 完全同构；<code>{% extends 'base.html' %}</code> 直接继承登录态/侧边栏/权限上下文；无构建步骤，发版即改即生效</td></tr>
+            <tr><td>Vue + Element UI</td><td><span class="tag tag-mute">不采用</span></td><td>项目主前端是 Vue2+Element UI，但 <b>extension 层从来没这么做过</b>。要额外处理构建产物、静态资源挂载、Element UI 资源（内网无 CDN）—— 成本高收益低</td></tr>
+            <tr><td>CDN 引 Element UI</td><td><span class="tag tag-warn">绝对不用</span></td><td>内网引 CDN 会垮版。本项目已固化"零外网依赖 + 本地系统字体栈"</td></tr>
+            <tr><td>本地 <code>echarts.min.js</code></td><td><span class="tag tag-ok">采用</span></td><td><code>common/static/echarts/echarts.min.js</code> <b>本地已存在</b> → 趋势看板直接引，零外网</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>页面清单</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:56px">#</th><th style="width:180px">页面</th><th style="width:90px">Phase</th><th style="width:100px">perm</th><th>角色</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">P1</td><td>巡检任务列表</td><td>1</td><td class="mono">view</td><td>全部</td></tr>
+            <tr><td class="mono">P2</td><td>巡检详情</td><td>1</td><td class="mono">view</td><td>全部</td></tr>
+            <tr><td class="mono">P3</td><td>一键巡检弹窗</td><td>1</td><td class="mono">add</td><td>全部</td></tr>
+            <tr><td class="mono">P4</td><td>定时配置</td><td>2</td><td class="mono">change</td><td>仅 DBA</td></tr>
+            <tr><td class="mono">P5</td><td>趋势看板</td><td>2</td><td class="mono">view</td><td>全部（DBA 看全量）</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>P1 · 巡检任务列表</h3>
+        <div class="wire">数据库巡检                                    <b>[+ 一键巡检]</b>   ← add perm 才显示
+┌────────────┬────────────┬───────────┬──────────┬──────────────────────────┐
+│ 实例       │ 库         │ 状态      │ 健康分   │ 风险  │ 操作                     │
+├────────────┼────────────┼───────────┼──────────┼──────────────────────────┤
+│ 业务库     │ hly_card   │ ● 已完成  │   62     │ 3高5中 │ 详情  复制SQL  重跑     │
+│ 业务库     │ hly_log    │ ● 巡检中  │    -     │   -   │ 详情  取消              │
+│ 业务库     │ (全实例)   │ ● 失败    │    -     │   -   │ 详情  重跑  错误原因    │
+└────────────┴────────────┴───────────┴──────────┴──────────────────────────┘
+筛选: [实例▼] [状态▼] [时间范围▼] [关键词🔍]        每页 20 条  ‹ 1 2 3 ›</div>
+        <ul>
+          <li>顶部 4 张统计卡：总任务 / 巡检中 / 高风险库数 / 平均健康分</li>
+          <li>分页用 Django <code>Paginator</code>（<code>?page=</code>），<b>不是</b>前端分页</li>
+          <li>筛选是 GET 参数驱动，跟 <code>ddl_sync/pair_list.html</code> 一致</li>
+          <li>有 running 任务时前端每 5s 调 <code>api_task_status</code>，<b>只刷状态列</b>，不整页 reload；连续 5 分钟仍 running 就停轮询并提示刷新</li>
+          <li>非 DBA 的实例列表由后端 <code>visible_instances(user)</code> 过滤后再给前端</li>
+        </ul>
+
+        <h3>P2 · 巡检详情页 <span class="tag tag-ok">决策 C 的核心落地页</span></h3>
+        <div class="wire">业务库 / hly_card  ·  健康分 62  ·  巡检时间 2026-10-28 19:00  ·  耗时 42s
+RaccoonX 任务: rcnx_a1b2c3  ·  [重新巡检]
+
+┌── <i>高风险</i> (3) ──────────────────────────────────────────────────┐
+│ ● 缺失索引 · hly_card.accesscard_black_detail.create_time            │
+│   影响: 预估全表扫描 4,973,120 行                                     │
+│   规则: MySQL-Index-002   级别: high                                 │
+│   ┌───────────────────────────────────────────────────────────┐      │
+│   │ CREATE INDEX idx_bd_create_time                          │      │
+│   │   ON accesscard_black_detail (create_time);              │      │
+│   └───────────────────────────────────────────────────────────┘      │
+│   [📋 一键复制]  [✏️ 编辑]    提工单请到「SQL 上线」→ 库表变更  │      │
+└───────────────────────────────────────────────────────────────────────┘
+┌── 中风险 (5) ──────────────────────────────────────────────────┐
+│ ● 字符集不统一 · hly_card.accesscard_log ...                      │
+│   [📋 一键复制]  [✏️ 编辑]                                       │
+└───────────────────────────────────────────────────────────────────┘
+[下载完整报告（Word）]  ← 仅 DBA 可见, 免登录链接不外链</div>
+
+        <h4>复制 SQL 交互 8 条验收规格 <span class="tag tag-warn">决策 C 后这是唯一落地通道</span></h4>
+        <ol class="spec">
+          <li><b>一键复制</b> —— AJAX 取 <code>suggested_sql</code> 原文 → <code>navigator.clipboard.writeText()</code>，<b>必须带 <code>document.execCommand('copy')</code> 降级</b>（内网老 Chrome / http 非 https 场景 clipboard API 不可用）</li>
+          <li><b>成功反馈</b> —— 按钮变绿 + 文案变「✓ 已复制」2 秒后还原。<b>不能只弹 alert</b>（打断阅读）</li>
+          <li><b>可编辑</b> —— SQL 在 <code>&lt;textarea readonly&gt;</code> 里，点「✏️ 编辑」去掉 readonly；<b>编辑后能重新复制</b>（复制的是编辑后的内容）</li>
+          <li><b>保留上下文</b> —— 复制按钮旁必须能看到<b>规则名 + 级别 + 受影响对象</b>。只复制一段 SQL 而不说依据，贴到工单里没人知道为什么</li>
+          <li><b>提工单指引</b> —— 固定文案「提工单请到『SQL 上线』→ 库表变更」。不做自动联动，但<b>要给得出下一步在哪</b> —— 纯复制不给路径，等于把负担全推给用户</li>
+          <li><b>空 SQL 兜底</b> —— <code>suggested_sql</code> 为空时复制按钮禁用，提示「该条目无修复 SQL，仅供参考」</li>
+          <li><b>多语句</b> —— 一条 finding 含多条 SQL 时原样复制全部（分号分隔），不擅自截断</li>
+          <li><b>XSS</b> —— SQL 通过 AJAX 取，<b>不塞进 innerHTML</b>；页面展示用 <code>textContent</code> 或 <code>value</code> 赋值</li>
+        </ol>
+
+        <h3>P3 · 一键巡检弹窗</h3>
+        <div class="wire">┌─ 一键巡检 ─────────────────────────────────────┐
+│ 实例:  [业务库 (172.20.2.9:6446)          ▼]  │
+│ 库:    [hly_card / hly_log / (全实例)    ▼]  │
+│                                               │
+│ 巡检范围说明:                                  │
+│   · 仅读取元数据与统计信息, 不修改任何数据      │
+│   · 巡检期间会在目标库上执行只读查询          │
+│                                               │
+│              [取消]      [开始巡检]            │
+└───────────────────────────────────────────────┘</div>
+        <ul>
+          <li>实例下拉选项来自后端 <code>visible_instances(user)</code>，<b>后端过滤后再给前端</b></li>
+          <li>🔶 库下拉先按"能指定"做（传 <code>db_name</code>），Phase 0 结论出来后调整</li>
+          <li>🔶 <b>巡检章节不做 UI</b> —— 8/21 的"模板/深度三档"是臆造概念，本版不画</li>
+          <li>同一 instance + db_name 已有 running 任务时，后端拒绝并提示</li>
+          <li>提交成功跳任务列表 + toast「已提交，巡检在后台执行」</li>
+        </ul>
+
+        <h3>P4 / P5 · 定时配置与趋势看板（Phase 2）</h3>
+        <div class="wire"><b>定时巡检配置</b>                                    [+ 新建定时]
+┌──────────────┬──────────┬─────────────┬──────────────────────────┐
+│ 名称         │ 实例     │ cron        │ 操作                     │
+├──────────────┼──────────┼─────────────┼──────────────────────────┤
+│ 核心库日检   │ 3 个     │ 0 3 * * *   │ 编辑  删除  立即跑       │
+│ 全量周检     │ 全部     │ 0 2 * * 0   │ 编辑  删除  立即跑       │
+└──────────────┴──────────┴─────────────┴──────────────────────────┘
+
+<b>趋势总览</b>                                  时间范围: [7天▼] [30天▼]
+健康分分布:   🟢 优秀(&gt;90) 5   🟡 一般(70-90) 8   🔴 差(&lt;70) 2
+Top10 高风险库:  1. 业务库/hly_card  [3高5中]  62  ...
+健康分趋势 (折线, ECharts 本地 echarts.min.js)</div>
+        <ul>
+          <li>定时落地：<code>django_q.tasks.schedule()</code>，schedule 名 = <code>sql-inspect-schedule-&lt;id&gt;</code>；改/删时必须先 <code>Schedule.delete(existing)</code> 再重建</li>
+          <li>cron <b>不做自定义解析器</b>，直接交给 django-q2（少一个能写错的地方）</li>
+          <li>看板数据由 <code>ext_inspect_task</code> 按天聚合，<b>Archery 侧算</b>，不依赖 RaccoonX</li>
+          <li>看板底部注明健康分口径（口径变更要写 changelog）</li>
+        </ul>
+
+        <h3>UI 规范</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:140px">项</th><th>规范</th></tr></thead>
+          <tbody>
+            <tr><td>颜色</td><td>高 <code>#F56C6C</code> / 中 <code>#E6A23C</code> / 低 <code>#909399</code> / 成功 <code>#67C23A</code> / 主色 <code>#409EFF</code>（沿用 Element UI 色板）</td></tr>
+            <tr><td>字体</td><td>继承 <code>base.html</code>，<b>不自定义字体栈</b>（本项目已固化零外网字体依赖）</td></tr>
+            <tr><td>类名前缀</td><td><code>sqlins-</code>（如 <code>.sqlins-list-card</code>），不跟 <code>gh-ost-</code> / <code>ddlsync-</code> 冲突</td></tr>
+            <tr><td>无障碍</td><td>状态用<b>色块 + 文字</b>，不只靠颜色（色盲友好）</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </section>
+
+      <!-- ======== 7 部署 ======== -->
+      <section id="s7">
+        <div class="sec-head"><span class="sec-num">07</span><h2>部署设计</h2></div>
+
+        <figure>
+          <svg viewBox="0 0 760 268" role="img" aria-label="部署拓扑：134 dev 与 110 prod 各装一份 RaccoonX，两台防火墙隔离不互通">
+            <defs>
+              <marker id="dp1" markerWidth="8" markerHeight="8" refX="6" refY="2.8" orient="auto">
+                <path d="M0,0 L6,2.8 L0,5.6 z" fill="#2f6f5e"/>
+              </marker>
+            </defs>
+            <!-- 134 -->
+            <rect x="20" y="18" width="330" height="200" rx="14" fill="#ffffff" stroke="#2f6f5e" stroke-width="1.6"/>
+            <text x="40" y="42" font-size="11" fill="#2f6f5e" font-family="JetBrains Mono,Consolas,monospace" letter-spacing="1.4">134 DEV · 172.20.2.134</text>
+            <rect x="40" y="54" width="290" height="46" rx="9" fill="#eef4f1"/>
+            <text x="54" y="74" font-size="11.5" fill="#14171e">/opt/archery/prod/  venv py3.11</text>
+            <text x="54" y="91" font-size="11" fill="#7c7a72">gunicorn :9003  ·  qcluster</text>
+            <rect x="40" y="110" width="290" height="46" rx="9" fill="#fdf3f3"/>
+            <text x="54" y="130" font-size="11.5" fill="#14171e">/opt/raccoonx/  venv py3.11</text>
+            <text x="54" y="147" font-size="11" fill="#7c7a72">raccoonx.service :5003  ·  user=archery</text>
+            <rect x="40" y="166" width="290" height="38" rx="9" fill="#f4f1ea"/>
+            <text x="54" y="184" font-size="11.5" fill="#14171e">只连 127.0.0.1:5003</text>
+            <text x="54" y="199" font-size="11" fill="#7c7a72">log: /var/log/raccoonx.log</text>
+
+            <!-- 110 -->
+            <rect x="410" y="18" width="330" height="200" rx="14" fill="#ffffff" stroke="#b06367" stroke-width="1.6"/>
+            <text x="430" y="42" font-size="11" fill="#b06367" font-family="JetBrains Mono,Consolas,monospace" letter-spacing="1.4">110 PROD · 172.20.2.110</text>
+            <rect x="430" y="54" width="290" height="46" rx="9" fill="#eef4f1"/>
+            <text x="444" y="74" font-size="11.5" fill="#14171e">/dbdata/archery_v114_c9236a0/  py3.9</text>
+            <text x="444" y="91" font-size="11" fill="#7c7a72">gunicorn :9123 (5 worker)  ·  qcluster</text>
+            <rect x="430" y="110" width="290" height="46" rx="9" fill="#fdf3f3"/>
+            <text x="444" y="130" font-size="11.5" fill="#14171e">/opt/raccoonx/  venv py3.11</text>
+            <text x="444" y="147" font-size="11" fill="#7c7a72">raccoonx.service :5003  ·  user=archery</text>
+            <rect x="430" y="166" width="290" height="38" rx="9" fill="#f4f1ea"/>
+            <text x="444" y="184" font-size="11.5" fill="#14171e">只连 127.0.0.1:5003</text>
+            <text x="444" y="199" font-size="11" fill="#7c7a72">log: /var/log/raccoonx.log</text>
+
+            <!-- 防火墙 -->
+            <rect x="358" y="18" width="44" height="200" rx="10" fill="#f1efe9" stroke="#e9e3d6" stroke-dasharray="4 4"/>
+            <text x="380" y="106" text-anchor="middle" font-size="10" fill="#7c7a72" font-family="JetBrains Mono,Consolas,monospace">FW</text>
+            <text x="380" y="122" text-anchor="middle" font-size="10" fill="#7c7a72" font-family="JetBrains Mono,Consolas,monospace">隔离</text>
+            <path d="M350,120 L406,120" stroke="#b06367" stroke-width="1.4" stroke-dasharray="4 3" fill="none"/>
+            <text x="380" y="240" text-anchor="middle" font-size="10.5" fill="#b06367">两台各装一份 · 不能依赖 134→110 跳转</text>
+
+            <!-- 底部 -->
+            <rect x="20" y="240" width="330" height="22" rx="8" fill="#fbf5e6" stroke="rgba(138,106,47,.28)"/>
+            <text x="185" y="255" text-anchor="middle" font-size="10.5" fill="#8a6a2f">RaccoonX 只监听回环 · 防火墙不放行 5003</text>
+          </svg>
+          <figcaption>部署拓扑：134 / 110 各装一份，防火墙隔离</figcaption>
+        </figure>
+
+        <h3>目录与服务约定</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:250px">路径</th><th style="width:180px">内容</th><th>属主</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">/opt/raccoonx/</td><td>源码</td><td class="mono">archery:archery</td></tr>
+            <tr><td class="mono">/opt/raccoonx/venv/</td><td>Python 3.11 venv（不污染 Archery 的 venv）</td><td class="mono">archery:archery</td></tr>
+            <tr><td class="mono">/opt/raccoonx/data/</td><td>SQLite 数据（巡检记录、报告索引）</td><td class="mono">archery:archery</td></tr>
+            <tr><td class="mono">/opt/raccoonx/reports/</td><td>生成的 Word / PDF 报告</td><td class="mono">archery:archery</td></tr>
+            <tr><td class="mono">/var/log/raccoonx.log</td><td>服务日志</td><td class="mono">archery:archery</td></tr>
+            <tr><td class="mono">/etc/systemd/system/raccoonx.service</td><td>systemd unit（Restart=always）</td><td class="mono">root:root</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>部署三个网络坑 <span class="tag tag-warn">实测踩出来的</span></h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:230px">坑</th><th style="width:250px">现象</th><th>解法</th></tr></thead>
+          <tbody>
+            <tr><td>GitHub 默认分支是 <b>main</b> 不是 master</td><td>master 的 tarball → <b>404</b></td><td>用 <code>refs/tags/v26.10.27.1</code></td></tr>
+            <tr><td><code>raw.githubusercontent.com</code> <b>不通</b></td><td>curl 20 秒 0 字节</td><td>README / requirements 走 api.github.com 的 contents 接口</td></tr>
+            <tr><td><b>pypi 极慢</b></td><td>simple index 47MB，20 秒只下 12MB</td><td>换阿里云镜像 + <code>--timeout 120 --retries 5</code></td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>Archery 侧部署 6 步</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:44px">#</th><th style="width:230px">步骤</th><th>校验</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">1</td><td>装代码（134 走 git / 110 走 scp）</td><td>md5 双向比对</td></tr>
+            <tr><td class="mono">2</td><td><code>manage.py migrate sql_inspect</code></td><td><code>SHOW TABLES LIKE 'ext_inspect%'</code> → 3 张</td></tr>
+            <tr><td class="mono">3</td><td>配 env（<code>CUSTOM_SQL_INSPECT_ENABLED=True</code> 等）</td><td>shell 读 <code>settings</code> 确认</td></tr>
+            <tr><td class="mono">4</td><td><code>SysConfig().set("raccoonx_api_key", ...)</code></td><td>回读一致（自动加密）</td></tr>
+            <tr><td class="mono">5</td><td>admin 后台给 DBA 组勾 4 个 perm</td><td><code>_is_inspect_admin</code> 返回 True</td></tr>
+            <tr><td class="mono">6</td><td><b>重启 gunicorn + qcluster 两个</b></td><td><code>systemctl is-active</code> 两个都 active</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <div class="callout">
+          <strong>只重启 gunicorn 是不够的</strong> —— qcluster 里还是旧代码的 worker，
+          巡检任务会跑到旧逻辑上。<b>异步任务改动必须同时重启两个服务。</b>
+        </div>
+
+        <h3>安全与数据出境</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:220px">项</th><th>措施</th></tr></thead>
+          <tbody>
+            <tr><td>AI / 云端 LLM</td><td><b>绝不配置</b>任何云端 LLM / 云知识库 API Key（8/19 数据出境教训）</td></tr>
+            <tr><td>RaccoonX 端口</td><td>只监听 <code>127.0.0.1:5003</code>，<b>不绑 0.0.0.0</b>，防火墙也不放行 5003</td></tr>
+            <tr><td>数据库密码</td><td>只在内存传给 RaccoonX，<b>不落盘 / 不进日志 / 不进 raw_result</b>（解析时递归脱敏）</td></tr>
+            <tr><td>API Key</td><td>存 <code>SysConfig()</code>（自动加密），不进 git 跟踪文件</td></tr>
+            <tr><td>报告分享链接</td><td>免登录 = 无鉴权公开面 → <b>只存 URL，不在页面给用户</b></td></tr>
+            <tr><td>巡检账号</td><td>建议 DBA 单独建<b>只读账号</b>给巡检用，不复用有写权限的账号</td></tr>
+            <tr><td>写操作</td><td>巡检链路<b>全程只读</b>，不产生任何 DDL / DML</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>部署顺序与回滚</h3>
+        <div class="wire">部署顺序: <b>134 dev 先, 110 prod 后</b>
+  Phase 0 跑通 → 134 migrate+配env+重启 → 134 造测试库真跑 E2E
+  → commit(changelog 同 commit) → 110 备份 → scp → md5 → migrate
+  → 配 env → 重启双服务 → 只读验证(不真跑)
+
+回滚:
+  <b>Archery 侧</b>: CUSTOM_SQL_INSPECT_ENABLED=False → 重启 → 菜单消失 (最省事, 不动表)
+  <b>RaccoonX 侧</b>: systemctl stop/disable raccoonx + rm -rf /opt/raccoonx</div>
+      </section>
+
+      <!-- ======== 8 测试发版 ======== -->
+      <section id="s8">
+        <div class="sec-head"><span class="sec-num">08</span><h2>测试方案与发版流程</h2></div>
+
+        <h3>单元测试（pytest-django）</h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:250px">测试文件</th><th style="width:170px">覆盖</th><th>关键用例</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">test_sql_inspect_client.py</td><td>客户端</td><td>多候选字段名命中 / 字段缺失降级不崩 / 401 抛错不重试 / 5xx 重试</td></tr>
+            <tr><td class="mono">test_sql_inspect_parser.py</td><td>结果解析</td><td>severity 归一化（critical/HIGH/严重 → high）/ 空 findings / 敏感字段被剔除 / <b>同 category+title 多条不冲突</b></td></tr>
+            <tr><td class="mono">test_sql_inspect_health.py</td><td>健康分</td><td>0 问题 = 100 / high 权重 / 惩罚超限截断为 0 / 上游有分时优先用上游</td></tr>
+            <tr><td class="mono">test_sql_inspect_views.py</td><td>视图 + 权限</td><td>4 个 perm 各自行为 / 业务 RD 只能看到有权限的库 / 未登录 302</td></tr>
+            <tr><td class="mono">test_sql_inspect_tasks.py</td><td>异步链路</td><td>触发失败 → failed / 轮询到终态 → 落库 / <b>超上限 → failed</b> / <b>已终态再轮询 → 直接 return</b>（幂等）</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <div class="callout gold">
+          <strong>mock 单测的坑（来自 DBA-bug 49 / 51）：</strong>
+          ① mock patch 要跟"控制数据"的 fixture <b>绑在同一个 fixture 里</b>，否则 patch 根本没装上；
+          ② 新加事务块时，全 mock 的旧单测会因替身对象没有 <code>pk</code> 而炸 → 用 <code>isinstance</code> 分流；
+          ③ <b>回归测试必须证明"它真能抓住那个 bug"</b>：把实现临时换回坏版本跑一遍，测试必须变红。
+        </div>
+
+        <h3>E2E（134 dev 真跑）<span class="tag tag-warn">dry-run 不算数</span></h3>
+        <div class="wire">E1 造表(50万行, create_time 无索引) → 触发巡检 → 拿到 finding
+E2 finding 里有「建议加索引」类条目 → 复制 SQL 是完整可执行的 DDL
+E3 巡检<b>不修改目标库任何数据</b> (前后 md5 对比关键表)
+E4 任务状态流转 queued → running → success
+E5 RaccoonX 停掉后触发 → task 变 failed (不卡 running)
+E6 巡检超时 → 超时兜底标 failed (改小 MAX_POLL 测)
+E7 业务 RD 账号登录 → 只看到自己有权限的库
+E8 复制 SQL 的前端交互 (剪贴板 + 可编辑 + 保留上下文)</div>
+
+        <h4>A/B 对照（证明因果，不是走过场）</h4>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:220px">场景</th><th style="width:250px">坏版本</th><th>好版本</th></tr></thead>
+          <tbody>
+            <tr><td>契约容错</td><td>上游把 severity 改成 risk_level → 解析崩 / 全丢</td><td>降级解析，finding 数量不变</td></tr>
+            <tr><td>权限隔离</td><td>去掉 instance 过滤 → 业务 RD 能看到全部库</td><td>隔离生效</td></tr>
+            <tr><td>超时兜底</td><td>去掉 max_poll → 任务永久卡 running</td><td>超时标 failed</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>契约回归机制</h3>
+        <p>Phase 0 实测后，把真实响应<b>存成 fixture</b>：</p>
+        <div class="wire">tests/fixtures/raccoonx/
+├── health.json
+├── inspect_trigger_response.json
+├── inspect_running.json
+├── inspect_success.json
+├── inspect_failed.json
+└── inspect_list.json</div>
+        <p>
+          之后每次升级 RaccoonX 版本，<b>拿真机新响应覆盖 fixture 并跑单测</b> →
+          契约漂移在测试里暴露，而不是在生产上暴露。
+        </p>
+
+        <h3>发版流程（134 dev → 110 prod）</h3>
+        <div class="wire">【134 dev】真跑验证 → E2E 8 用例 + pytest 全过
+      ↓
+【本地】commit (changelog 必须同 commit)
+      ↓
+【110 prod】scp 部署 (非 git 仓库)
+  1 备份 mysqldump + 现有代码目录
+  2 scp 逐个文件, 每个 echo PUSHED/FAILED
+  3 md5 双向比对
+  4 远端标记数 grep -c 'CUSTOM-MODIFIED'
+  5 migrate sql_inspect
+  6 配 env + SysConfig API Key
+  7 systemctl restart gunicorn + qcluster
+  8 systemctl is-active 两个都 active
+  9 重启后 0 行新日志 0 traceback
+ 10 只读验证 (不真跑巡检)</div>
+
+        <h4>部署纪律（照搬 bug51 / bug52 的实战经验）</h4>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:300px">纪律</th><th>原因</th></tr></thead>
+          <tbody>
+            <tr><td>scp 与 ssh <b>分开执行</b></td><td>混在一起时 ssh 失败会掩盖 scp 的真实状态</td></tr>
+            <tr><td>每个文件 scp 后 echo PUSHED / FAILED</td><td>一次 scp 多个文件时中途断了不知道断在哪</td></tr>
+            <tr><td>远端必查 <code>grep -c '&lt;项目标记&gt;'</code></td><td>防止传了旧版本</td></tr>
+            <tr><td>md5 双向比对</td><td>防止传输截断</td></tr>
+            <tr><td><b>重启 gunicorn + qcluster 两个</b></td><td>只重启 gunicorn → qcluster 跑旧代码</td></tr>
+            <tr><td>重启后查日志</td><td><code>is-active</code> 只说明进程活着，不说明没报错</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </section>
+
+      <!-- ======== 9 风险 ======== -->
+      <section id="s9">
+        <div class="sec-head"><span class="sec-num">09</span><h2>风险登记与 Phase 0 回填清单</h2></div>
+
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:250px">风险</th><th style="width:70px">等级</th><th style="width:270px">应对</th><th>参照教训</th></tr></thead>
+          <tbody>
+            <tr><td><b>巡检给不出「建议加索引」</b></td><td><span class="tag tag-warn">极高</span></td><td>Phase 0 按 A/B/C/D 四结局矩阵判定，C/D 结局直接停</td><td>8/19 SQLAdvisor / SOAR 双双"装上但没用"</td></tr>
+            <tr><td><b>API 契约与假设不符</b></td><td><span class="tag tag-warn">高</span></td><td>多候选字段名 + 降级不崩 + raw_result 整存可离线重解析</td><td>本设计已修正 3 处（凭据 payload / 健康分 / threading）</td></tr>
+            <tr><td><b>Phase 0 未跑就开工</b></td><td><span class="tag tag-warn">高</span></td><td>硬约束写进开工检查表</td><td>8/19 教训（判定没做就施工）</td></tr>
+            <tr><td><b>复制 SQL 交互做成摆设</b></td><td><span class="tag tag-warn">高</span></td><td>决策 C 下它是唯一落地通道 → 8 条规格逐条验收（含降级复制、可编辑、保留上下文）</td><td>8/13 教训（默认状态要最小化）</td></tr>
+            <tr><td>巡检任务卡在 running</td><td><span class="tag tag-gold">中</span></td><td>django-q2 可重入轮询 + 轮次上限兜底 + 体检工具查僵尸任务</td><td>偏差 3（threading 在多 worker 下丢任务）</td></tr>
+            <tr><td>数据出境（云端 LLM）</td><td><span class="tag tag-warn">高</span></td><td>不配任何云端 API Key；部署 checklist 显式检查</td><td>8/19 教训</td></tr>
+            <tr><td>密码进日志 / 进 raw_result</td><td><span class="tag tag-gold">中</span></td><td>日志只打 host/port/user；raw_result 与 extra 递归脱敏</td><td>8/12 现状一致</td></tr>
+            <tr><td>免登录报告链接外泄</td><td><span class="tag tag-gold">中</span></td><td>只存 URL 不外链；仅 DBA 在 admin 可见</td><td>免登录 = 无鉴权</td></tr>
+            <tr><td>6446 端口转发导致连不上</td><td><span class="tag tag-gold">中</span></td><td>探测 <code>@@port</code> 真实端口再传（复用 8/31 gh-ost 修法）</td><td>8/31 gh-ost FATAL 事故</td></tr>
+            <tr><td>上游迭代快，API 漂移</td><td><span class="tag tag-gold">中</span></td><td>锁版本 + 契约 fixture 回归 + 升级必跑 Phase 0 回归</td><td>8/18 1.10.0→1.14.0 切换历史 bug</td></tr>
+            <tr><td>巡检吃满 CPU 影响生产</td><td><span class="tag tag-gold">中</span></td><td>定时错峰（凌晨 3 点）+ 单任务并发限制 + 只读账号</td><td>巡检是全库扫描</td></tr>
+            <tr><td>110 prod migration 风险</td><td><span class="tag tag-gold">中</span></td><td>3 张表 + 5.7 演练 + 备份</td><td>8/18 五步必做</td></tr>
+            <tr><td>业务 RD 权限乱勾</td><td><span class="tag tag-mute">低</span></td><td>默认最小权限，DBA 手动给</td><td>8/13 教训</td></tr>
+            <tr><td>DBA 误以为「复制 SQL」= 自动执行</td><td><span class="tag tag-mute">低</span></td><td>UI 明确写「提工单请到 SQL 上线」+ 复制后 toast 提示</td><td>决策 C 的语义边界</td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>Phase 0 回填清单 <span class="tag tag-warn">跑完后逐条填进设计稿</span></h3>
+        <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:44px">#</th><th style="width:300px">待回填项</th><th style="width:200px">回填章节</th><th>阻塞什么</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">1</td><td>触发 payload 真实字段名</td><td class="mono">trigger_inspect()</td><td>客户端能否工作</td></tr>
+            <tr><td class="mono">2</td><td>巡检库粒度（能否指定 db_name）</td><td class="mono">一键巡检弹窗</td><td>弹窗的库下拉</td></tr>
+            <tr><td class="mono">3</td><td>巡检章节 / 模板的真实概念</td><td class="mono">一键巡检弹窗</td><td>是否要出章节选择 UI</td></tr>
+            <tr><td class="mono">4</td><td>finding 数组路径 + severity 取值</td><td class="mono">FIELD_ALIASES</td><td>结果解析</td></tr>
+            <tr><td class="mono">5</td><td>建议 SQL 字段名 + 内容形态</td><td class="mono">result_parser</td><td><b>复制 SQL 能不能落地</b></td></tr>
+            <tr><td class="mono">6</td><td>健康分是否存在</td><td class="mono">health_score</td><td>走自算还是直取</td></tr>
+            <tr><td class="mono">7</td><td>任务状态枚举</td><td class="mono">poll_inspect()</td><td>终态判定</td></tr>
+            <tr><td class="mono">8</td><td>报告链接字段 + 落盘路径</td><td class="mono">report_url</td><td>报告下载入口</td></tr>
+            <tr><td class="mono">9</td><td>API Key 获取入口</td><td class="mono">配置项</td><td>部署脚本</td></tr>
+            <tr><td class="mono">10</td><td>巡检耗时 / 资源占用</td><td class="mono">容量规划</td><td>轮询上限</td></tr>
+            <tr><td class="mono">11</td><td>定时巡检是否支持（服务端）</td><td class="mono">定时配置</td><td>客户端排还是服务端排</td></tr>
+            <tr><td class="mono">12</td><td><b>生死线结论（A/B/C/D）</b></td><td class="mono">全文</td><td><b>整个项目做不做</b></td></tr>
+          </tbody>
+        </table>
+        </div>
+
+        <h3>里程碑与工时</h3>
+        <ol class="timeline">
+          <li class="gate">
+            <div class="tl-t">Phase 0 · 门槛验证 <span class="tag tag-warn">生死线</span><span class="tag tag-mute">0.5~1 天</span></div>
+            <p class="tl-d">装 RaccoonX + 实测契约 + 判生死线 —— <b>阻塞后面全部</b></p>
+          </li>
+          <li>
+            <div class="tl-t">Phase 1-a · 脚手架 <span class="tag tag-mute">1 天</span></div>
+            <p class="tl-d">3 张表 + 权限 + 菜单 + 路由骨架</p>
+          </li>
+          <li>
+            <div class="tl-t">Phase 1-b · 客户端与解析 <span class="tag tag-mute">1 天</span></div>
+            <p class="tl-d">客户端 + 凭据 + 结果解析 + 健康分</p>
+          </li>
+          <li>
+            <div class="tl-t">Phase 1-c · 异步链路 <span class="tag tag-mute">1 天</span></div>
+            <p class="tl-d">django-q2 触发 + 可重入轮询 + 超时兜底</p>
+          </li>
+          <li>
+            <div class="tl-t">Phase 1-d · 页面 <span class="tag tag-mute">1.5 天</span></div>
+            <p class="tl-d">3 个页面 + <b>复制 SQL 交互 8 条规格</b></p>
+          </li>
+          <li>
+            <div class="tl-t">Phase 1-e · 验收 <span class="tag tag-mute">1 天</span></div>
+            <p class="tl-d">单测 + E2E + 134 dev 真跑</p>
+          </li>
+          <li>
+            <div class="tl-t">Phase 2 · DBA 增强 <span class="tag tag-mute">3 天</span></div>
+            <p class="tl-d">定时配置 + 趋势看板 + 钉钉通知</p>
+          </li>
+          <li class="cut">
+            <div class="tl-t">Phase 3 · 工单联动 <span class="tag tag-mute">已砍掉</span></div>
+            <p class="tl-d">决策 C —— 不做</p>
+          </li>
+        </ol>
+        <p class="note">Phase 1 合计 ≈ 4.5~5 天（比 8/21 的 1 周多 1 天，因为复制 SQL 交互按核心交互做扎实了）</p>
+      </section>
+
+      <div class="foot">
+        <div class="foot-grid">
+          <div>设计全文 · <a href="2026-10-28_raccoonx-integration-design-v2.md">2026-10-28_raccoonx-integration-design-v2.md</a></div>
+          <div>实施规划 · <a href="../plans/2026-10-28-raccoonx-integration-plan.md">2026-10-28-raccoonx-integration-plan.md</a></div>
+          <div>Phase 0 Runbook · <a href="../plans/2026-10-28-raccoonx-phase0-runbook.md">2026-10-28-raccoonx-phase0-runbook.md</a></div>
+          <div>决策 changelog · <a href="../changelogs/2026-10-28_raccoonx-integration-decisions.md">2026-10-28_raccoonx-integration-decisions.md</a></div>
+          <div>被取代的 v1 · <a href="2026-08-21_raccoonx-integration-design.md">2026-08-21_raccoonx-integration-design.md</a></div>
+          <div>RaccoonX · <a href="https://github.com/fiyo/DBCheck">github.com/fiyo/DBCheck</a></div>
+        </div>
+        <p style="margin-top:14px">本文档为内部详细设计，基于三个已拍板决策。字体与资源全部本地加载，零外网依赖。</p>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+</body>
+</html>

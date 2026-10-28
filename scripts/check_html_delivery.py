@@ -68,7 +68,8 @@ print("[2] 编号: 侧边 %d / 移动 %d / 顶栏 %d / 章节 %d / kicker %s -> 
          "OK" if side == mobile == top == h2s else "FAIL"))
 
 # ---------- 3. 关键内容关键词计数下限 ----------
-REQUIRED = {
+# 每份文档一份关键词档案 (按文件名匹配); 没匹配到用 DEFAULT
+DEFAULT_REQUIRED = {
     "RaccoonX": 8,
     "Archery": 8,
     "Phase 0": 3,
@@ -91,6 +92,43 @@ REQUIRED = {
     "待启动": 1,
     "已砍掉": 1,
 }
+
+PROFILES = {
+    "raccoonx-integration-design-v2.html": {
+        "RaccoonX": 10,
+        "Archery": 10,
+        "Phase 0": 3,
+        "Phase 1": 3,
+        "Phase 2": 2,
+        "Phase 3": 2,
+        "X-API-Key": 1,
+        "db_name": 3,
+        "health_score": 3,
+        "django-q2": 3,
+        "get_username_password": 2,
+        "suggested_sql": 3,
+        "raw_result": 2,
+        "SysConfig": 2,
+        "ext_inspect_task": 3,
+        "ext_inspect_finding": 2,
+        "ext_inspect_schedule": 2,
+        "get_username_password": 2,
+        "migrate": 2,
+        "systemctl": 2,
+        "raccoonx.service": 2,
+        "复制 SQL": 3,
+        "A/B/C/D": 2,
+        "✅": 3,
+        "🔶": 3,
+    },
+}
+
+REQUIRED = dict(DEFAULT_REQUIRED)
+for _k, _v in PROFILES.items():
+    if _k in path:
+        REQUIRED = _v
+        break
+
 for kw, minimum in REQUIRED.items():
     n = html.count(kw)
     if n < minimum:
@@ -125,7 +163,7 @@ print("[6] 待办类内容: %d 项黑名单均未命中 (白名单放行 '待启
       % len(PENDING_BAN))
 
 # ---------- 7. 组件齐全性 ----------
-COMPONENTS = {
+DEFAULT_COMPONENTS = {
     "stat 数字卡": 'class="stat-n"',
     "bench 条": 'class="bench"',
     "timeline 时间线": 'class="timeline"',
@@ -139,6 +177,31 @@ COMPONENTS = {
     "verdict 徽标": 'class="tag tag-ok"',
     "mono 等宽": 'class="mono"',
 }
+
+COMPONENT_PROFILES = {
+    "raccoonx-integration-design-v2.html": {
+        "stat 数字卡": 'class="stat-n"',
+        "timeline 时间线": 'class="timeline"',
+        "opt 选项卡": 'class="opt',
+        "callout 提示": 'class="callout',
+        "table 表格": "<table",
+        "figure 图": "<figure",
+        "inline svg": "<svg",
+        "verdict 徽标": 'class="tag tag-ok"',
+        "mono 等宽": 'class="mono"',
+        "wire 线框": 'class="wire"',
+        "spec 规格表": 'class="spec"',
+        "确定性分区": 'class="certain"',
+        "cbox 分类框": 'class="cbox',
+    },
+}
+
+COMPONENTS = dict(DEFAULT_COMPONENTS)
+for _k, _v in COMPONENT_PROFILES.items():
+    if _k in path:
+        COMPONENTS = _v
+        break
+
 for name, needle in COMPONENTS.items():
     if needle not in html:
         err("组件缺失: %s (%s)" % (name, needle))
