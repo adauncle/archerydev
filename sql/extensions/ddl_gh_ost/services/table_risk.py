@@ -123,6 +123,28 @@ _INPLACE_PATTERNS = [
     ("rename_table", re.compile(r"\brename\s+(to\b|table\b|index|key)", re.IGNORECASE)),
 ]
 
+## CUSTOM-MODIFIED: DBA-bug 52 独立索引语句识别 @ 2026-10-28 @ mavis
+## 关联: docs/changelogs/2026-10-28_dba-bug-52-create-index-false-big-table-alert.md
+## 业务: 10/28 生产 hly_mid_monitor.t_party_api (0 行 / 0.1MB) 建索引, 提交页弹红色
+##       "大表 DDL" 告警 + 自动勾 gh-ost —— 阈值 10w 行 / 100MB, 差了三个数量级还报。
+## 根因: 下面 classify_alter_operation 只认 ALTER TABLE, CREATE INDEX 落到
+##       "未知类型 -> 保守走 gh-ost" -> 误判大表 (而且执行层也被带偏, 小表建索引
+##       本可以一条原生 SQL 秒级完成, 却被强制拉进 gh-ost 6 道预检)。
+## 修法: 独立索引语句判 INPLACE —— 跟 ALTER TABLE ADD/DROP INDEX 同风险等级。
+##       DBA-bug-10 早就把 CREATE INDEX 当作"等价 ALTER ADD INDEX"处理 (sync_trigger
+##       的 _CREATE_INDEX_PATTERN), 这里把两处实现对齐, 不再漂移。
+## 安全性: MySQL 5.7/8.0 的 CREATE INDEX 默认 ALGORITHM=INPLACE, LOCK=NONE,
+##       只 rebuild 索引不锁 DML; 走 INPLACE 阈值 50MB (DBA-bug-48 拍板) ——
+##       小表走原生, 真大表仍命中阈值走 gh-ost, 大表防呆不失效。
+_CREATE_INDEX_HEAD_RE = re.compile(
+    r"^\s*create\s+(?:unique\s+|fulltext\s+|spatial\s+)?index\b",
+    re.IGNORECASE,
+)
+_DROP_INDEX_HEAD_RE = re.compile(
+    r"^\s*drop\s+index\b",
+    re.IGNORECASE,
+)
+
 
 def classify_alter_operation(alter_sql: str) -> Tuple[str, str]:
     """判断一条 ALTER 的原生风险等级 (不看表大小)。
@@ -137,6 +159,14 @@ def classify_alter_operation(alter_sql: str) -> Tuple[str, str]:
     cleaned = alter_sql.strip().rstrip(";").strip()
     m = _ALTER_HEAD_RE.match(cleaned)
     if not m:
+        ## CUSTOM-MODIFIED: DBA-bug 52 独立索引语句判 INPLACE @ 2026-10-28 @ mavis
+        ## 关联: docs/changelogs/2026-10-28_dba-bug-52-create-index-false-big-table-alert.md
+        ## 根因: 原来这里直接 return RISK_UNKNOWN, 而 evaluate_ddl_risk 对 unknown 是
+        ##       "保守走 gh-ost" -> 空表建索引也被报成"大表 DDL"。
+        if _CREATE_INDEX_HEAD_RE.match(cleaned):
+            return RISK_INPLACE, "create_index"
+        if _DROP_INDEX_HEAD_RE.match(cleaned):
+            return RISK_INPLACE, "drop_index"
         return RISK_UNKNOWN, "不是 ALTER TABLE 语句"
     body = (m.group("body") or "").strip()
     if not body:

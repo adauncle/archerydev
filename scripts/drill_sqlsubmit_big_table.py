@@ -119,7 +119,12 @@ with open(fp) as f:
 checks = [
     ("big_table_alert 字段读取", "data.big_table_alert" in content),
     ("大表 DDL 提示文案", "是大表 DDL" in content),
-    ("强烈建议勾选 gh-ost 提示", "强烈建议在上方勾选" in content),
+    ## CUSTOM-MODIFIED: 2026-10-28 mavis — 期望文案跟实际模板对齐
+    ## 根因: "提交页自动勾选 gh-ost" 功能上线后, 模板文案从"强烈建议在上方勾选"
+    ##       改成了"已自动勾选 '启用 gh-ost 无锁变更'", drill 期望没跟着更新 ->
+    ##       Case F 一直 MISS (A~E 全 PASS 时看着像真 bug, 实际是期望过期)。
+    ## 关联: docs/changelogs/2026-10-28_dba-bug-52-create-index-false-big-table-alert.md
+    ("已自动勾选 gh-ost 提示", "已自动勾选" in content),
     ("大表 alert div", "sqlsubmit-big-table-alert" in content),
     ("拼接到 html 变量", "bigTableAlertHtml +" in content),
 ]
