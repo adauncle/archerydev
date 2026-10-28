@@ -26,6 +26,8 @@ import logging
 import re
 import time
 
+from contextlib import nullcontext
+
 from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
@@ -389,9 +391,31 @@ def workflow_passed_handler(sender, instance, created, **kwargs):
     避坑 (W1-D3 §9.3 实战 5):
     1. **异常兜底**: 整个 try/except, 异常不能阻塞业务库 DDL 主流程
     2. **post_save 触发频繁**: 只在 status=workflow_review_pass (audit PASSED) 时触发
-    3. **重复触发**: DdlSyncHistory.sync_status='syncing' 唯一约束防重
-    4. **disabled 跳过**: pair.enabled=False 不创建 history
-    5. **orphan 跳过**: 表名不在白/黑名单 → skipped 记录 (DBA 排查)
+    3. **disabled 跳过**: pair.enabled=False 不创建 history
+    4. **orphan 跳过**: 表名不在白/黑名单 → skipped 记录 (DBA 排查)
+
+    ## CUSTOM-MODIFIED: DBA-bug 51 防重三层 @ 2026-10-28 @ mavis
+    ## 关联: docs/changelogs/2026-10-28_dba-bug-51-duplicate-mirror-workflow.md
+    ## 根因 (10/28 wf#5023 → 产出 wf#5027 + wf#5028 两个完全相同的镜像工单):
+    ##   post_save 对**每一次 save()** 都会触发, 而原判据只有 "status == workflow_review_pass",
+    ##   它回答的是"这个工单现在是不是已过审", 不是"这次 save 是不是把状态**改成**了已过审"。
+    ##   → 工单一旦进入 workflow_review_pass, 之后任何一次 save (哪怕只改
+    ##     native_alter_results 这种跟同步毫不相干的字段) 都会重跑一遍完整同步流程
+    ##     → 再建一个镜像工单 + 再写一条 history。
+    ##   实证触发源 (生产 10:47:04 时间线, 两次间隔 153ms):
+    ##     第 1 次 = 审批通过 save(status)
+    ##     第 2 次 = ddl_gh_ost/views.py:540 save(update_fields=["native_alter_results"])
+    ##              (lazy auto-enable → _enable_ghost_for_workflow 写分流结果)
+    ##   ⚠ 老注释写的 "DdlSyncHistory.sync_status='syncing' 唯一约束防重" 是**空头支票**:
+    ##     models.py 里 DdlSyncHistory 只有 indexes, 从来没有 unique 约束, 防重从未落地。
+    ## 修法 (三层, 缺一不可):
+    ##   1. 源头: update_fields 明确不含 status → 本次保存与同步判定无关 → 直接 return
+    ##   2. 幂等: 该 (source_workflow, pair) 已有 DdlSyncHistory 记录 → 跳过整个 pair
+    ##      (一个源工单对一个库对最多一个镜像工单, 与 create_target_workflow 调用粒度一致)
+    ##   3. 并发: transaction.atomic() + select_for_update() 锁源工单行, 把同一源工单的
+    ##      并发触发串行化 (等价于唯一约束, 但**零 schema 变更** ——
+    ##      加 UniqueConstraint(source_workflow, pair, table_name) 会撞"同表多 ALTER"合法场景,
+    ##      详见 changelog §3.3)
     """
     # 9/1 W1-D3 §9.3 实战 1: 整个 try/except 兜底, 异常不能阻塞业务库 DDL 主流程
     try:
@@ -400,6 +424,22 @@ def workflow_passed_handler(sender, instance, created, **kwargs):
             return
         if instance.status != "workflow_review_pass":
             return
+
+        ## CUSTOM-MODIFIED: DBA-bug 51 第 1 层 · 源头消除二次触发 @ 2026-10-28 @ mavis
+        ## 关联: docs/changelogs/2026-10-28_dba-bug-51-duplicate-mirror-workflow.md
+        ## Django 的 post_save 会把 save(update_fields=[...]) 的 update_fields 原样传下来。
+        ## 当本次保存明确只更新了**非 status** 字段时 (典型: gh-ost lazy auto-enable 写
+        ## native_alter_results), 这次 save 跟"工单刚通过审核"毫无关系, 不该触发同步。
+        ## 不影响: save(update_fields=["status", ...]) / 全量 save() (update_fields=None)。
+        update_fields = kwargs.get("update_fields")
+        if update_fields and "status" not in update_fields:
+            logger.debug(
+                "ddl_sync.workflow_passed_handler: 本次保存未涉及 status (update_fields=%s), "
+                "跳过同步触发 instance=%s",
+                update_fields, getattr(instance, "id", "?"),
+            )
+            return
+
         # 双重保险: audit.current_status = PASSED 才算
         audit = instance.get_audit()
         if not audit or audit.current_status != WorkflowStatus.PASSED:
@@ -428,118 +468,181 @@ def workflow_passed_handler(sender, instance, created, **kwargs):
         if not all_alters:
             return  # 没 ALTER, 不触发 (Phase 2 加 CREATE/DROP/RENAME)
 
-        # 5. 对每个匹配库对触发同步 (循环每个 pair, 每个 ALTER 独立判定)
-        for pair in pairs:
-            kept_alters = []       # 通过 _should_sync 的 ALTER
-            skipped_alters = []    # 没通过的 ALTER (DBA 排查)
+        ## CUSTOM-MODIFIED: DBA-bug 51 第 2+3 层 · 幂等 + 并发串行 @ 2026-10-28 @ mavis
+        ## 关联: docs/changelogs/2026-10-28_dba-bug-51-duplicate-mirror-workflow.md
+        ## 第 2 层 (幂等): 一个源工单对一个库对最多产出一个镜像工单 ——
+        ##   与 create_target_workflow() 的调用粒度一致 (pair 循环里每个 pair 只调一次)。
+        ##   查该 (source_workflow, pair) 是否已有 DdlSyncHistory 记录, 有 → 跳过整个 pair。
+        ##   判据取"任意状态"而不是只查 syncing/synced:
+        ##     - skipped (黑名单不匹配 / 目标库无表) 同样代表"已判定过", 不该每次触发重判重写
+        ##     - failed (镜像工单创建失败) 不该自动无限重试, 失败原因已落库, DBA 人工介入
+        ## 第 3 层 (并发): select_for_update 锁源工单行, 把同一源工单的并发触发串行化;
+        ##   否则两个请求同时进入时都查不到记录 → 都建工单 (先查后写 race)。
+        ##   等价于唯一约束, 但**零 schema 变更** (加 UniqueConstraint 会撞"同表多 ALTER"合法场景)。
+        ## 第 3 层 (并发): 事务块 + 锁源工单行, 把同一源工单的并发触发串行化
+        ##   只有真实 SqlWorkflow 才进事务块 —— 单元测试用的替身对象 (FakeWorkflow 等) 不碰 DB,
+        ##   走 nullcontext 无事务路径 (加锁与幂等查询同步跳过, 见下方 isinstance 判断)。
+        ##   进事务失败不能阻断同步 (handler 的兜底原则) —— 退化为"无锁幂等"模式。
+        if isinstance(instance, SqlWorkflow):
+            tx_ctx = transaction.atomic()
+        else:
+            tx_ctx = nullcontext()
+        with tx_ctx:
+            # 第 3 层 (并发): 锁住源工单行, 把同一源工单的并发触发串行化
+            #   (SQLite 后端不支持 select_for_update, Django 会静默忽略)
+            #   加锁失败不能阻断同步 (handler 的兜底原则) —— 退化为"无锁幂等"模式。
+            if isinstance(instance, SqlWorkflow):
+                try:
+                    locked_wf = SqlWorkflow.objects.select_for_update().filter(
+                        pk=instance.pk
+                    ).first()
+                    if locked_wf is None:
+                        logger.warning(
+                            "ddl_sync.workflow_passed_handler: 源工单已不存在, 跳过 instance=%s",
+                            instance.pk,
+                        )
+                        return
+                except Exception:
+                    logger.warning(
+                        "ddl_sync.workflow_passed_handler: 加锁失败, 退化为无锁幂等模式 "
+                        "instance=%s",
+                        getattr(instance, "id", "?"), exc_info=True,
+                    )
 
-            # 5.1 对每个 ALTER 独立判定白/黑名单
-            for alter in all_alters:
-                if _should_sync(pair, alter["table"]):
-                    kept_alters.append(alter)
-                else:
-                    skipped_alters.append(alter)
+            # 5. 对每个匹配库对触发同步 (循环每个 pair, 每个 ALTER 独立判定)
+            for pair in pairs:
+                # 第 2 层 (幂等): 该 (源工单, 库对) 已处理过 → 跳过, 绝不重复生成镜像工单
+                already_done = False
+                if isinstance(instance, SqlWorkflow):
+                    try:
+                        already_done = DdlSyncHistory.objects.filter(
+                            source_workflow_id=instance.pk,
+                            pair_id=pair.id,
+                        ).exists()
+                    except Exception:
+                        logger.warning(
+                            "ddl_sync.workflow_passed_handler: 幂等检查失败, 继续执行 "
+                            "instance=%s pair=%s",
+                            getattr(instance, "id", "?"), pair.id, exc_info=True,
+                        )
+                if already_done:
+                    logger.info(
+                        "ddl_sync.workflow_passed_handler: (源工单, 库对) 已处理过, 跳过重复同步 "
+                        "src_wf=%s pair=%s",
+                        instance.pk, pair.id,
+                    )
+                    continue
 
-            # 5.2 写 skipped history (每个 skipped ALTER 一条, DBA 排查用)
-            for alter in skipped_alters:
-                DdlSyncHistory.objects.create(
-                    pair=pair,
-                    source_workflow=instance,
-                    table_name=alter["table"],
-                    ddl_text=alter["full"],
-                    sync_status="skipped",
-                    error_message="白/黑名单不匹配 (orphan) - 9/17 DDL-Sync-Bug-A 多 ALTER split",
-                    finished_at=timezone.now(),
-                )
+                kept_alters = []       # 通过 _should_sync 的 ALTER
+                skipped_alters = []    # 没通过的 ALTER (DBA 排查)
 
-            # 5.3 没 kept ALTER → 不创建镜像工单 (但已写 skipped history, 给 DBA 排查)
-            if not kept_alters:
-                continue
+                # 5.1 对每个 ALTER 独立判定白/黑名单
+                for alter in all_alters:
+                    if _should_sync(pair, alter["table"]):
+                        kept_alters.append(alter)
+                    else:
+                        skipped_alters.append(alter)
 
-            ## CUSTOM-MODIFIED: DBA-bug-49 目标库表存在性预检 @ 2026-10-27 @ mavis
-            ## 关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
-            ## 业务: 历史库是定期归档的快照, 源库新表在历史库**不存在**。
-            ##       这类表生成镜像工单后执行必然失败 (10/27 wf#5021 实例:
-            ##       "表 'hly_whitebar.deduct_way_change_record' 不存在")。
-            ##       历史库同步的前提是**两边有对应的表**, 所以生成工单前先确认。
-            ## 修法: 目标库没这张表 → 不生成镜像工单, 记 skipped + 明确原因。
-            ##       查不动 (连不上/权限不足) → 同样跳过 (保守: 不能确认就不生成)。
-            ## BUGFIX (10/27 E2E 抓到): 初版写成 `kept_alters, target_missing_alters = [], []`,
-            ##       先把 kept_alters 清空再 for 遍历 → 遍历空列表 → kept 永远为空
-            ##       → `if not kept_alters: continue` → **一个镜像工单都不会生成** (100% 静默失效)。
-            ##       修法: 用新变量 still_kept 收集, 最后再赋回 kept_alters。
-            target_missing_alters = []
-            still_kept = []
-            for alter in kept_alters:
-                _exists, _reason = _target_table_exists(pair, alter["table"])
-                if _exists:
-                    still_kept.append(alter)
-                else:
-                    target_missing_alters.append((alter, _reason))
-            kept_alters = still_kept
-
-            for alter, _reason in target_missing_alters:
-                DdlSyncHistory.objects.create(
-                    pair=pair,
-                    source_workflow=instance,
-                    table_name=alter["table"],
-                    ddl_text=alter["full"],
-                    sync_status="skipped",
-                    error_message=_reason,
-                    finished_at=timezone.now(),
-                )
-                logger.info(
-                    "ddl_sync: 目标库无此表, 跳过同步 pair=%s table=%s: %s",
-                    pair.id, alter["table"], _reason,
-                )
-
-            if not kept_alters:
-                continue
-
-            # 5.4 拼 kept 的 sql_content (只含通过名单的 ALTER, 不是全文)
-            kept_sql = "\n".join([alter["full"] for alter in kept_alters])
-
-            # 5.5 应用 transform_rule (Phase 1-2 简化: 原样返回)
-            transformed_ddl = _apply_transform_rule(kept_sql, pair, kept_alters[0]["table"])
-
-            # 5.6 创建镜像工单 + 走 audit_setting
-            try:
-                target_workflow = create_target_workflow(instance, pair, transformed_ddl)
-            except Exception as e:
-                # 镜像工单创建失败 (FK/group/audit 错), 标 failed 不阻塞主流程
-                logger.exception(
-                    "ddl_sync.workflow_passed_handler: create_target_workflow 失败 pair=%s kept_count=%s",
-                    pair.id, len(kept_alters),
-                )
-                # failed 记录 (每个 kept 一条)
-                for alter in kept_alters:
+                # 5.2 写 skipped history (每个 skipped ALTER 一条, DBA 排查用)
+                for alter in skipped_alters:
                     DdlSyncHistory.objects.create(
                         pair=pair,
                         source_workflow=instance,
                         table_name=alter["table"],
                         ddl_text=alter["full"],
-                        transformed_ddl_text=transformed_ddl,
-                        sync_status="failed",
-                        error_message=f"创建镜像工单失败: {e}",
+                        sync_status="skipped",
+                        error_message="白/黑名单不匹配 (orphan) - 9/17 DDL-Sync-Bug-A 多 ALTER split",
                         finished_at=timezone.now(),
                     )
-                continue
 
-            # 5.7 写 syncing history (每个 kept 一条, target_workflow 共享)
-            for alter in kept_alters:
-                DdlSyncHistory.objects.create(
-                    pair=pair,
-                    source_workflow=instance,
-                    target_workflow=target_workflow,
-                    table_name=alter["table"],
-                    ddl_text=alter["full"],
-                    transformed_ddl_text=transformed_ddl,
-                    sync_status="syncing",
+                # 5.3 没 kept ALTER → 不创建镜像工单 (但已写 skipped history, 给 DBA 排查)
+                if not kept_alters:
+                    continue
+
+                ## CUSTOM-MODIFIED: DBA-bug-49 目标库表存在性预检 @ 2026-10-27 @ mavis
+                ## 关联: docs/changelogs/2026-10-27_dba-bug-49-ddl-sync-whitelist-and-target-precheck.md
+                ## 业务: 历史库是定期归档的快照, 源库新表在历史库**不存在**。
+                ##       这类表生成镜像工单后执行必然失败 (10/27 wf#5021 实例:
+                ##       "表 'hly_whitebar.deduct_way_change_record' 不存在")。
+                ##       历史库同步的前提是**两边有对应的表**, 所以生成工单前先确认。
+                ## 修法: 目标库没这张表 → 不生成镜像工单, 记 skipped + 明确原因。
+                ##       查不动 (连不上/权限不足) → 同样跳过 (保守: 不能确认就不生成)。
+                ## BUGFIX (10/27 E2E 抓到): 初版写成 `kept_alters, target_missing_alters = [], []`,
+                ##       先把 kept_alters 清空再 for 遍历 → 遍历空列表 → kept 永远为空
+                ##       → `if not kept_alters: continue` → **一个镜像工单都不会生成** (100% 静默失效)。
+                ##       修法: 用新变量 still_kept 收集, 最后再赋回 kept_alters。
+                target_missing_alters = []
+                still_kept = []
+                for alter in kept_alters:
+                    _exists, _reason = _target_table_exists(pair, alter["table"])
+                    if _exists:
+                        still_kept.append(alter)
+                    else:
+                        target_missing_alters.append((alter, _reason))
+                kept_alters = still_kept
+
+                for alter, _reason in target_missing_alters:
+                    DdlSyncHistory.objects.create(
+                        pair=pair,
+                        source_workflow=instance,
+                        table_name=alter["table"],
+                        ddl_text=alter["full"],
+                        sync_status="skipped",
+                        error_message=_reason,
+                        finished_at=timezone.now(),
+                    )
+                    logger.info(
+                        "ddl_sync: 目标库无此表, 跳过同步 pair=%s table=%s: %s",
+                        pair.id, alter["table"], _reason,
+                    )
+
+                if not kept_alters:
+                    continue
+
+                # 5.4 拼 kept 的 sql_content (只含通过名单的 ALTER, 不是全文)
+                kept_sql = "\n".join([alter["full"] for alter in kept_alters])
+
+                # 5.5 应用 transform_rule (Phase 1-2 简化: 原样返回)
+                transformed_ddl = _apply_transform_rule(kept_sql, pair, kept_alters[0]["table"])
+
+                # 5.6 创建镜像工单 + 走 audit_setting
+                try:
+                    target_workflow = create_target_workflow(instance, pair, transformed_ddl)
+                except Exception as e:
+                    # 镜像工单创建失败 (FK/group/audit 错), 标 failed 不阻塞主流程
+                    logger.exception(
+                        "ddl_sync.workflow_passed_handler: create_target_workflow 失败 pair=%s kept_count=%s",
+                        pair.id, len(kept_alters),
+                    )
+                    # failed 记录 (每个 kept 一条)
+                    for alter in kept_alters:
+                        DdlSyncHistory.objects.create(
+                            pair=pair,
+                            source_workflow=instance,
+                            table_name=alter["table"],
+                            ddl_text=alter["full"],
+                            transformed_ddl_text=transformed_ddl,
+                            sync_status="failed",
+                            error_message=f"创建镜像工单失败: {e}",
+                            finished_at=timezone.now(),
+                        )
+                    continue
+
+                # 5.7 写 syncing history (每个 kept 一条, target_workflow 共享)
+                for alter in kept_alters:
+                    DdlSyncHistory.objects.create(
+                        pair=pair,
+                        source_workflow=instance,
+                        target_workflow=target_workflow,
+                        table_name=alter["table"],
+                        ddl_text=alter["full"],
+                        transformed_ddl_text=transformed_ddl,
+                        sync_status="syncing",
+                    )
+                logger.info(
+                    "ddl_sync.workflow_passed_handler: 镜像工单创建成功 pair=%s kept_count=%s skipped_count=%s target_wf=%s",
+                    pair.id, len(kept_alters), len(skipped_alters), target_workflow.id,
                 )
-            logger.info(
-                "ddl_sync.workflow_passed_handler: 镜像工单创建成功 pair=%s kept_count=%s skipped_count=%s target_wf=%s",
-                pair.id, len(kept_alters), len(skipped_alters), target_workflow.id,
-            )
     except Exception as e:
         # 9/1 W1-D3 §9.3 实战 1: 整个 try/except 兜底, 异常不能阻塞业务库 DDL 主流程
         logger.exception(
