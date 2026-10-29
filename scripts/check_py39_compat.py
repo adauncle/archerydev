@@ -48,13 +48,16 @@ RUNTIME_APIS = [
 ]
 
 # Django 5.x 才有的 API (110 prod = Django 4.2)
+# ⚠️ 判据必须写死"真的是 Django 的 Field(...)" —— 否则会把**同名普通函数关键字参数**
+#    (RaccoonX 源码里 `def _ct_pg(data, flavor, db_default='postgres')` 这种) 误判成不兼容。
 DJANGO5_APIS = [
     (r"models\.CheckConstraint\(\s*condition\s*=", "CheckConstraint(condition=) 是 Django 5.1+, 4.2 要用 check="),
+    (r"\bField\([^)]*\bcondition\s*=", "Field(condition=) 是 Django 5.1+, 4.2 要用 check="),
     (r"\bGenerateConstraint\b", "django.db.models.functions.GenerateConstraint 是 Django 5.0+"),
     (r"\bCompositePrimaryKey\b", "CompositePrimaryKey 是 Django 5.2+"),
-    (r"\bdb_default\b", "Field(db_default=) 是 Django 5.0+"),
+    (r"\bField\([^)]*\bdb_default\s*=", "Field(db_default=) 是 Django 5.0+"),
     (r"\bGeneratedField\b", "GeneratedField 是 Django 5.0+"),
-    (r"\bRequest\.headers\b", "确认 Django 4.2 下 request.headers 可用"),
+    (r"\brequest\.headers\b", "确认 Django 4.2 下 request.headers 可用"),
 ]
 
 
@@ -73,6 +76,11 @@ def iter_py_files(targets):
 def check_syntax(path, src):
     """返回问题列表"""
     problems = []
+    # ⚠️ UTF-8 BOM: Python 编译器**接受**带 BOM 的源文件 (按 bytes 读时),
+    #    但把文本读成 str 再 ast.parse 会报 U+FEFF 错 → 必须先剥掉, 否则误报。
+    #    (RaccoonX 源码里有 5 个文件带 BOM, 全部是误报)
+    if src.startswith("\ufeff"):
+        src = src[1:]
     try:
         ast.parse(src, filename=path, feature_version=(3, 9))
     except SyntaxError as e:

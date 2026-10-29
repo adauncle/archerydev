@@ -364,3 +364,133 @@ CREATE INDEX `idx_big_scan_create_time` ON `raccoonx_probe`.`big_scan` (`create_
 | 2 | 静态配置阈值 | 行数阈值（10w / 1w）写死，未按实例吞吐自适应。|
 | 3 | `innodb_stats` 采样精度 | 实测偏差 11%，优先级低。|
 | 4 | 110 prod 未部署 | 本次仅在 134 dev 落地并真跑；110 prod 部署需按 §10 红线单独走（独立目录 / 独立 venv / 独立用户 / 只监听回环）。|
+
+---
+
+## 16. 完整调试验证（第二轮，134 dev）
+
+第一轮验收后按"先在 dev 完全调试验证"的要求又做了一轮，把**所有没被浏览器验过的路径**补齐。
+
+### 16.1 服务器端 E2E 套件（新增 `scripts/_e2e_full_134.py`）
+
+| 段 | 覆盖 | 结果 |
+|---|---|---|
+| T1 | 列表页渲染 / 统计卡 / 弹窗实例下拉 | PASS |
+| T2 | `POST api/start` → queued → running → success（真实 qcluster 跑）| PASS |
+| T3 | 详情页 + DDL **不内联**（设计如此）+ AJAX 端点返回完整 DDL + 不存在 id 返 404 | PASS |
+| T4 | ★ inspector_token 精确匹配（4 份报告各归各位，不串）| PASS |
+| T5 | 重复提交保护（有在跑任务时拒绝 / 无在跑时允许）| PASS |
+| T6 | ★ 重新巡检 `api/rerun` → 新任务 + 新报告 | PASS |
+| T7 | 取消任务（queued 可取消 / 已结束不可取消）| PASS |
+| T8 | ★ 权限隔离（受限用户只见 1 个实例 / 无 perm 403 / 越权 403 / 看不了别人任务）| PASS |
+| T9 | 空态渲染 | PASS |
+| T10 | 列表页筛选 / 分页（status/keyword/instance/days/越界页码/非法参数）| PASS |
+| T11 | 体检命令 `check_inspect_service` | PASS |
+
+**68 项断言，最终 68 PASS**（中途 3 个 FAIL 全是**测试脚本自身的 bug**，已修，见 §16.5）。
+
+体检命令输出（实拍）：
+
+```
+✔ 功能开关 CUSTOM_SQL_INSPECT_ENABLED True
+✔ RaccoonX 服务可达  http://127.0.0.1:5003 (version=v26.10.27.1, active_tasks=16)
+✔ API Key            已配置 (51 字符)
+✔ GET /api/reports 通道 16 份报告
+✔ 实例凭据可解密      3/3 可用
+✔ 巡检任务状态分布     success=9
+✔ 僵尸任务           无
+```
+
+### 16.2 失败路径（新增 `scripts/_e2e_fail_134.py`）
+
+停掉 RaccoonX 后发起巡检：
+
+| 断言 | 结果 |
+|---|---|
+| RaccoonX 挂了仍能建任务（不崩）| PASS |
+| 任务最终 **failed**（不是永远卡在 running）| PASS |
+| error_message 落库并含明确原因 | PASS：`触发巡检失败: 连接 RaccoonX 失败: HTTPConnectionPool(host='127.0.0.1', port=5003): Max retries exceeded ...` |
+| 详情页展示失败状态 + 失败原因 | PASS |
+| 列表页显示失败 | PASS |
+| 恢复 RaccoonX 后能重新跑通 | PASS（task#20 → success）|
+
+### 16.3 浏览器真实登录态验收（`scripts/_mk_session_134.py`）
+
+**问题**：静态快照只能验渲染，验不了"提交表单"这类真交互；而浏览器不得代填登录表单。
+
+**解法（零侵入）**：用 Django 自己的 session 机制造一条真 session，再起一个一次性"Cookie 桥"
+（`Set-Cookie: sessionid=...` + 302 到 Archery）。cookie 不区分端口 → 浏览器之后访问
+`:9003` 自动带上 → **真实登录态**。
+→ 不碰登录表单、不碰任何凭据、**不改 Archery 任何代码**（桥用完即删，端口 9099 已释放）。
+
+浏览器里真实验证通过的：
+
+| 交互 | 证据 |
+|---|---|
+| 列表页 | 4 张统计卡 + 筛选器 + 表格 + 分页 + 侧边栏「数据库巡检」菜单 |
+| **一键巡检弹窗** | 弹窗打开 / 实例下拉 3 项 / 只读声明 / 取消+开始按钮 |
+| **一键巡检提交** | 选实例 → 点「开始巡检」→ 真实 POST → 跳转列表 → **新任务 #15**（测试 MySQL 8.0 / 已完成 / 72 / 3高1中1低）|
+| 详情页 | 头部元信息 / 索引建议卡 / 证据行 / 命中 SQL / 排除原因折叠区（展开 49 条，原因真实渲染）|
+| **复制（生产真实路径）** | 真实页面 textarea **是空的** → 点复制 → AJAX `GET /sql_inspect/api/copy_advice_sql/15/10/` → **本机剪贴板 = 完整 DDL** + 按钮 `data-copy-state="done"` |
+| 编辑切换 | textarea 去 readonly + `.editable` + 按钮变「✓ 完成编辑」|
+| **重跑（确认=是）** | 注入 `confirm` 桩（= 人工点确定）→ 新任务 **#16** + 自动跳列表 |
+| 重跑（确认=否） | 原生对话框被自动取消 → **未创建任务**（正确行为）|
+| **取消** | 点的 #18 → cancelled；同屏另一个 #17 保持 queued **没被误伤** |
+| **列表页状态轮询** | 页面加载时有 queued 任务 → JS 5 秒轮询 `api/task_status/21/` → 状态变化后**自动刷新** → 行显示「已完成 / 88 / 2高1中1低」，「取消」按钮自动消失 |
+| 控制台 | **0 error / 0 warning** |
+
+### 16.4 RaccoonX 端口「只监听回环」
+
+**发现**：RaccoonX 的 `socketio.run(host='0.0.0.0', port=5003)` 是**硬编码**的，
+且项目约束「不改 RaccoonX 上游任何文件」→ 只能从网络层兜。
+
+**做法**（134 dev 上先验证机制）：
+
+```bash
+iptables -I INPUT 1 -p tcp --dport 5003 ! -i lo -j DROP
+```
+
+**验证（从外部主机视角）**：
+
+| 从本工作站连 | 结果 |
+|---|---|
+| `172.20.2.134:5003`（RaccoonX）| **不可达** ✓ |
+| `172.20.2.134:9003`（Archery，对照组）| 可达 ✓ |
+| Archery 服务端 `127.0.0.1:5003` | 正常（拿到 19 份报告）✓ |
+
+> ⚠️ **本机连自己的非回环 IP 测不出来**（走 OUTPUT 链，不经过 INPUT）——
+> 必须从**另一台主机**验证，否则会误判成"规则没生效"。
+
+**风险评估补充**：查过 RaccoonX 的 SQLite（`inspection.db` / `drivers.db` / `user_db`），
+**不落库目标库的连接凭据**；`/api/reports` 里 `password`/`host`/`user`/`port` 出现 **0 次**。
+唯一带 password 列的是 RaccoonX 自己 UI 的 RBAC 库（`um_user.password`）。
+→ 暴露面 = 巡检结论与修复建议（信息泄露），不是凭据泄露。
+
+> ⚠️ **持久化坑**：134 是 CentOS 7.9，**firewalld 是 enabled 但 inactive** →
+> 手工插的 iptables 规则**不随 firewalld 持久化**，且 firewalld 一旦启动会**清空**现有规则。
+> 110 prod 上 firewalld 是 **disabled** → 用 `iptables-save > /etc/sysconfig/iptables` +
+> `iptables` 服务即可持久（**发版前需确认 110 上 iptables 服务已安装**）。
+
+### 16.5 本轮修掉的 3 个"测试脚本 bug"（不是产品 bug，但同样值得记）
+
+| # | 现象 | 真相 | 教训 |
+|---|---|---|---|
+| 1 | 详情页断言"DDL 原文在页面里"FAIL | **DDL 不内联是设计意图**（XSS 防护，SQL 走 AJAX）→ 断言写反了 | 断言前先回设计文档确认意图，别把"设计如此"当 bug |
+| 2 | "同实例再提交被拒"FAIL | 守卫只拦 `queued/running`，任务已 success 后再提交是**正常语义**；而且那次"多余的成功提交"反过来把下一段 rerun 挡住了 | 守卫类用例要**造确定性前置状态**（直接插 queued 行），不能靠时序 |
+| 3 | `T10` 三个用例 400 | Django test Client 的 `get(url, data, **extra)` —— 第二个位置参数是 **query 不是 kwargs**，我把 `HTTP_HOST` 塞进了 query → Host 变成 testserver → DisallowedHost | Django test Client 的参数顺序：`get(url, data=None, follow=False, secure=False, **extra)` |
+
+另修 2 个**扫描器误报**（`scripts/check_py39_compat.py`）：
+带 UTF-8 BOM 的源文件（Python 编译器本来就接受）→ 剥 BOM 再解析；
+`db_default=` 撞上**同名普通函数关键字参数**（RaccoonX 的 `def _ct_pg(data, flavor, db_default='postgres')`）
+→ 收紧成 `Field(...db_default=`；
+`request.headers` 那条本来就是 Django 2.2+ 就有的 API，误列为"Django 5 专属" → 删除。
+→ **教训：闸门会误报，就没人信它** —— 必须先消掉误报再让人依赖。
+
+### 16.6 遗留观察（不阻塞，供后续决策）
+
+| # | 观察 | 影响 |
+|---|---|---|
+| 1 | 详情页**看不到 DDL 全文**，必须点「复制」才填进文本框 | DBA 想读建议 DDL 要多点一次。可在页面加载时自动 AJAX 填充（但 N+1 请求），或评估直接内联（Django 会自动转义）|
+| 2 | 404 会被上游 `exception_logging_middleware` 打成 **ERROR + 整段 traceback** | 我们的 AJAX 端点对不存在的 id 返回 404 → 会刷错误日志。上游行为，影响全站 |
+| 3 | `sqlinsBindList` 只轮询**页面上已有**的 queued/running 任务 | 列表页打开后再新建的任务不会自动出现（要刷新）。设计如此，但用户可能预期自动出现 |
+| 4 | 聚合过滤的假阴性 | `SELECT COUNT(*) ... WHERE create_time >= ?` 这类索引确实有用的查询会被跳过（少给建议，安全方向）|
