@@ -77,6 +77,176 @@ RaccoonX 在 MySQL 8.0 上**给不出"加索引"结论**（三条采集路径全
 
 ---
 
+## 📌 Phase 1 路线修订（路 2 · 2026-10-29 拍板）
+
+> **决策**：Phase 0 判定结局 C 后，决策人拍板 **路 2** ——
+> **RaccoonX 退居「巡检事实来源」，「缺索引 → CREATE INDEX DDL」由 Archery 侧自算。**
+>
+> 完整落档：[2026-10-29_raccoonx-phase1-path2-decision.md](../changelogs/2026-10-29_raccoonx-phase1-path2-decision.md)
+> 本节是**实施依据**，与上文冲突处以本节为准。
+
+### A. 三个必须知道的实测结论
+
+**① 数据源换掉 —— 不能读 API 的 `findings`**
+
+| 通道 | 实测 | 判定 |
+|---|---|---|
+| `GET /api/v1/inspect/{id}` 的 `findings` | **恒空**（上游 key 名错配：`collect_issues` 放 `auto_analyze`，解析层只找 `findings`/`issues`）| ❌ |
+| `GET /api/inspection/{task_id}/issues` | API 触发的 task **查不到**（与 Web UI 是两套 registry）| ❌ |
+| `GET /api/report_detail/<filename>` | 能取到，但**上游把 `col1/col2/col3` 语义搞反**（实际 col3 才是描述、col4 才是建议）| ❌ |
+| **`GET /api/reports`** | 每个报告条目**直接带完整 `auto_analyze`**（JSON 字符串，含 `col1..col5` + `fix_sql`）| ✅ **采用** |
+
+`/api/reports` 单条结构（实测）：
+```json
+{"auto_analyze":"[{...}]","db_type":"MySQL","health_score":100,
+ "high":1,"mid":1,"low":3,"mtime":1793243830.224,
+ "name":"MySQL巡检报告_API-archery-probe-1793244638_20261029_113038.docx",
+ "risk_level":"healthy","size":299591}
+```
+
+> ⚠️ **`/api/reports` 不需要鉴权**（无 key 200 / 错 key 200）→ 部署红线：**只监听回环、不反代、不绑公网**。
+> ⚠️ **RaccoonX 的 `high/mid/low` 与 `health_score` 也不可信**（实测 high=1 但真实 HIGH×2）→ Archery 侧自己归一化。
+
+**② 唯一 label 精确匹配（已验证）**
+
+触发时传 `inspector="archery-<archery_task_id>"` → 报告文件名唯一 → 在 `/api/reports` 里按 `name` 精确命中 1 条。
+**不需要读 RaccoonX 的 SQLite 文件**（避免跨进程文件读 + WAL 锁）。
+
+**③ finding 字段映射整体重写**
+
+| v2 原假设 | **实测真值** |
+|---|---|
+| `title` / `description` / `level` / `suggested_sql` | **`col1` / `col3` / `col2` / `fix_sql`** |
+| `category` | **RaccoonX 不给** → Archery 侧自归类 |
+| severity 三档 | **四档**：`col2` 有中文档位（`高风险`/`中风险`/`低风险`/`建议`）**和**英文（`HIGH`/`LOW`/`MEDIUM`）→ 都要归一 |
+| 优先级 / 负责人 | `col4` / `col5` → 存 `extra` |
+
+### B. 数据模型：3 张表 → **4 张表**
+
+```
+ext_inspect_task ──1:N──> ext_inspect_finding      （RaccoonX 巡检问题）
+        │
+        └──────1:N──> ext_inspect_index_advice    （★ 新增：Archery 侧算出的索引建议）
+ext_inspect_schedule（M2M ext_inspect_task）
+```
+
+```python
+class InspectIndexAdvice(models.Model):
+    """Archery 侧自算的缺索引建议（路 2 核心产物）"""
+
+    id = models.AutoField(primary_key=True)
+    task = models.ForeignKey(InspectTask, on_delete=models.CASCADE,
+                             related_name="index_advices", verbose_name="巡检任务")
+    level = models.CharField("级别", max_length=8, choices=LEVEL_CHOICES, default="medium")
+    ## 受影响对象: "db.table.column"
+    affected_object = models.CharField("受影响对象", max_length=256)
+    affected_table = models.CharField("表", max_length=128, db_index=True)
+    affected_column = models.CharField("字段", max_length=128, db_index=True)
+    ## 建议 DDL —— 决策 C 后的唯一落地通道
+    suggested_sql = models.TextField("建议建索引 DDL")
+    ## 证据: 命中的 SQL 摘要 / 扫描行数 / 返回行数 / 过滤率
+    evidence_sql = models.TextField("命中 SQL", default="", blank=True)
+    rows_examined = models.BigIntegerField("扫描行数", null=True, blank=True)
+    rows_sent = models.BigIntegerField("返回行数", null=True, blank=True)
+    filter_ratio = models.FloatField("过滤率", null=True, blank=True)
+    exec_count = models.BigIntegerField("执行次数", null=True, blank=True)
+    ## 现有索引情况（说明为什么缺）
+    existing_indexes = models.JSONField("现有索引", default=list, blank=True)
+    extra = models.JSONField("原始字段", default=dict, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "ext_inspect_index_advice"
+        indexes = [
+            models.Index(fields=["task", "level"], name="idx_inspect_advice_task"),
+            models.Index(fields=["affected_table"], name="idx_inspect_advice_tbl"),
+        ]
+```
+
+> ⚠️ **同样不加唯一约束**（DBA-bug 51 的教训）：同一张表的同一个字段，可能被多条不同 SQL 命中 → 多条建议合法。
+
+### C. ★ 新增模块：`services/index_advisor.py`（路 2 核心）
+
+```python
+def collect_high_scan_sql(conn, limit=50) -> list:
+    """从 performance_schema 取高扫描 SQL（修掉上游的无符号溢出）"""
+    # ✅ 必须 CAST(... AS SIGNED) —— 上游原 SQL 因 BIGINT UNSIGNED 减法溢出报 ERROR 1690
+
+def is_false_positive(sql: str) -> tuple:
+    """假阳性过滤：返回 (是否排除, 排除原因) —— 排除原因要落库，详情页可追溯"""
+
+def parse_where_columns(sql: str, default_schema: str) -> list:
+    """解析 WHERE 条件里的列。只支持单表简单等值/范围条件；
+       JOIN / 子查询 / 函数包裹 / OR 混合 → 解析不出来就跳过，不猜"""
+
+def missing_index_columns(conn, schema, table, columns) -> list:
+    """比对 information_schema.STATISTICS，找出没有索引覆盖的列"""
+
+def build_create_index_ddl(schema, table, columns, indexes) -> str:
+    """生成 CREATE INDEX DDL"""
+```
+
+#### C.1 三类必须过滤的假阳性（实测踩到）
+
+| 假阳性 | 实测样本 | 规则 |
+|---|---|---|
+| **计数查询** | `SELECT COUNT(*) FROM big_scan WHERE create_time >= ?` | 聚合函数 `COUNT/SUM/AVG/MIN/MAX` 出现在最外层 → 排除（索引不改变聚合结果）|
+| **写操作** | `INSERT INTO big_scan (...)` | `INSERT/UPDATE/DELETE/REPLACE` → 排除 |
+| **元数据查询** | `SHOW ...` / `information_schema.*` / `performance_schema.*` / `mysql.*` | 排除 |
+
+> **这是路 2 最大的风险点**：过滤不全 → 给 DBA 一堆没用的建索引建议 → 业务不信 → **重演 8/19**。
+> → 过滤规则**写死 + 配单测 + 排除原因落库**（详情页显示「为什么这条没建议」）。
+
+#### C.2 列解析的边界（**只做能确定的，不猜**）
+
+| 支持 | 不支持 → 跳过并记录原因 |
+|---|---|
+| `WHERE col = ?` | `JOIN` 涉及多表 → 只在单表时解析 |
+| `WHERE col > / >= / < / <= ?` | 子查询 / `EXISTS` |
+| `WHERE col IN (...)` | 函数包裹的列（`DATE(create_time) = ?`）|
+| `WHERE a = ? AND b = ?` | `OR` 混合的复杂条件 |
+
+→ 解析不出来的 SQL **不出建议**（宁可少给，不可给错）。**但 RaccoonX 的 issue 清单照常展示**。
+
+### D. 客户端与解析层改动
+
+```python
+class RaccoonXClient:
+    # ✅ 新增：按唯一 label 精确匹配取 issue 清单
+    def fetch_issues_by_report(self, report_name: str) -> list:
+        """GET /api/reports → 按 name 精确匹配 → json.loads(auto_analyze)"""
+    # ❌ 删掉：trigger_inspect 的 db_name / section 参数（MySQL 实例级，实测无效）
+    # ✅ 新增：trigger_inspect(..., inspector="archery-<task_id>")
+```
+
+**issue 归一化**（`services/issue_normalizer.py`）：
+```python
+LEVEL_MAP = {
+    "高风险": "high", "HIGH": "high", "高": "high",
+    "中风险": "medium", "MEDIUM": "medium", "中": "medium",
+    "低风险": "low", "LOW": "low", "低": "low",
+    "建议": "info", "INFO": "info",
+}
+```
+
+> ⚠️ **`col2` 的档位是中英文混用的**（基线类用英文 `HIGH`/`LOW`，规则类用中文 `高风险`/`中风险`）→ 必须两套都映射。
+
+**健康分口径（不变，但基于自归一化的计数）**：
+`penalty = high×8 + medium×3 + low×1 + info×0` → `score = max(0, 100 - penalty)`
+→ **不能用** RaccoonX 的 `health_score` / `high` / `mid` / `low`（实测不可信）。
+
+### E. 部署红线新增一条
+
+| # | 红线 | 原因 |
+|---|---|---|
+| **12** | **RaccoonX 端口只监听回环，不做反代、不绑公网** | `/api/reports` **未鉴权**，返回巡检历史（含库地址、issue 详情、`fix_sql`）|
+
+### F. 工期重估
+
+v2 原估 **4.5~5 天** → 路 2 后 **≈ 6 天**（索引建议模块 +1 天）。
+
+---
+
 ## 0. 一页纸速览
 
 | 项 | 结论 |
