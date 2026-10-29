@@ -1,0 +1,266 @@
+{% extends 'base.html' %}
+{% load static %}
+{% load sql_inspect_extras %}
+{% block title %}巡检详情 #{{ task.id }} · Archery{% endblock %}
+
+{% block content %}
+<style>
+  .sqlins-detail-head { background: #fff; border-radius: 8px; padding: 18px 22px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+  .sqlins-detail-meta { display: flex; gap: 28px; flex-wrap: wrap; font-size: 13px; color: #606266; }
+  .sqlins-detail-meta b { color: #303133; }
+  .sqlins-detail-title { font-size: 18px; font-weight: 700; margin: 0 0 12px; }
+  .sqlins-score-big { font-size: 30px; font-weight: 700; }
+  .sqlins-score-big.good { color: #67C23A; }
+  .sqlins-score-big.mid { color: #E6A23C; }
+  .sqlins-score-big.bad { color: #F56C6C; }
+
+  .sqlins-section { background: #fff; border-radius: 8px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); overflow: hidden; }
+  .sqlins-section-head { padding: 12px 20px; border-bottom: 1px solid #ebeef5;
+    font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sqlins-section-head .cnt { background: #f0f0f0; color: #909399; border-radius: 10px;
+    padding: 1px 10px; font-size: 12px; font-weight: 600; }
+  .sqlins-section-head .hint { font-size: 12px; color: #909399; font-weight: 400; }
+  .sqlins-section-body { padding: 16px 20px; }
+
+  .sqlins-card { border: 1px solid #ebeef5; border-left-width: 4px; border-radius: 6px;
+    padding: 14px 16px; margin-bottom: 12px; background: #fcfcfd; }
+  .sqlins-card.high { border-left-color: #F56C6C; }
+  .sqlins-card.medium { border-left-color: #E6A23C; }
+  .sqlins-card.low { border-left-color: #909399; }
+  .sqlins-card.info { border-left-color: #409EFF; }
+  .sqlins-card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .sqlins-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .sqlins-dot.high { background: #F56C6C; }
+  .sqlins-dot.medium { background: #E6A23C; }
+  .sqlins-dot.low { background: #909399; }
+  .sqlins-dot.info { background: #409EFF; }
+  .sqlins-card-title { font-weight: 600; font-size: 14px; color: #303133; }
+  .sqlins-lv { font-size: 11px; padding: 1px 8px; border-radius: 10px; color: #fff; font-weight: 600; }
+  .sqlins-lv.high { background: #F56C6C; }
+  .sqlins-lv.medium { background: #E6A23C; }
+  .sqlins-lv.low { background: #909399; }
+  .sqlins-lv.info { background: #409EFF; }
+  .sqlins-cat { font-size: 11px; padding: 1px 8px; border-radius: 3px;
+    background: #e6f0ff; color: #1f5b96; }
+  .sqlins-obj { font-size: 12px; color: #606266; font-family: Consolas, Monaco, monospace; }
+  .sqlins-desc { font-size: 13px; color: #606266; line-height: 1.8; margin: 6px 0 10px; white-space: pre-wrap; }
+  .sqlins-evidence { font-size: 12px; color: #909399; margin-bottom: 8px; }
+  .sqlins-evidence code { background: #f5f5f5; padding: 1px 5px; border-radius: 3px;
+    font-family: Consolas, Monaco, monospace; color: #606266; }
+
+  .sqlins-sql { width: 100%; min-height: 64px; font-family: Consolas, Monaco, monospace;
+    font-size: 12px; line-height: 1.6; border: 1px solid #dcdfe6; border-radius: 4px;
+    padding: 8px 10px; box-sizing: border-box; background: #fafafa; color: #303133; }
+  .sqlins-sql[readonly] { background: #f5f5f7; color: #606266; }
+  .sqlins-sql.editable { background: #fff; border-color: #409EFF; }
+  .sqlins-ops { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .sqlins-copy-btn { padding: 5px 14px; border: none; border-radius: 4px; background: #409EFF;
+    color: #fff; font-size: 12px; cursor: pointer; font-weight: 500; }
+  .sqlins-copy-btn:hover { background: #66b1ff; }
+  .sqlins-copy-btn.done { background: #67C23A; }
+  .sqlins-copy-btn.failed { background: #E6A23C; }
+  .sqlins-copy-btn:disabled { background: #c0c4cc; cursor: not-allowed; }
+  .sqlins-edit-btn { padding: 5px 12px; border: 1px solid #dcdfe6; border-radius: 4px;
+    background: #fff; color: #606266; font-size: 12px; cursor: pointer; }
+  .sqlins-guide { font-size: 12px; color: #909399; margin-left: auto; }
+  .sqlins-nogsql { font-size: 12px; color: #909399; padding: 8px 0; }
+
+  .sqlins-skip-box { background: #fafbfc; border: 1px solid #ebeef5; border-radius: 6px;
+    padding: 10px 14px; font-size: 12px; color: #606266; }
+  .sqlins-skip-box summary { cursor: pointer; color: #606266; font-weight: 600; font-size: 13px; }
+  .sqlins-skip-item { border-bottom: 1px dashed #ebeef5; padding: 8px 0; }
+  .sqlins-skip-item:last-child { border-bottom: none; }
+  .sqlins-skip-reason { color: #E6A23C; }
+  .sqlins-skip-sql { font-family: Consolas, Monaco, monospace; font-size: 11px; color: #909399;
+    word-break: break-all; margin-top: 3px; }
+  .sqlins-empty { padding: 40px 20px; text-align: center; color: #909399; font-size: 13px; }
+  .sqlins-link { color: #409EFF; text-decoration: none; }
+  .sqlins-link:hover { text-decoration: underline; }
+</style>
+
+<div class="sqlins-page">
+  <!-- 头部 -->
+  <div class="sqlins-detail-head">
+    <div class="sqlins-detail-title">
+      {{ task.instance.instance_name }}
+      {% if task.db_name %}<span style="color:#909399;font-weight:400;font-size:14px;">/ {{ task.db_name }}</span>{% endif %}
+      <span class="sqlins-badge {{ task.status }}" style="margin-left:10px;vertical-align:middle;">{{ task.get_status_display }}</span>
+    </div>
+    <div class="sqlins-detail-meta">
+      <div>健康分
+        <span class="sqlins-score-big {% if task.health_score >= 90 %}good{% elif task.health_score >= 70 %}mid{% else %}bad{% endif %}">
+          {% if task.health_score != None %}{{ task.health_score }}{% else %}—{% endif %}
+        </span>
+      </div>
+      <div>巡检时间 <b>{{ task.created_at|date:"Y-m-d H:i:s" }}</b></div>
+      {% if task.duration_seconds != None %}<div>耗时 <b>{{ task.duration_seconds }}s</b></div>{% endif %}
+      <div>RaccoonX 任务 <b>{{ task.raccoonx_task_id|default:"—" }}</b></div>
+      <div>巡检标识 <b>{{ task.inspector_token|default:"—" }}</b></div>
+      {% if task.report_url %}
+        <div>报告文件 <b title="{{ task.report_url }}">{{ task.report_url|truncatechars:40 }}</b></div>
+      {% endif %}
+      {% if perms.sql_inspect.add_inspecttask %}
+        <div style="margin-left:auto;">
+          <button class="btn btn-success btn-xs" onclick="sqlinsRerun({{ task.id }});">
+            <i class="fa fa-refresh"></i> 重新巡检
+          </button>
+        </div>
+      {% endif %}
+    </div>
+    {% if task.error_message %}
+      <div style="margin-top:12px;background:#fef0f0;border:1px solid #fde2e2;border-radius:6px;
+                  padding:10px 14px;color:#F56C6C;font-size:13px;">
+        <i class="fa fa-exclamation-circle"></i> {{ task.error_message }}
+      </div>
+    {% endif %}
+  </div>
+
+  <!-- ★ 索引建议 (Archery 侧自算, 路 2 核心产物) -->
+  <div class="sqlins-section">
+    <div class="sqlins-section-head">
+      <i class="fa fa-magic" style="color:#409EFF;"></i>
+      索引建议
+      <span class="cnt">{{ advice_total }}</span>
+      <span class="hint">Archery 侧从 performance_schema 自算 · 提工单请到「SQL 上线」→ 库表变更</span>
+    </div>
+    <div class="sqlins-section-body">
+      {% if advices %}
+        {% for lv in level_order %}
+          {% for a in advice_grouped|get_item:lv %}
+            <div class="sqlins-card {{ a.level }}">
+              <div class="sqlins-card-head">
+                <span class="sqlins-dot {{ a.level }}"></span>
+                <span class="sqlins-card-title">建议为 {{ a.affected_object }} 建索引</span>
+                <span class="sqlins-lv {{ a.level }}">{{ a.get_level_display }}</span>
+                <span class="sqlins-cat">索引</span>
+                <span class="sqlins-obj">{{ a.affected_object }}</span>
+              </div>
+              <div class="sqlins-evidence">
+                扫描 <code>{{ a.rows_examined|default:0 }}</code> 行 ·
+                返回 <code>{{ a.rows_sent|default:0 }}</code> 行 ·
+                执行 <code>{{ a.exec_count|default:0 }}</code> 次
+                {% if a.filter_ratio != None %}· 过滤率 <code>{{ a.filter_ratio|floatformat:1 }}%</code>{% endif %}
+                {% if a.existing_indexes %}
+                  · 现有索引 <code>{% for ix in a.existing_indexes %}{{ ix.index_name }}({{ ix.columns|join:"," }}) {% endfor %}</code>
+                {% endif %}
+              </div>
+              {% if a.evidence_sql %}
+                <div class="sqlins-evidence" title="{{ a.evidence_sql }}"
+                     style="max-height:44px;overflow:hidden;">命中 SQL: {{ a.evidence_sql|truncatechars:220 }}</div>
+              {% endif %}
+              <textarea class="sqlins-sql" readonly spellcheck="false"></textarea>
+              <div class="sqlins-ops">
+                <button class="sqlins-copy-btn"
+                        data-copy-url="{% url 'sql_inspect:api_copy_advice_sql' task.id a.id %}"
+                        onclick="sqlinsCopy(this);">📋 一键复制</button>
+                <button class="sqlins-edit-btn" onclick="sqlinsToggleEdit(this);">✏️ 编辑</button>
+                <span class="sqlins-guide">提工单请到「SQL 上线」→ 库表变更</span>
+              </div>
+            </div>
+          {% endfor %}
+        {% endfor %}
+      {% else %}
+        <div class="sqlins-empty">
+          <i class="fa fa-check-circle" style="font-size:26px;color:#67C23A;display:block;margin-bottom:10px;"></i>
+          本次巡检未发现缺索引的高扫描 SQL
+          {% if skips %}
+            <div style="margin-top:8px;font-size:12px;">
+              已扫描 {{ skips|length }} 条候选, 均被规则过滤 —— 原因见下方「已跳过的候选」
+            </div>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- 已跳过的候选 (排除原因可追溯) -->
+  {% if skips %}
+    <div class="sqlins-section">
+      <div class="sqlins-section-head">
+        <i class="fa fa-filter" style="color:#909399;"></i>
+        已跳过的索引候选
+        <span class="cnt">{{ skips|length }}</span>
+        <span class="hint">每条都写了为什么没给建议 —— 避免"以为漏了"</span>
+      </div>
+      <div class="sqlins-section-body">
+        <details class="sqlins-skip-box">
+          <summary>展开查看 {{ skips|length }} 条候选及排除原因</summary>
+          {% for s in skips %}
+            <div class="sqlins-skip-item">
+              <span class="sqlins-skip-reason">{{ s.reason }}</span>
+              {% if s.schema or s.table %}
+                <span style="color:#909399;">· {{ s.schema }}{% if s.table %}.{{ s.table }}{% endif %}</span>
+              {% endif %}
+              <div class="sqlins-skip-sql">{{ s.sql }}</div>
+            </div>
+          {% endfor %}
+        </details>
+      </div>
+    </div>
+  {% endif %}
+
+  <!-- RaccoonX 巡检问题清单 -->
+  {% for lv in level_order %}
+    {% if grouped|get_item:lv %}
+      <div class="sqlins-section">
+        <div class="sqlins-section-head">
+          <span class="sqlins-dot {{ lv }}"></span>
+          {{ level_labels|get_item:lv }}
+          <span class="cnt">{{ grouped|get_item:lv|length }}</span>
+          <span class="hint">RaccoonX 巡检结果</span>
+        </div>
+        <div class="sqlins-section-body">
+          {% for f in grouped|get_item:lv %}
+            <div class="sqlins-card {{ f.level }}">
+              <div class="sqlins-card-head">
+                <span class="sqlins-dot {{ f.level }}"></span>
+                <span class="sqlins-card-title">{{ f.title|default:"（无标题）" }}</span>
+                <span class="sqlins-lv {{ f.level }}">{{ f.get_level_display }}</span>
+                {% if f.category %}<span class="sqlins-cat">{{ f.category }}</span>{% endif %}
+                {% if f.affected_object %}<span class="sqlins-obj">{{ f.affected_object }}</span>{% endif %}
+              </div>
+              {% if f.description %}
+                <div class="sqlins-desc">{{ f.description }}</div>
+              {% endif %}
+              {% if f.extra.col4 %}
+                <div class="sqlins-evidence">建议: {{ f.extra.col4 }}</div>
+              {% endif %}
+              {% if f.extra.col5 %}
+                <div class="sqlins-evidence">负责人: {{ f.extra.col5 }}</div>
+              {% endif %}
+              {% if f.suggested_sql %}
+                <textarea class="sqlins-sql" readonly spellcheck="false"></textarea>
+                <div class="sqlins-ops">
+                  <button class="sqlins-copy-btn"
+                          data-copy-url="{% url 'sql_inspect:api_copy_sql' task.id f.id %}"
+                          onclick="sqlinsCopy(this);">📋 一键复制</button>
+                  <button class="sqlins-edit-btn" onclick="sqlinsToggleEdit(this);">✏️ 编辑</button>
+                  <span class="sqlins-guide">提工单请到「SQL 上线」→ 库表变更</span>
+                </div>
+              {% else %}
+                <div class="sqlins-nogsql">该条目无修复 SQL, 仅供参考</div>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
+  {% endfor %}
+
+  {% if not finding_total and not advice_total %}
+    <div class="sqlins-section">
+      <div class="sqlins-empty">
+        <i class="fa fa-inbox" style="font-size:28px;color:#c0c4cc;display:block;margin-bottom:10px;"></i>
+        本次巡检没有发现任何问题
+      </div>
+    </div>
+  {% endif %}
+</div>
+
+<script src="{% static 'sql_inspect/inspect.js' %}"></script>
+<script>
+  sqlinsBindDetail();
+</script>
+{% endblock %}

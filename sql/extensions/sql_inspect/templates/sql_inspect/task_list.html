@@ -1,0 +1,272 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}数据库巡检 · Archery{% endblock %}
+
+{% block content %}
+<style>
+  /* 数据库巡检 —— 任务列表页 (状态统计卡 + 筛选 + 列表) */
+  .sqlins-stats { display: flex; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+  .sqlins-stat-card {
+    background: var(--card, #fff); border-radius: 8px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06);
+    padding: 16px 20px; flex: 1 1 180px;
+    display: flex; align-items: center; gap: 14px;
+  }
+  .sqlins-stat-icon { font-size: 24px; width: 44px; height: 44px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; color: #fff; }
+  .sqlins-stat-icon.total { background: #409EFF; }
+  .sqlins-stat-icon.active { background: #E6A23C; }
+  .sqlins-stat-icon.high { background: #F56C6C; }
+  .sqlins-stat-icon.score { background: #67C23A; }
+  .sqlins-stat-num { font-size: 24px; font-weight: 700; }
+  .sqlins-stat-label { color: #909399; font-size: 12px; }
+
+  .sqlins-filters { background: #fff; border-radius: 8px; padding: 14px 18px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .sqlins-filters label { color: #606266; font-size: 13px; margin-right: 4px; }
+  .sqlins-filters select, .sqlins-filters input {
+    padding: 5px 10px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 13px;
+  }
+  .sqlins-filters .sqlins-filter-btn { margin-left: auto; }
+
+  .sqlins-list-card { background: #fff; border-radius: 8px; padding: 0;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); overflow: hidden; }
+  table.sqlins-tasks { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.sqlins-tasks th {
+    background: #fafafa; color: #606266; font-weight: 600; text-align: left;
+    padding: 12px 14px; border-bottom: 1px solid #ebeef5; white-space: nowrap;
+  }
+  table.sqlins-tasks td {
+    padding: 12px 14px; border-bottom: 1px solid #f0f0f0; vertical-align: middle;
+  }
+  table.sqlins-tasks tr:hover td { background: #fafbfc; }
+
+  .sqlins-badge { display: inline-block; padding: 3px 10px; border-radius: 12px;
+    font-size: 11px; font-weight: 600; color: #fff; white-space: nowrap; }
+  .sqlins-badge.queued { background: #E6A23C; }
+  .sqlins-badge.running { background: #409EFF; }
+  .sqlins-badge.success { background: #67C23A; }
+  .sqlins-badge.failed { background: #F56C6C; }
+  .sqlins-badge.cancelled { background: #909399; }
+
+  .sqlins-score { font-weight: 700; font-size: 15px; }
+  .sqlins-score.good { color: #67C23A; }
+  .sqlins-score.mid { color: #E6A23C; }
+  .sqlins-score.bad { color: #F56C6C; }
+
+  .sqlins-risk { font-size: 12px; color: #606266; white-space: nowrap; }
+  .sqlins-risk .h { color: #F56C6C; font-weight: 600; }
+  .sqlins-risk .m { color: #E6A23C; font-weight: 600; }
+  .sqlins-risk .l { color: #909399; }
+
+  .sqlins-actions { display: flex; gap: 6px; }
+  .sqlins-act-btn { padding: 4px 10px; border: none; border-radius: 3px; font-size: 12px;
+    cursor: pointer; color: #fff; font-weight: 500; text-decoration: none; display: inline-block; }
+  .sqlins-act-btn.view { background: #409EFF; }
+  .sqlins-act-btn.rerun { background: #67C23A; }
+  .sqlins-act-btn.cancel { background: #E6A23C; }
+  .sqlins-act-btn.mini { padding: 3px 8px; font-size: 11px; }
+
+  .sqlins-sub { color: #909399; font-size: 13px; margin-bottom: 20px; }
+  .sqlins-empty { padding: 60px 20px; text-align: center; color: #909399; font-size: 14px; }
+  .sqlins-pager { padding: 14px 18px; text-align: right; font-size: 13px; }
+  .sqlins-pager a, .sqlins-pager span {
+    padding: 4px 10px; margin-left: 4px; border: 1px solid #dcdfe6;
+    border-radius: 3px; text-decoration: none; color: #606266; display: inline-block;
+  }
+  .sqlins-pager span.current { background: #409EFF; color: #fff; border-color: #409EFF; }
+  .sqlins-pager a:hover { border-color: #409EFF; color: #409EFF; }
+
+  /* 一键巡检弹窗 */
+  .sqlins-modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45);
+    z-index: 3000; display: flex; align-items: center; justify-content: center; }
+  .sqlins-modal { background: #fff; border-radius: 8px; width: 520px; max-width: 92vw;
+    box-shadow: 0 8px 30px rgba(0,0,0,.2); }
+  .sqlins-modal-head { padding: 16px 20px; border-bottom: 1px solid #ebeef5;
+    font-size: 15px; font-weight: 600; }
+  .sqlins-modal-body { padding: 20px; font-size: 13px; }
+  .sqlins-modal-body label { display: block; margin-bottom: 6px; color: #606266; }
+  .sqlins-modal-body select, .sqlins-modal-body input {
+    width: 100%; padding: 7px 10px; border: 1px solid #dcdfe6; border-radius: 4px;
+    font-size: 13px; margin-bottom: 16px; box-sizing: border-box;
+  }
+  .sqlins-modal-foot { padding: 12px 20px; border-top: 1px solid #ebeef5; text-align: right; }
+  .sqlins-modal-foot button { padding: 7px 18px; border: none; border-radius: 4px;
+    font-size: 13px; cursor: pointer; margin-left: 8px; }
+  .sqlins-modal-foot .cancel { background: #f0f0f0; color: #606266; }
+  .sqlins-modal-foot .ok { background: #409EFF; color: #fff; }
+  .sqlins-notice { background: #f4f4f5; border-left: 3px solid #909399;
+    padding: 10px 14px; border-radius: 4px; color: #606266; font-size: 12px; line-height: 1.8; }
+  .sqlins-tip { color: #909399; font-size: 12px; margin-top: 8px; }
+</style>
+
+<div class="sqlins-page">
+  <h1 style="font-size: 22px; margin: 0 0 6px;">数据库巡检</h1>
+  <p class="sqlins-sub">
+    只读取元数据与统计信息, 不修改任何数据 · 巡检结果由 RaccoonX 提供, 索引建议由 Archery 侧自算
+  </p>
+
+  <!-- 状态统计卡 -->
+  <div class="sqlins-stats">
+    <div class="sqlins-stat-card">
+      <div class="sqlins-stat-icon total"><i class="fa fa-list"></i></div>
+      <div><div class="sqlins-stat-num">{{ stats.total }}</div><div class="sqlins-stat-label">总任务数</div></div>
+    </div>
+    <div class="sqlins-stat-card">
+      <div class="sqlins-stat-icon active"><i class="fa fa-spinner fa-spin"></i></div>
+      <div><div class="sqlins-stat-num">{{ stats.running }}</div><div class="sqlins-stat-label">进行中</div></div>
+    </div>
+    <div class="sqlins-stat-card">
+      <div class="sqlins-stat-icon high"><i class="fa fa-exclamation-triangle"></i></div>
+      <div><div class="sqlins-stat-num">{{ stats.high_risk }}</div><div class="sqlins-stat-label">含高风险</div></div>
+    </div>
+    <div class="sqlins-stat-card">
+      <div class="sqlins-stat-icon score"><i class="fa fa-heartbeat"></i></div>
+      <div>
+        <div class="sqlins-stat-num">{% if stats.avg_score != None %}{{ stats.avg_score|floatformat:1 }}{% else %}—{% endif %}</div>
+        <div class="sqlins-stat-label">平均健康分</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 筛选器 -->
+  <form class="sqlins-filters" method="get" action="{% url 'sql_inspect:task_list' %}">
+    <label>实例</label>
+    <select name="instance">
+      <option value="">全部</option>
+      {% for inst in instance_choices %}
+        <option value="{{ inst.id }}" {% if selected_instance == inst.id|stringformat:'s' %}selected{% endif %}>{{ inst.instance_name }}</option>
+      {% endfor %}
+    </select>
+    <label>状态</label>
+    <select name="status">
+      <option value="">全部</option>
+      {% for s in status_filters %}
+        {% if s %}
+          <option value="{{ s }}" {% if selected_status == s %}selected{% endif %}>{{ s }}</option>
+        {% endif %}
+      {% endfor %}
+    </select>
+    <label>时间</label>
+    <select name="days">
+      <option value="">全部</option>
+      <option value="1" {% if selected_days == '1' %}selected{% endif %}>今天</option>
+      <option value="7" {% if selected_days == '7' %}selected{% endif %}>近 7 天</option>
+      <option value="30" {% if selected_days == '30' %}selected{% endif %}>近 30 天</option>
+    </select>
+    <label>关键词</label>
+    <input type="text" name="q" value="{{ keyword }}" placeholder="实例名 / 库名" style="width: 160px;">
+    <button type="submit" class="btn btn-primary btn-xs sqlins-filter-btn">
+      <i class="fa fa-search"></i> 筛选
+    </button>
+    {% if perms.sql_inspect.add_inspecttask %}
+      <button type="button" class="btn btn-success btn-xs" style="margin-left:8px;"
+              onclick="sqlinsOpenStartModal();">
+        <i class="fa fa-play"></i> 一键巡检
+      </button>
+    {% endif %}
+  </form>
+
+  <!-- 列表 -->
+  <div class="sqlins-list-card">
+    {% if tasks %}
+      <table class="sqlins-tasks">
+        <thead>
+          <tr>
+            <th style="width: 70px;">#</th>
+            <th>实例</th>
+            <th>状态</th>
+            <th style="width: 90px;">健康分</th>
+            <th style="width: 150px;">风险</th>
+            <th style="width: 150px;">发起人</th>
+            <th style="width: 160px;">时间</th>
+            <th style="width: 190px;">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in tasks %}
+            <tr id="task-row-{{ t.id }}">
+              <td>{{ t.id }}</td>
+              <td>
+                <a href="{% url 'sql_inspect:task_detail' t.id %}" class="sqlins-link">{{ t.instance.instance_name }}</a>
+                {% if t.db_name %}<div style="color:#909399;font-size:12px;">{{ t.db_name }}</div>{% endif %}
+              </td>
+              <td>
+                <span class="sqlins-badge {{ t.status }}" data-task-status="{{ t.id }}">{{ t.get_status_display }}</span>
+                {% if t.status == 'failed' and t.error_message %}
+                  <div style="color:#F56C6C;font-size:11px;margin-top:4px;max-width:260px;"
+                       title="{{ t.error_message }}">{{ t.error_message|truncatechars:60 }}</div>
+                {% endif %}
+              </td>
+              <td>
+                {% if t.health_score != None %}
+                  <span class="sqlins-score {% if t.health_score >= 90 %}good{% elif t.health_score >= 70 %}mid{% else %}bad{% endif %}">
+                    {{ t.health_score }}
+                  </span>
+                {% else %}—{% endif %}
+              </td>
+              <td>
+                <span class="sqlins-risk">
+                  {% if t.risk_high %}<span class="h">{{ t.risk_high }}高</span> {% endif %}
+                  {% if t.risk_medium %}<span class="m">{{ t.risk_medium }}中</span> {% endif %}
+                  {% if t.risk_low %}<span class="l">{{ t.risk_low }}低</span>{% endif %}
+                  {% if not t.risk_high and not t.risk_medium and not t.risk_low %}—{% endif %}
+                </span>
+              </td>
+              <td>{{ t.created_by.display|default:t.created_by.username }}</td>
+              <td style="font-size:12px;color:#606266;">{{ t.created_at|date:"Y-m-d H:i" }}</td>
+              <td>
+                <div class="sqlins-actions">
+                  <a class="sqlins-act-btn view mini" href="{% url 'sql_inspect:task_detail' t.id %}">详情</a>
+                  {% if perms.sql_inspect.add_inspecttask %}
+                    <button class="sqlins-act-btn rerun mini" onclick="sqlinsRerun({{ t.id }});">重跑</button>
+                  {% endif %}
+                  {% if perms.sql_inspect.change_inspecttask %}
+                    {% if t.status == 'queued' or t.status == 'running' %}
+                      <button class="sqlins-act-btn cancel mini" onclick="sqlinsCancel({{ t.id }});">取消</button>
+                    {% endif %}
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="sqlins-pager">
+        {% if page.has_previous %}
+          <a href="?page={{ page.previous_page_number }}{% if selected_instance %}&instance={{ selected_instance }}{% endif %}{% if selected_status %}&status={{ selected_status }}{% endif %}{% if keyword %}&q={{ keyword }}{% endif %}{% if selected_days %}&days={{ selected_days }}{% endif %}">上一页</a>
+        {% endif %}
+        <span class="current">{{ page.number }}</span>
+        {% if page.has_next %}
+          <a href="?page={{ page.next_page_number }}{% if selected_instance %}&instance={{ selected_instance }}{% endif %}{% if selected_status %}&status={{ selected_status }}{% endif %}{% if keyword %}&q={{ keyword }}{% endif %}{% if selected_days %}&days={{ selected_days }}{% endif %}">下一页</a>
+        {% endif %}
+        <span style="border:none;margin-left:10px;color:#909399;">共 {{ paginator.count }} 条 / 每页 {{ paginator.per_page }} 条</span>
+      </div>
+    {% else %}
+      <div class="sqlins-empty">
+        <i class="fa fa-inbox" style="font-size:32px;display:block;margin-bottom:12px;color:#c0c4cc;"></i>
+        还没有巡检任务
+        {% if perms.sql_inspect.add_inspecttask %}
+          <div style="margin-top:16px;">
+            <button class="btn btn-success btn-xs" onclick="sqlinsOpenStartModal();">
+              <i class="fa fa-play"></i> 发起第一次巡检
+            </button>
+          </div>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+{% include "sql_inspect/_start_modal.html" %}
+
+<script src="{% static 'sql_inspect/inspect.js' %}"></script>
+<script>
+  var SQLINS_INSTANCES = [
+    {% for inst in instance_choices %}
+      {id: "{{ inst.id|escapejs }}", name: "{{ inst.instance_name|escapejs }}", db: "{{ inst.db_name|escapejs }}"},
+    {% endfor %}
+  ];
+  sqlinsBindList();
+</script>
+{% endblock %}

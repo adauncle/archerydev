@@ -172,6 +172,10 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "common.utils.global_info.global_info",
+                ## CUSTOM-MODIFIED: RaccoonX 数据库巡检 菜单守卫 @ 2026-10-29 @ mavis
+                ## 关联 changelog: docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md
+                ## 功能关闭时 (app 不在 INSTALLED_APPS) 菜单干净地消失, 不会 NoReverseMatch 500
+                "sql.extensions.sql_inspect.context_processors.sql_inspect_info",
             ],
         },
     },
@@ -491,6 +495,39 @@ if CUSTOM_DDL_SYNC_ENABLED:
     CUSTOM_GH_OST_REBUILD_CRON_ENABLED = env(
         "CUSTOM_GH_OST_REBUILD_CRON_ENABLED", default=False,
     )
+
+## CUSTOM-MODIFIED: RaccoonX 数据库巡检 二次开发 —— 接入配置 @ 2026-10-29 @ mavis
+## 关联设计: docs/designs/2026-10-28_raccoonx-integration-design-v2.md §3.2
+##           + §「Phase 1 路线修订（路 2）」
+## 关联 changelog: docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md
+##
+## ⚠️ 默认 False: 本功能依赖外部 RaccoonX 服务, 没装就开会导致菜单可见但一点就报错。
+## ⚠️ env() 第二个位置参数是 **cast 不是 default** —— 必须写 env("X", default=...)。
+CUSTOM_SQL_INSPECT_ENABLED = env("CUSTOM_SQL_INSPECT_ENABLED", default=False)
+if CUSTOM_SQL_INSPECT_ENABLED:
+    INSTALLED_APPS += ("sql.extensions.sql_inspect.apps.SqlInspectConfig",)
+
+## RaccoonX 服务地址 (只走本机回环, 不对外暴露)
+## ⚠️ 部署红线: RaccoonX 的 /api/reports 端点**未鉴权**, 返回巡检历史
+##    (含库地址、issue 详情、fix_sql) → 只监听回环, 不反代, 不绑公网。
+RACCOONX_API_URL = env("RACCOONX_API_URL", default="http://127.0.0.1:5003")
+## API Key: 优先读 SysConfig('raccoonx_api_key'), 为空时回退到这个 env
+RACCOONX_API_KEY = env("RACCOONX_API_KEY", default="")
+## 单次 HTTP 超时(秒)
+CUSTOM_SQL_INSPECT_TIMEOUT = env("CUSTOM_SQL_INSPECT_TIMEOUT", default=30)
+## 轮询间隔(秒)
+CUSTOM_SQL_INSPECT_POLL_INTERVAL = env("CUSTOM_SQL_INSPECT_POLL_INTERVAL", default=5)
+## 最大轮询次数 (5s * 120 = 10 分钟)
+CUSTOM_SQL_INSPECT_MAX_POLL = env("CUSTOM_SQL_INSPECT_MAX_POLL", default=120)
+## CUSTOM-MODIFIED: dev-only 目标库直连凭据 @ 2026-10-29 @ mavis
+## 134 dev 上部分 instance 的 user/password 是历史 mirage 加密密文, 当前 SECRET_KEY
+## 解不出来 → instance.get_username_password() 返回密文本身, MySQL 报 1045。
+## 配了这 4 个变量就用这套直连, 跳过 instance 解密。
+## **仅 dev/演练用**; prod 必须保持空, 让它走 instance 标准路径。
+CUSTOM_SQL_INSPECT_TARGET_HOST = env("CUSTOM_SQL_INSPECT_TARGET_HOST", default="")
+CUSTOM_SQL_INSPECT_TARGET_PORT = env("CUSTOM_SQL_INSPECT_TARGET_PORT", default=3306)
+CUSTOM_SQL_INSPECT_TARGET_USER = env("CUSTOM_SQL_INSPECT_TARGET_USER", default="")
+CUSTOM_SQL_INSPECT_TARGET_PASSWORD = env("CUSTOM_SQL_INSPECT_TARGET_PASSWORD", default="")
 
 # LDAP
 ENABLE_LDAP = env("ENABLE_LDAP", False)

@@ -55,6 +55,15 @@ if getattr(settings, "CUSTOM_DDL_SYNC_ENABLED", False):  # pragma: no cover
         path("ddl_sync/", include(("sql.extensions.ddl_sync.urls", "ddl_sync"), namespace="ddl_sync")),
     ]
 
+## CUSTOM-MODIFIED: RaccoonX 数据库巡检 二次开发 —— 接入 URL 路由 @ 2026-10-29 @ mavis
+## 关联设计: docs/designs/2026-10-28_raccoonx-integration-design-v2.md §3.9
+## 关联 changelog: docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md
+## Phase 1 页面: 巡检任务列表 + 巡检详情; 6 个 AJAX 端点
+if getattr(settings, "CUSTOM_SQL_INSPECT_ENABLED", False):  # pragma: no cover
+    urlpatterns += [
+        path("sql_inspect/", include(("sql.extensions.sql_inspect.urls", "sql_inspect"), namespace="sql_inspect")),
+    ]
+
 handler400 = views.bad_request
 handler403 = views.permission_denied
 handler404 = views.page_not_found

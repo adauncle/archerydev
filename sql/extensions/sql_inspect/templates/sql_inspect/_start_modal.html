@@ -1,0 +1,47 @@
+{% comment %}
+一键巡检弹窗 (Phase 1)
+
+⚠️ 库字段说明 (Phase 0 实测):
+MySQL 在 RaccoonX 侧是**实例级**巡检 —— payload 的 database 字段对 mysql **无效**
+(实测三种变体全部无效)。所以这里把"库"做成**可选备注**, 只用于归档时辨识,
+不影响扫描范围。UI 上如实说明, 避免 DBA 以为只扫了一个库。
+{% endcomment %}
+<div class="sqlins-modal-mask" id="sqlins-start-modal" style="display:none;">
+  <div class="sqlins-modal">
+    <div class="sqlins-modal-head">
+      <i class="fa fa-heartbeat"></i> 一键巡检
+      {% if running_count %}
+        <span style="float:right;font-size:12px;color:#E6A23C;font-weight:400;">
+          当前有 {{ running_count }} 个任务在跑
+        </span>
+      {% endif %}
+    </div>
+    <div class="sqlins-modal-body">
+      <label for="sqlins-m-instance">实例</label>
+      <select id="sqlins-m-instance">
+        <option value="">请选择实例</option>
+        {% for inst in instance_choices %}
+          <option value="{{ inst.id }}">{{ inst.instance_name }}</option>
+        {% endfor %}
+      </select>
+
+      <label for="sqlins-m-db">库 (可选备注)</label>
+      <input type="text" id="sqlins-m-db" placeholder="留空 = 全实例巡检">
+      <div class="sqlins-tip">
+        MySQL 为实例级巡检, 此处仅作归档备注, 不影响扫描范围。
+      </div>
+
+      <div class="sqlins-notice" style="margin-top:16px;">
+        巡检范围说明:<br>
+        · 仅读取元数据与统计信息, <b>不修改任何数据</b><br>
+        · 巡检期间会在目标库上执行只读查询<br>
+        · 建议在业务低峰期发起
+      </div>
+      <div class="sqlins-tip" id="sqlins-m-msg" style="color:#F56C6C;"></div>
+    </div>
+    <div class="sqlins-modal-foot">
+      <button type="button" class="cancel" onclick="sqlinsCloseStartModal();">取消</button>
+      <button type="button" class="ok" id="sqlins-m-submit" onclick="sqlinsStartInspect();">开始巡检</button>
+    </div>
+  </div>
+</div>

@@ -166,6 +166,25 @@
                             <!-- /.nav-second-level -->
                         </li>
                     {% endif %}
+                    {# CUSTOM-MODIFIED: RaccoonX 数据库巡检 菜单 @ 2026-10-29 @ mavis #}
+                    {# 守卫: sql_inspect_menu_visible (后端算好的单一布尔量) #}
+                    {# ⚠️ 不能写成 "user.is_superuser or perms.sql_inspect.view_inspecttask" #}
+                    {#    功能关闭时 app 不在 INSTALLED_APPS, superuser 会短路看到菜单 → {% url %} 500 #}
+                    {#    项目同款坑: docs/changelogs/2026-09-02_ddl-sync-w2-d11-namespace-fix.md #}
+                    {# 关联 changelog: docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md #}
+                    {# 关联设计: docs/designs/2026-10-28_raccoonx-integration-design-v2.md §3.8 #}
+                    {# 分配: DBA 在 admin 后台 /admin/auth/group/<id>/change/ 勾选 "Can view inspect task" #}
+                    {% if sql_inspect_menu_visible %}
+                        <li>
+                            <a href="#"><i class="fa fa-heartbeat fa-fw"></i> 数据库巡检<span class="fa arrow"></span></a>
+                            <ul class="nav nav-second-level collapse">
+                                <li>
+                                    <a href="{% url 'sql_inspect:task_list' %}"><i class="fa fa-list fa-fw"></i> 巡检任务</a>
+                                </li>
+                            </ul>
+                            <!-- /.nav-second-level -->
+                        </li>
+                    {% endif %}
                     {% if perms.sql.menu_query %}
                         <li>
                             <a href="#"><i class="fa fa-search fa-fw"></i> SQL查询<span class="fa arrow"></span></a>
