@@ -1,8 +1,12 @@
 # Phase 0 执行 Runbook · RaccoonX 接入 Archery
 
-- **日期**：2026-10-28
-- **状态**：**待启动**（2026-10-28 决策人拍板"先不装，等另行安排"）
+- **日期**：2026-10-28（**2026-10-29 授权启动**）
+- **状态**：**执行中**（2026-10-28 决策人拍板"先不装，等另行安排"→ **2026-10-29 决策人拍板"先从 134 dev 机器测试"**，Phase 0 解锁）
 - **目标机器**：**只动 134 dev**（`root@172.20.2.134`）· **绝不碰 110 prod**
+- **本次附带目标**：除生死线验证外，**必须实测 RaccoonX 的常驻 / 峰值 RSS 与磁盘占用** ——
+  110 prod 同机方案已拍板但**不做内存腾挪**（available 仅 896 MB），
+  能否同机由本阶段的实测值决定，详见
+  [`../changelogs/2026-10-29_raccoonx-deployment-decisions.md`](../changelogs/2026-10-29_raccoonx-deployment-decisions.md) §二
 - **性质**：**不写一行 Archery 业务代码**，只在 134 dev 装一个开源工具 + 跑一次巡检 + 抄下真实 API 契约
 - **关联**：[实施规划](./2026-10-28-raccoonx-integration-plan.md) §3 / §5.3
 
@@ -105,7 +109,8 @@ curl -fSL --connect-timeout 20 --max-time 600 \
   -o /tmp/raccoonx.tar.gz \
   https://codeload.github.com/fiyo/DBCheck/tar.gz/refs/tags/v26.10.27.1
 tar -xzf /tmp/raccoonx.tar.gz -C /opt
-mv /opt/DBCheck-v26.10.27.1 /opt/raccoonx
+ls -d /opt/DBCheck*          # ⚠️ 坑 11：目录名去掉 tag 的 v 前缀 → /opt/DBCheck-26.10.27.1
+mv /opt/DBCheck-26.10.27.1 /opt/raccoonx
 ls /opt/raccoonx | head -20
 
 # 方式 B（备选）：git clone
@@ -113,6 +118,10 @@ git clone --depth 1 --branch v26.10.27.1 https://github.com/fiyo/DBCheck.git /op
 ```
 
 > **不要用 `master`**，默认分支是 `main`，`master` 的 tarball 直接 404。
+>
+> **实测（2026-10-29）**：tarball **151 MB**，解包后 `/opt/raccoonx` 占 **173 MB**（`drivers/` 目录含大量 JDBC jar）。
+> **坑 11**：tag 是 `v26.10.27.1`，但 GitHub tarball 解压出来的目录名是 `DBCheck-26.10.27.1`（**去掉 v 前缀**）——
+> 直接按 `mv /opt/DBCheck-v26.10.27.1` 会报 `mv: cannot stat`。**先 `ls -d /opt/DBCheck*` 确认真实名字再 mv。**
 
 ### 3.2 建独立 venv（**不要污染 Archery 的 venv**）
 
@@ -122,15 +131,26 @@ git clone --depth 1 --branch v26.10.27.1 https://github.com/fiyo/DBCheck.git /op
   -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com
 ```
 
+> **实测（2026-10-29）**：Python **3.11.6**、pip 升到 **26.2.2**，全程约 1 分钟。
+> 134 dev 的 `python3.11` 在 `/usr/local/bin/python3.11`。
+> ⚠️ **110 prod 情况相反**：那边 `python3` 就是 3.9.10（Archery 的依赖链起点），
+> 新装 Python 必须用**带小版本号的目标路径** `/usr/local/bin/python3.11`，
+> **绝对不能改 `python3` 软链**，否则 Archery 下次重启即失败。
+
 ### 3.3 装依赖（**必须换镜像，否则会卡死**）
 
 ```bash
 cd /opt/raccoonx
 # 国内镜像 + 放宽超时（实测 pypi 官方源极慢）
-/opt/raccoonx/venv/bin/pip install -r requirements.txt \
+/opt/raccoonx/venv/bin/pip install -r deploy/requirements-docker.txt \
   -i https://mirrors.aliyun.com/pypi/simple/ \
   --trusted-host mirrors.aliyun.com \
   --timeout 120 --retries 5
+
+# pandas 被 docker 版剔除（"not used at runtime"），但完整版有 → 补装
+/opt/raccoonx/venv/bin/pip install "pandas>=1.3.0" \
+  -i https://mirrors.aliyun.com/pypi/simple/ \
+  --trusted-host mirrors.aliyun.com --timeout 120 --retries 5
 ```
 
 **判定**：`pip install` 返回 0，且下面能 import：
@@ -138,12 +158,21 @@ cd /opt/raccoonx
 /opt/raccoonx/venv/bin/python -c "import flask, pymysql; print('deps OK')"
 ```
 
+> ⚠️ **坑 12：`requirements.txt` 在 `deploy/` 下，仓库根没有。**
+> 本 runbook 早先写的 `pip install -r requirements.txt` 会找不到文件。
+>
+> ⚠️ **坑 13：完整版 requirements 里有装不上的驱动** ——
+> `dmpython`（需 DM8 客户端库）、`gbase8sdb`（需 GBase SDK）、`yasdb`（本地 wheel 文件）。
+> 走 `deploy/requirements-docker.txt`（上游 Docker 构建用的精简版）。
+> **只巡检 MySQL 时，连 JDBC/ODBC 系列都可以不要** ——
+> 省的不只是安装时间，还有常驻 JVM 的 **250~400 MB 内存**。
+>
 > ⚠️ **requirements.txt 拉不到时的退路**：`raw.githubusercontent.com` 不通（§2.4）。
 > 用 api.github.com 的 contents 接口拿 base64 再解：
 > ```bash
-> curl -sS -m 60 https://api.github.com/repos/fiyo/DBCheck/contents/requirements.txt \
+> curl -sS -m 60 https://api.github.com/repos/fiyo/DBCheck/contents/deploy/requirements-docker.txt \
 >   | python3 -c "import sys,json,base64;print(base64.b64decode(json.load(sys.stdin)['content']).decode())" \
->   > /opt/raccoonx/requirements.txt
+>   > /opt/raccoonx/deploy/requirements-docker.txt
 > ```
 
 ### 3.4 首次启动（前台跑，先看它到底要什么）
@@ -305,6 +334,46 @@ WHERE create_time >= '2026-01-01 00:00:00'\G"
 - 等它出 **Word 报告**
 
 **判定**：拿到 Word 报告文件。
+
+### 5.4 ⭐ 同步实测资源占用（**2026-10-29 新增，与生死线同等重要**）
+
+110 prod 已拍板**同机部署但不做内存腾挪**（available 仅 896 MB），
+**同机能否成立由本阶段的实测值决定，不由估算决定**。所以跑巡检时必须同步采三组 RSS：
+
+```bash
+# 另开一个终端，在跑巡检期间执行
+# ① 空载常驻（巡检前）
+ps -o pid,rss,args -C python | grep raccoonx
+# 或按 systemd unit 精确取
+systemctl show raccoonx -p MainPID
+ps -o rss= -p $(systemctl show raccoonx -p MainPID --value) | awk '{printf "RSS = %.1f MB\n", $1/1024}'
+
+# ② 巡检进行中的峰值（每 2 秒采一次，写文件，跑完再算峰值）
+for i in $(seq 1 300); do
+  T=$(date +%H:%M:%S)
+  R=$(ps -o rss= -p $(systemctl show raccoonx -p MainPID --value) 2>/dev/null | tr -d ' ')
+  [ -n "$R" ] && echo "$T $R" >> /tmp/rx_rss.log
+  sleep 2
+done
+
+# ③ 巡检结束后回落值 + 磁盘
+ps -o rss= -p $(systemctl show raccoonx -p MainPID --value) | awk '{printf "RSS_after = %.1f MB\n", $1/1024}'
+du -sh /opt/raccoonx /opt/raccoonx/data
+awk '{if($2>m)m=$2}END{printf "peak = %.1f MB\n", m/1024}' /tmp/rx_rss.log
+```
+
+**判定表**（回填到决策 changelog §2.1）：
+
+| 实测空载常驻 | 实测峰值 | 110 prod 同机判定 |
+|---|---|---|
+| < 400 MB | < 896 MB | ✅ **同机可行** |
+| 400~700 MB | < 896 MB | ⚠️ **临界**，需评估是否给 RaccoonX 单独划一段内存 |
+| 700~900 MB | — | ❌ **同机不可行** → 回到双机拓扑 |
+| > 900 MB | — | ❌ **同机绝对不可行** → 必须分机 |
+
+> **注意**：110 prod 的 available 是 **896 MB**，而上表用的是**峰值**口径 ——
+> 巡检高峰一旦把系统推进 swap（现网 swap 已用 4.78 GB），会拖慢 Archery 的 9123 工单入口和 MySQL。
+> **峰值比常驻值更重要。**
 
 ---
 
@@ -473,6 +542,10 @@ mysql -h 127.0.0.1 -u dbops -p -e "SHOW DATABASES LIKE 'raccoonx_probe';"  # 期
 | 8 | **Word 报告要转纯文本才好搜** | docx 是 zip，直接 grep 搜不到 | `unzip` + 去 XML 标签（§6.1 已给脚本）|
 | 9 | **`cte_max_recursion_depth` 默认 1000** | 递归 CTE 灌 50 万行直接报错 | 灌数据前 `SET SESSION cte_max_recursion_depth = 1000000;` |
 | 10 | **密码不落文件** | 本 runbook 进 git | 运行时从 Archery 的 `Instance` 记录解密取（§4.1），只进终端不进文件 |
+| 11 | **GitHub tag tarball 的解压目录名去掉 `v` 前缀** | tag 是 `v26.10.27.1`，解出来是 `/opt/DBCheck-26.10.27.1`；按原文 `mv /opt/DBCheck-v26.10.27.1` 直接 `mv: cannot stat` | 解压后先 `ls -d /opt/DBCheck*` 确认真实名字再 mv |
+| 12 | **`requirements.txt` 在 `deploy/` 下，仓库根没有** | `pip install -r requirements.txt` 找不到文件 | 用 `deploy/requirements-docker.txt` |
+| 13 | **完整 requirements 里有装不上的驱动** | `dmpython`（需 DM8 客户端库）、`gbase8sdb`（需 GBase SDK）、`yasdb`（本地 wheel） | 走 docker 版清单；**只巡检 MySQL 时连 JDBC/ODBC 系列都可以不要** —— 省的不只是安装时间，还有常驻 JVM 的 250~400 MB |
+| 14 | **134 dev 与 110 prod 的 Python 布局相反** | 134 dev 的 `python3.11` 已在 `/usr/local/bin/`；110 prod 的 `python3` 就是 **3.9.10**（Archery 依赖链起点）| 134 dev 直接用现成的；**110 prod 必须新编译且装成 `/usr/local/bin/python3.11`，绝对不能改 `python3` 软链** |
 
 ---
 
