@@ -23,6 +23,60 @@
 
 ---
 
+## 📌 Phase 0 实测回填（2026-10-29 · 本节取代全文所有 🔶 标记）
+
+> **Phase 0 已于 2026-10-29 在 134 dev 真跑完成。**
+> 完整证据：[**2026-10-29_raccoonx-api-probe.md**](./2026-10-29_raccoonx-api-probe.md) ·
+> 结论摘要：[2026-10-29_raccoonx-phase0-results.md](../changelogs/2026-10-29_raccoonx-phase0-results.md)
+>
+> ⚠️ **本节结论优先于全文任何 🔶 段落。** 下面 6 处 🔶 已被实测值取代。
+
+### ① 全文 🔶 逐条回填
+
+| 位置 | 原 🔶 假设 | **实测真值** |
+|---|---|---|
+| §1.3 #4 章节口径 | "章节口径待 Phase 0 实测后定 UI" | ✅ **巡检章节管理是 RaccoonX 的既有功能**（`inspection_template` / `inspection_chapter` / `inspection_query` 三表，实测 24 模板 / 379 章节 / 830 查询）→ **不做 UI 的结论成立** |
+| §1.3 #5 `template` 字段 | "字段是否存在、叫什么都不知道" | ✅ RaccoonX 侧有 `template_id`（`run_mysql` 支持 `db_info.get('template_id')`），但 **API 不暴露该参数** → 只能走 builtin 模板 → **Archery 侧不暴露模板选择** |
+| §1.3 #9 版本 | "锁 v26.10.27.1（Phase 0 实测版本为准）" | ✅ **实测确认 v26.10.27.1**（`version.json` + `/api/v1/health` 双重确认）|
+| §1.3 #10 健康分 | "若无上游健康分则 Archery 侧自算" | ⚠️ **上游有**（`total_score` + `risk_breakdown` 四档）**但 MySQL 上恒为 100/pass，与真实 issue 数不符** → **仍按原方案由 Archery 侧自算** |
+| §3.2 API Key 从哪取 | "待实测回填" | ✅ Web UI **API Key 管理页**（菜单 `apikey`）· 底层 SQLite + `sha256` · 格式 `dk-` + hex48 · **需绑定 `user_id`**，否则 MCP 侧拒绝 |
+| §3.3 `db_name` 字段 | "如果 RaccoonX 只支持整实例巡检，库这一维就是空的" | ✅ **确认：MySQL 就是整实例巡检** —— `database` 只对 pg/tidb/oracle/oceanbase 生效 → **「库选择」下拉框在 MySQL 场景做不了** |
+| §3.3 `inspect_section` | "占位不暴露 UI" | ✅ **维持占位** |
+| §3.3 `db_names` 逗号串 | "一次能不能巡多个库待实测" | ✅ **不能** —— MySQL 实例级，天然覆盖实例下所有库 → **逗号串设计仍然成立**（记录巡检覆盖范围）|
+| §5.4 `trigger_inspect()` payload | "`db_name`? `database`? `schema`?" | ⚠️ **都不对** —— payload 里**没有库字段**（MySQL）→ **`db_name`/`section` 两个参数应删除** |
+| §5.4 `FIELD_ALIASES` | "多候选兜底" | ✅ 实测固定：`task_id` / `status` / `result` / `report_path` / `total_score` / `risk_breakdown` —— 可简化为直取 |
+| §5.2 finding 字段名 | "待实测" | ❌ **本文假设全错** —— 实测是 `col1`(名称) / `col2`(等级) / `col3`(描述) / `col4`(优先级) / `col5`(负责人) / `fix_sql`(修复 SQL) |
+| §5.5 资源表 | "常驻估 500MB~1GB"、"巡检估 1~5 分钟" | ✅ **实测常驻 120 MB / 峰值 253 MB / 磁盘 947 MB / 巡检 3~11 秒** |
+| §5.5 首次启动 | "配置文件位置、API Key 入口、报告落盘路径待实测" | ✅ 落盘在 `data/`（8 个 SQLite + `reports/`）· 报告名 `MySQL巡检报告_{label}_{ts}.docx` · **首次启动建 24 套模板要 2~3 分钟** |
+
+### ② ⚠️ 实测新发现的两个硬问题（本文未预见，必须改设计）
+
+**问题 1 —— API 的 `findings` / `total_score` 不可信**
+
+上游把问题清单放在 `context['auto_analyze']`，但 `_parse_inspect_result()` 只找 `findings` / `issues`
+→ **API 返回的 `findings` 恒空、`total_score` 恒 100**（实测同一时刻真实有 5 条 issue，含 1 个 HIGH）。
+
+→ **Archery 侧不能读 API 的 `findings`**，必须改从
+`data/pro_data/pro_history.db` → `inspection_history` → `auto_analyze`（JSON 数组，含 `fix_sql`）取，
+或解析 Word 报告。
+
+**问题 2 —— ⚠️ 生死线判定 = 结局 C**
+
+RaccoonX 在 MySQL 8.0 上**给不出"加索引"结论**（三条采集路径全断，详见 api-probe §3.2）：
+`table_statistics` 表在 8.0 已移除 · MySQL 巡检路径不调 index_health · 全表扫描采集 SQL 无符号减法溢出。
+
+→ **按 runbook 纪律「结局 C 必须认账停手、重新评估」，Phase 1 不许按本文原样开工。**
+→ 重新评估的三条路见 api-probe §6（**路 2：Archery 侧自算"缺索引 → CREATE INDEX DDL"**）。
+
+### ③ 本文仍成立的部分
+
+数据模型（3 张表）、权限模型、django-q2 异步机制、前端 5 个页面、复制 SQL 交互规格、
+「复制 SQL」作为唯一落地通道（决策 C）、`raw_result` 整存原始返回、**不改上游**原则 —— **全部不变**。
+
+> ⚠️ 唯一需要重新设计的是 **finding 字段映射**（§5.4）和**数据来源**（问题 1）。
+
+---
+
 ## 0. 一页纸速览
 
 | 项 | 结论 |

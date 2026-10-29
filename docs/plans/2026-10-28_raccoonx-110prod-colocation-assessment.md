@@ -49,9 +49,15 @@
 | 8 | 独立端口 5003 |
 | 9 | 不共用 MySQL 库（RaccoonX SQLite 落 `/dbdata/raccoonx/data/`）|
 | 10 | 资源限额 `MemoryMax=` / `CPUQuota=` / `Nice=` |
+| **11** | **⚠️ Python 3.11 必须带 `_sqlite3`** —— RaccoonX 全靠 SQLite 存储，没编出 `_sqlite3` 就 `import sqlite3` 直接挂，服务起不来。装完必须 `python3.11 -c "import sqlite3"` 验证（134 dev 上那个"现成的 3.11.6"就是缺这个的）|
 
 > 红线 3 后果最严重：110 prod 的 Archery venv 是 3.9 建的，
 > 新装 Python 时若改 `python3` 这个不带版本号的软链，**Archery 下次重启即失败**。
+>
+> 红线 11 是 134 dev 实测踩出来的：`/usr/local/bin/python3.11`（3.11.6）是源码编译装的，
+> 当年 `pkg-config` 找不到 `sqlite3.pc` → configure 判定 `MODULE__SQLITE3_STATE=disabled`
+> → `Setup` 里被写成 `# _sqlite3 _tkinter _curses pyexpat`。
+> **不能假设"装完 Python 就有 sqlite3"，必须显式验证。**
 
 ---
 
@@ -195,6 +201,9 @@ RaccoonX **不写 Archery 元库一个字节**。
 
 ### 3.1 内存
 
+> ⚠️ **本表为工程估算，已被 2026-10-29 的 Phase 0 实测取代 —— 见 §3.1.1。**
+> 估算结论（常驻 400~700 MB / 峰值 1.0~1.5 GB）**把需求夸大了 4~6 倍**。
+
 | 组成 | 估算 | 依据 |
 |---|---|---|
 | web 进程基线 | 350~500 MB | Flask + Flask-SocketIO + gevent + numpy + pandas + oracledb / psycopg2 / JPype1 / pyodbc 等驱动 import 后常驻 |
@@ -205,9 +214,22 @@ RaccoonX **不写 Archery 元库一个字节**。
 | **巡检高峰合计** | **1.0~1.5 GB** | |
 | （若启用 JDBC 插件） | +250~400 MB | JPype1 需常驻 JVM —— **纯 MySQL 巡检不需要，可省** |
 
-> 标注：以上为**工程估算**，非实测。实测需要 Phase 0 装起来后按 §5 方案装完再看 `ps`。
-> 但 §4 的现网数据表明，**即使按估算下界 400 MB，装上去也会把 available 896 MB 吃掉近一半**，
-> 这个量级的判断不需要实测也能成立。
+#### 3.1.1 ✅ 实测值（2026-10-29 · 134 dev 真跑 · **优先于上表**）
+
+| 指标 | **实测** | 采集方式 |
+|---|---|---|
+| 空载常驻 RSS | **120.1 MB** | `ps -o rss` 取 web 进程（巡检前）|
+| 巡检峰值 RSS | **253.0 MB** | 每 2 秒轮询采样取最大值 |
+| 巡检后常驻 | 253.0 MB | **不回落**（Python 内存池不归还 OS，正常）|
+| 磁盘占用 | **947 MB** | `du -sh /opt/raccoonx`（venv 342 MB + Python 运行时 ~130 MB + 源码 173 MB + drivers）|
+| `data/` 初始 | ~1.3 MB | 8 个 SQLite + 报告目录 |
+| 巡检耗时 | 3~11 秒 | 50 万行表 + 全实例 |
+
+**修正说明**：实测比估算低 4~6 倍，主因是 **只巡检 MySQL**（不加载 Oracle/DM8/PG 驱动）、
+**不启用 JDBC 插件**（无常驻 JVM）、且实际未触发 pandas 重负载路径。
+
+> **对 110 prod 同机判定的影响**：峰值 **253 MB < available 896 MB** → **✅ 同机可行，余量约 643 MB（3.5 倍）**。
+> 决策 ②「不做内存腾挪」**不影响结论** —— 按估算做决策反而会误判为不可行。
 
 ### 3.2 磁盘
 

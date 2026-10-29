@@ -58,6 +58,24 @@
 > **这就是决策 ⑤ 的真正意义**：不是"先试试看"，而是**用实测数据替代估算，去决定 110 prod 到底同机还是分机**。
 > 134 dev 有 64 GB 内存 / 41 GB 可用，是干净的测量场。
 
+### 2.1.1 ✅ 2026-10-29 实测回填：**同机可行**
+
+Phase 0 已在 134 dev 实测完成（详见
+[`../designs/2026-10-29_raccoonx-api-probe.md`](../designs/2026-10-29_raccoonx-api-probe.md) §4）：
+
+| 指标 | 原估算 | **实测** |
+|---|---|---|
+| 空载常驻 RSS | 400~700 MB | **120.1 MB** |
+| 巡检峰值 RSS | 1.0~1.5 GB | **253.0 MB** |
+| 磁盘占用 | ~1.1~1.7 GB | **947 MB** |
+
+→ **落点在判定表第一行：✅ 同机可行，余量约 643 MB（3.5 倍）。**
+
+> **决策 ②「不做内存腾挪」不影响同机结论** —— 原估算把需求夸大了 **4~6 倍**。
+> 这条正好印证「用实测替代估算」的价值：**按估算做决策会误判为不可行**。
+>
+> ⚠️ 前提：110 prod 装的必须是**同一套依赖**（本次已锁 22 个包的精确版本，见 api-probe §8.1）。
+
 ### 2.2 实测必须记录的四组数
 
 Phase 0 在 134 dev 跑巡检时，同步采集：
@@ -89,10 +107,20 @@ Phase 0 在 134 dev 跑巡检时，同步采集：
 | 8 | 独立端口 | 5003 | `ss -lntp \| grep :5003` |
 | 9 | **不共用 MySQL 库** | RaccoonX 的 SQLite 落 `/dbdata/raccoonx/data/`，**不写 Archery 元库一个字节** | Archery 元库表数/行数部署前后不变 |
 | 10 | 资源限额 | `MemoryMax=` / `CPUQuota=` / `Nice=` —— **防止巡检高峰把生产机拖垮** | `systemctl show raccoonx -p MemoryMax` |
+| **11** | **⚠️ Python 3.11 必须带 `_sqlite3`** | **RaccoonX 全靠 SQLite 存储**（7 个 `.db` 文件）。Python 没编出 `_sqlite3` → `import sqlite3` 直接 ModuleNotFoundError → **服务根本起不来**。必须：装 `sqlite-devel` → `pkg-config --exists "sqlite3 >= 3.7.15"` 返回 0 → configure 后确认 `config.status` 里 `MODULE__SQLITE3_STATE=enabled` → 装完 `python3.11 -c "import sqlite3"` 验证 | 见下方"红线 11 的实测背景" |
 
-> 红线 3 是**最容易踩且后果最严重**的一条：110 prod 的 Archery venv 是 3.9 建的，
+> **红线 3 是最容易踩且后果最严重的一条**：110 prod 的 Archery venv 是 3.9 建的，
 > 新装 Python 时若图省事动了 `python3` 这个不带版本号的软链，
 > Archery 下次重启就会因为解释器版本变化而失败。**必须用带小版本号的目标路径。**
+>
+> **红线 11 是 134 dev 实测踩出来的**（详见 §六 坑 15~17）：
+> 134 dev 上那个"现成的 Python 3.11.6"**就是没有 `_sqlite3` 的** —— 当年源码编译时
+> `pkg-config` 找不到 `sqlite3.pc`，configure 判定 `MODULE__SQLITE3_STATE=disabled`，
+> 于是 `Setup` 里被写成 `# _sqlite3`。RaccoonX 一 import 就挂。
+> **所以 110 prod 新装 Python 3.11 时，不能假设"装完就有 sqlite3"，必须显式验证。**
+> 本次 134 dev 的解法：用机器上现成的 `/root/Python-3.11.10` 源码，装 `sqlite-devel` 后
+> **重新 configure**（`PKG_CONFIG_PATH=/usr/lib64/pkgconfig`）→ `make` → `make install` 到
+> **独立 prefix `/opt/raccoonx/python3.11`** → 验证 `import sqlite3` 通过。
 
 ---
 
@@ -136,6 +164,10 @@ Phase 0（134 dev，只读探路）
 | 12 | **`requirements.txt` 在 `deploy/` 下，仓库根没有** | runbook §3.3 写的 `pip install -r requirements.txt` 找不到文件 | 用 `deploy/requirements-docker.txt`（Docker 构建用的精简版）|
 | 13 | **完整 requirements 里有装不上的驱动** | `dmpython`（需 DM8 客户端库）、`gbase8sdb`（需 GBase SDK）、`yasdb`（本地 wheel 文件）| 走 docker 版清单；**只巡检 MySQL 时连 JDBC/ODBC 系列都可以不要** —— 省的不只是安装时间，还有常驻 JVM 的 250~400 MB |
 | 14 | **134 dev 已有的 python3.11 在 `/usr/local/bin/`** | 与 110 prod 情况相反（那边 `python3` 就是 3.9.10）| 134 dev 用 `/usr/local/bin/python3.11`；**110 prod 必须新编译且用带版本号的目标路径**（红线 3）|
+| 15 | **⚠️ 134 dev 的 Python 3.11.6 没有 `_sqlite3`** | 当年源码编译时 `pkg-config` 找不到 `sqlite3.pc` → configure 判定 `MODULE__SQLITE3_STATE=disabled` → `Setup` 里写成 `# _sqlite3 _tkinter _curses pyexpat` → **`import sqlite3` 直接 ModuleNotFoundError** → RaccoonX 起不来 | 用机器上现成的 `/root/Python-3.11.10` 源码，装 `sqlite-devel` → **重新 configure**（`PKG_CONFIG_PATH=/usr/lib64/pkgconfig`）→ `make` → `make install` 到**独立 prefix** → 验证 `import sqlite3` |
+| 16 | **CentOS 7 上 pkg-config 找不到 sqlite3** | `sqlite-devel` 已装，但 `/usr/lib64/pkgconfig/sqlite3.pc` 不在 pkg-config 默认搜索路径 → configure 静默 disable sqlite3 | `export PKG_CONFIG_PATH=/usr/lib64/pkgconfig:/usr/share/pkgconfig`；**configure 后必须查 `config.status` 里 `MODULE__SQLITE3_STATE` 是否 `enabled`** |
+| 17 | **pip 在 CentOS 7 上会选需要 glibc 2.28 的新版本** | pip 解析到最新版（如 numpy 2.x / pandas 2.3）→ 其 wheel 只发 `manylinux_2_28` → CentOS 7（glibc 2.17）不匹配 → **回退源码编译** → 撞上坑 18 → **21 个包全军覆没** | 锁版本到有 `manylinux_2_17` wheel 的版本 + `--only-binary=:all:`（禁止 sdist 回退）。实测：`numpy==1.26.4` / `pandas==2.2.3` / `gevent==24.2.1` / `cryptography==42.0.8` 全部命中 wheel |
+| 18 | **全局 `CC`/`CXX` 指向已卸载的 devtoolset-9** | `/etc/profile.d/devtoolset-9.sh` 写着 `export CC=/opt/rh/devtoolset-9/root/usr/bin/gcc`，但机器上**只有 devtoolset-8** → 任何源码编译立刻 `error: [Errno 2] No such file or directory` | **只在本次命令内覆写** `CC=/opt/rh/devtoolset-8/root/usr/bin/gcc`（gcc 8.3.1）。**不改 `/etc/profile.d/`** —— 那是机器级配置，影响面大，不属于本次授权范围 |
 
 ---
 
