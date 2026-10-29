@@ -1,0 +1,183 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}巡检趋势 · Archery{% endblock %}
+
+{% block content %}
+<style>
+  /* 趋势分析页 (Phase 2) */
+  .sqlins-page { padding-bottom: 30px; }
+  .sqlins-sub { color: #909399; font-size: 13px; margin-bottom: 20px; line-height: 1.8; }
+  .sqlins-bar { background: #fff; border-radius: 8px; padding: 16px 20px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .sqlins-bar select, .sqlins-bar input[type=text] { padding: 7px 10px; border: 1px solid #dcdfe6;
+    border-radius: 4px; font-size: 13px; background: #fff; }
+  .sqlins-bar select { min-width: 220px; }
+  .sqlins-days { display: flex; gap: 6px; }
+  .sqlins-day { padding: 6px 14px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 13px;
+    cursor: pointer; color: #606266; text-decoration: none; background: #fff; }
+  .sqlins-day:hover { color: #409EFF; border-color: #409EFF; }
+  .sqlins-day.on { background: #409EFF; color: #fff; border-color: #409EFF; }
+  .sqlins-card { background: #fff; border-radius: 8px; padding: 16px 20px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+  .sqlins-card h2 { font-size: 15px; margin: 0 0 4px; }
+  .sqlins-card .desc { color: #909399; font-size: 12px; margin-bottom: 10px; }
+  .sqlins-empty { padding: 70px 20px; text-align: center; color: #909399; font-size: 14px; }
+  .sqlins-empty .big { font-size: 40px; margin-bottom: 14px; }
+  .sqlins-kpi { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+  .sqlins-kpi-item { background: #fff; border-radius: 8px; padding: 14px 20px; min-width: 150px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+  .sqlins-kpi-item .label { color: #909399; font-size: 12px; margin-bottom: 6px; }
+  .sqlins-kpi-item .value { font-size: 22px; font-weight: 600; color: #303133; }
+  .sqlins-legend { margin-top: 8px; font-size: 12px; color: #909399; line-height: 1.9; }
+  .sqlins-legend b { color: #606266; font-weight: 600; }
+  .sqlins-warn { background: #fdf6ec; border: 1px solid #f5dab1; color: #E6A23C;
+    padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
+  .sqlins-btn { padding: 7px 16px; border: none; border-radius: 4px; background: #409EFF; color: #fff;
+    font-size: 13px; cursor: pointer; font-weight: 500; }
+  .sqlins-btn:hover { opacity: .88; }
+  .sqlins-btn.ghost { background: #fff; color: #409EFF; border: 1px solid #409EFF; }
+</style>
+
+<div class="sqlins-page">
+  <h1 style="font-size: 22px; margin: 0 0 6px;">巡检趋势</h1>
+  <p class="sqlins-sub">
+    健康分与风险数来自巡检任务记录 · 资源水位来自 Archery 侧直连目标实例采集 ·
+    口径说明: 这里是<b>数据库视角</b>的水位(连接/IO/延迟/内存/空间/锁), 不含操作系统的 CPU、内存、磁盘使用率
+  </p>
+
+  <!-- 选择条 -->
+  <form class="sqlins-bar" method="get" action="{% url 'sql_inspect:trend' %}" id="sqlins-trend-form">
+    <select name="instance" onchange="this.form.submit()">
+      <option value="">— 选择实例 —</option>
+      {% for inst in instances %}
+        <option value="{{ inst.id }}" {% if selected_instance == inst.id|stringformat:'s' %}selected{% endif %}>
+          {{ inst.instance_name }} ({{ inst.host }}:{{ inst.port }})
+        </option>
+      {% endfor %}
+    </select>
+    <input type="hidden" name="days" value="{{ days }}">
+    <div class="sqlins-days">
+      {% for d in day_choices %}
+        <a class="sqlins-day {% if days == d %}on{% endif %}"
+           href="?instance={{ selected_instance }}&days={{ d }}">{{ d }} 天</a>
+      {% endfor %}
+    </div>
+    {% if instance %}
+      <button type="button" class="sqlins-btn" id="sqlins-trend-collect">立即采集一次水位</button>
+    {% endif %}
+  </form>
+
+  {% if instance %}
+    <div class="sqlins-kpi">
+      <div class="sqlins-kpi-item">
+        <div class="label">巡检记录数</div>
+        <div class="value">{{ score_count }}</div>
+      </div>
+      <div class="sqlins-kpi-item">
+        <div class="label">水位采集次数</div>
+        <div class="value">{{ metric_count }}</div>
+      </div>
+      <div class="sqlins-kpi-item">
+        <div class="label">最近健康分</div>
+        <div class="value">
+          {% if overview.latest_score %}{{ overview.latest_score.score }}{% else %}-{% endif %}
+        </div>
+      </div>
+      <div class="sqlins-kpi-item">
+        <div class="label">最近风险(高/中)</div>
+        <div class="value">
+          {% if overview.latest_score %}
+            {{ overview.latest_score.high }} / {{ overview.latest_score.medium }}
+          {% else %}-{% endif %}
+        </div>
+      </div>
+    </div>
+
+    {% if metric_count == 0 %}
+      <div class="sqlins-warn">
+        还没有水位采集数据 —— 趋势线要靠采集点连起来。
+        点上面的「立即采集一次水位」可以马上采一条; 之后每次巡检结束也会自动采一条。
+      </div>
+    {% endif %}
+
+    {% if charts.score %}
+      <div class="sqlins-card">
+        <h2>健康分</h2>
+        <div class="desc">每次巡检自算的健康分(满分 100), 越低问题越多</div>
+        {{ charts.score|safe }}
+      </div>
+    {% endif %}
+
+    {% if charts.risk %}
+      <div class="sqlins-card">
+        <h2>风险条目</h2>
+        <div class="desc">每次巡检命中的高/中/低风险与提示条目数</div>
+        {{ charts.risk|safe }}
+      </div>
+    {% endif %}
+
+    {% for g in metric_groups %}
+      <div class="sqlins-card">
+        <h2>{{ g.name }}指标</h2>
+        <div class="desc">
+          {% for m in g.items %}<b>{{ m.label }}</b>{% if m.unit %} ({{ m.unit }}){% endif %}{% if not forloop.last %} · {% endif %}{% endfor %}
+        </div>
+        {{ g.html|safe }}
+      </div>
+    {% endfor %}
+
+    <div class="sqlins-card">
+      <h2>口径说明</h2>
+      <div class="sqlins-legend">
+        <b>能采集到的(数据库视角)</b>: 当前/运行中/峰值连接数与连接使用率 · 语句平均延迟与执行数 ·
+        表扫描次数 · 文件IO次数与延迟 · 慢查询数 · 表锁等待次数 · MySQL进程内存与缓冲池占用率 ·
+        库大小与表数量 · 锁等待与 InnoDB 锁等待。<br>
+        <b>采集不到的(操作系统视角)</b>: OS 的 CPU 使用率、内存总量与使用率、磁盘使用率 ——
+        这些只能通过登录主机采集, 不在本功能范围内。<br>
+        <b>缺失说明</b>: 某个指标没有数据, 说明该版本没有对应的系统视图(已自动降级跳过),
+        可在采集记录里看到具体原因。
+      </div>
+    </div>
+  {% else %}
+    <div class="sqlins-card">
+      <div class="sqlins-empty">
+        <div class="big">&#128200;</div>
+        先选一个实例, 就能看到它的健康分曲线与资源水位曲线
+      </div>
+    </div>
+  {% endif %}
+</div>
+
+<script>
+(function () {
+  var btn = document.getElementById('sqlins-trend-collect');
+  if (!btn) { return; }
+  btn.addEventListener('click', function () {
+    var form = document.getElementById('sqlins-trend-form');
+    var inst = form.querySelector('select[name=instance]');
+    if (!inst || !inst.value) { alert('请先选择实例'); return; }
+    btn.disabled = true;
+    btn.textContent = '采集中...';
+    fetch("{% url 'sql_inspect:api_collect_metrics' %}", {
+      method: 'POST',
+      headers: {'X-CSRFToken': '{{ csrf_token }}', 'Content-Type': 'application/x-www-form-urlencoded'},
+      body: 'instance_id=' + encodeURIComponent(inst.value),
+      credentials: 'same-origin'
+    }).then(function (r) { return r.json(); }).then(function (res) {
+      if (res && res.status === 0) {
+        alert('采集完成, 正在刷新...');
+        window.location.reload();
+      } else {
+        alert((res && res.msg) || '采集失败');
+        btn.disabled = false;
+        btn.textContent = '立即采集一次水位';
+      }
+    }).catch(function (e) {
+      alert('采集失败: ' + e);
+      btn.disabled = false;
+      btn.textContent = '立即采集一次水位';
+    });
+  });
+})();
+</script>
+{% endblock %}

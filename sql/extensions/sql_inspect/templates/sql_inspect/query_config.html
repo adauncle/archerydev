@@ -1,0 +1,225 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}巡检项配置 · Archery{% endblock %}
+
+{% block content %}
+<style>
+  /* 巡检项配置页 (Phase 2 P1-2) */
+  .sqlins-page { padding-bottom: 30px; }
+  .sqlins-sub { color: #909399; font-size: 13px; margin-bottom: 20px; line-height: 1.8; }
+  .sqlins-layout { display: flex; gap: 16px; align-items: flex-start; }
+  .sqlins-side { width: 260px; flex: 0 0 260px; background: #fff; border-radius: 8px; padding: 0;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); overflow: hidden; }
+  .sqlins-side h2 { font-size: 14px; margin: 0; padding: 14px 16px; background: #fafafa;
+    border-bottom: 1px solid #ebeef5; color: #606266; }
+  .sqlins-tpl { padding: 10px 16px; cursor: pointer; font-size: 13px; color: #303133;
+    border-bottom: 1px solid #f5f5f5; display: flex; justify-content: space-between; align-items: center; }
+  .sqlins-tpl:hover { background: #f5f7fa; }
+  .sqlins-tpl.on { background: #ecf5ff; color: #409EFF; font-weight: 600; }
+  .sqlins-tpl .cnt { color: #909399; font-size: 11px; font-weight: 400; }
+  .sqlins-main { flex: 1 1 auto; min-width: 0; }
+  .sqlins-card { background: #fff; border-radius: 8px; padding: 0; overflow: hidden;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); margin-bottom: 16px; }
+  .sqlins-card > h2 { font-size: 14px; margin: 0; padding: 14px 18px; background: #fafafa;
+    border-bottom: 1px solid #ebeef5; color: #606266; }
+  .sqlins-tbl-wrap { overflow-x: auto; overflow-y: hidden; }
+  table.sqlins-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.sqlins-tbl th { background: #fafafa; color: #606266; font-weight: 600; text-align: left;
+    padding: 10px 14px; border-bottom: 1px solid #ebeef5; white-space: nowrap; }
+  table.sqlins-tbl td { padding: 9px 14px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+  table.sqlins-tbl tr:hover td { background: #fafbfc; }
+  table.sqlins-tbl td.sqlins-key { font-family: Menlo, Consolas, monospace; color: #303133; font-weight: 600; }
+  table.sqlins-tbl td.sqlins-sql { color: #909399; font-family: Menlo, Consolas, monospace;
+    font-size: 11px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sqlins-switch { position: relative; display: inline-block; width: 40px; height: 20px; vertical-align: middle; }
+  .sqlins-switch input { opacity: 0; width: 0; height: 0; }
+  .sqlins-slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
+    background-color: #c0c4cc; transition: .3s; border-radius: 20px; }
+  .sqlins-slider:before { position: absolute; content: ""; height: 14px; width: 14px; left: 3px; bottom: 3px;
+    background: white; transition: .3s; border-radius: 50%; }
+  .sqlins-switch input:checked + .sqlins-slider { background-color: #409EFF; }
+  .sqlins-switch input:checked + .sqlins-slider:before { transform: translateX(20px); }
+  .sqlins-switch input[disabled] + .sqlins-slider { opacity: .5; cursor: not-allowed; }
+  .sqlins-empty { padding: 60px 20px; text-align: center; color: #909399; font-size: 14px; }
+  .sqlins-warn { background: #fdf6ec; border: 1px solid #f5dab1; color: #E6A23C;
+    padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
+  .sqlins-err { background: #fef0f0; border: 1px solid #fbc4c4; color: #F56C6C;
+    padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
+  .sqlins-tip { color: #909399; font-size: 12px; padding: 12px 18px; line-height: 1.9; }
+</style>
+
+<div class="sqlins-page">
+  <h1 style="font-size: 22px; margin: 0 0 6px;">巡检项配置</h1>
+  <p class="sqlins-sub">
+    决定每次巡检<b>跑哪些检查</b>。停用某一项, 下一次巡检就不会再查它(报告与告警里也不再出现)。
+    这里的开关改的是 <b>RaccoonX 侧的真实巡检项</b>, 不是副本。
+  </p>
+
+  {% if error %}
+    <div class="sqlins-err">{{ error }}</div>
+  {% endif %}
+
+  {% if not has_admin_creds %}
+    <div class="sqlins-warn">
+      未配置 RaccoonX 管理员凭据, <b>只能查看不能修改</b>。
+      巡检项的写操作需要 RaccoonX 管理员会话 —— 配置
+      <code>CUSTOM_SQL_INSPECT_RX_ADMIN_PWD_FILE</code> 后即可修改。
+    </div>
+  {% elif not can_edit %}
+    <div class="sqlins-warn">
+      当前账号只能查看, 不能修改 —— 巡检项配置是全局配置, 仅 DBA 可操作。
+    </div>
+  {% endif %}
+
+  <div class="sqlins-layout">
+    <div class="sqlins-side">
+      <h2>巡检模板</h2>
+      {% if templates %}
+        {% for tpl in templates %}
+          <div class="sqlins-tpl js-tpl" data-tid="{{ tpl.id }}">
+            <span>{{ tpl.template_name }}</span>
+            <span class="cnt">{{ tpl.query_count }} 项 / {{ tpl.chapter_count }} 章</span>
+          </div>
+        {% endfor %}
+      {% else %}
+        <div class="sqlins-empty" style="padding: 30px 10px; font-size: 13px;">没有模板</div>
+      {% endif %}
+    </div>
+
+    <div class="sqlins-main">
+      <div class="sqlins-card">
+        <h2>巡检章节</h2>
+        <div id="sqlins-qc-chapters">
+          <div class="sqlins-empty" style="padding: 40px 10px;">← 左边选一个模板</div>
+        </div>
+      </div>
+      <div class="sqlins-card">
+        <h2>巡检项</h2>
+        <div id="sqlins-qc-items">
+          <div class="sqlins-empty" style="padding: 40px 10px;">← 先选一个章节</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var CSRF = '{{ csrf_token }}';
+  var CAN_EDIT = {% if can_edit and has_admin_creds %}true{% else %}false{% endif %};
+  var chaptersBox = document.getElementById('sqlins-qc-chapters');
+  var itemsBox = document.getElementById('sqlins-qc-items');
+
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function getJSON(url) {
+    return fetch(url, {credentials: 'same-origin'}).then(function (r) { return r.json(); });
+  }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: {'X-CSRFToken': CSRF, 'Content-Type': 'application/x-www-form-urlencoded'},
+      body: body,
+      credentials: 'same-origin'
+    }).then(function (r) { return r.json(); });
+  }
+
+  // ---- 模板 → 章节 ----
+  document.querySelectorAll('.js-tpl').forEach(function (el) {
+    el.addEventListener('click', function () {
+      document.querySelectorAll('.js-tpl').forEach(function (x) { x.classList.remove('on'); });
+      el.classList.add('on');
+      var tid = el.getAttribute('data-tid');
+      chaptersBox.innerHTML = '<div class="sqlins-empty" style="padding: 30px 10px;">加载中...</div>';
+      getJSON("{% url 'sql_inspect:api_query_chapters' %}?template_id=" + encodeURIComponent(tid))
+        .then(function (res) {
+          if (!res || res.status !== 0) {
+            chaptersBox.innerHTML = '<div class="sqlins-empty" style="padding: 30px 10px;">'
+              + esc((res && res.msg) || '加载失败') + '</div>';
+            return;
+          }
+          var chapters = res.data.chapters || [];
+          if (!chapters.length) {
+            chaptersBox.innerHTML = '<div class="sqlins-empty" style="padding: 30px 10px;">该模板没有章节</div>';
+            return;
+          }
+          var html = '';
+          chapters.forEach(function (c) {
+            html += '<div class="sqlins-tpl js-chap" data-cid="' + esc(c.id) + '">'
+              + '<span>' + esc(c.chapter_number) + '. ' + esc(c.chapter_title_zh || c.chapter_title_en)
+              + '</span></div>';
+          });
+          chaptersBox.innerHTML = html;
+          chaptersBox.querySelectorAll('.js-chap').forEach(function (ch) {
+            ch.addEventListener('click', function () { loadItems(ch.getAttribute('data-cid')); });
+          });
+        });
+    });
+  });
+
+  // ---- 章节 → 巡检项 ----
+  function loadItems(cid) {
+    itemsBox.innerHTML = '<div class="sqlins-empty" style="padding: 30px 10px;">加载中...</div>';
+    getJSON("{% url 'sql_inspect:api_query_items' %}?chapter_id=" + encodeURIComponent(cid))
+      .then(function (res) {
+        if (!res || res.status !== 0) {
+          itemsBox.innerHTML = '<div class="sqlins-empty" style="padding: 30px 10px;">'
+            + esc((res && res.msg) || '加载失败') + '</div>';
+          return;
+        }
+        var queries = res.data.queries || [];
+        if (!queries.length) {
+          itemsBox.innerHTML = '<div class="sqlins-empty" style="padding: 30px 10px;">该章节没有巡检项</div>';
+          return;
+        }
+        var html = '<div class="sqlins-tbl-wrap"><table class="sqlins-tbl"><thead><tr>'
+          + '<th style="width:26%;">巡检项</th><th style="width:34%;">说明</th>'
+          + '<th style="width:28%;">SQL</th><th style="width:12%;">启用</th>'
+          + '</tr></thead><tbody>';
+        queries.forEach(function (q) {
+          var on = q.enabled ? 1 : 0;
+          html += '<tr>'
+            + '<td class="sqlins-key">' + esc(q.query_key) + '</td>'
+            + '<td>' + esc(q.query_description_zh || q.query_description_en) + '</td>'
+            + '<td class="sqlins-sql" title="' + esc(q.query_sql) + '">' + esc(q.query_sql) + '</td>'
+            + '<td><label class="sqlins-switch">'
+            + '<input type="checkbox" class="js-toggle" data-qid="' + esc(q.id) + '" '
+            + (on ? 'checked' : '') + (CAN_EDIT ? '' : ' disabled') + '>'
+            + '<span class="sqlins-slider"></span></label></td>'
+            + '</tr>';
+        });
+        html += '</tbody></table></div>';
+        itemsBox.innerHTML = html;
+
+        itemsBox.querySelectorAll('.js-toggle').forEach(function (box) {
+          box.addEventListener('change', function () {
+            var qid = box.getAttribute('data-qid');
+            var want = box.checked ? 1 : 0;
+            box.disabled = true;
+            post("{% url 'sql_inspect:api_query_toggle' %}",
+                 'query_id=' + encodeURIComponent(qid) + '&enabled=' + want)
+              .then(function (res) {
+                if (res && res.status === 0) {
+                  box.disabled = false;
+                } else {
+                  box.checked = !box.checked;   // 回滚 UI 状态
+                  box.disabled = false;
+                  alert((res && res.msg) || '操作失败');
+                }
+              }).catch(function (e) {
+                box.checked = !box.checked;
+                box.disabled = false;
+                alert('操作失败: ' + e);
+              });
+          });
+        });
+      });
+  }
+})();
+</script>
+{% endblock %}

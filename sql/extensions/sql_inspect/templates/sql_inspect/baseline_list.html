@@ -1,0 +1,172 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}巡检基线 · Archery{% endblock %}
+
+{% block content %}
+<style>
+  /* 巡检基线配置页 (Phase 2 P0-1) */
+  .sqlins-page { padding-bottom: 30px; }
+  .sqlins-sub { color: #909399; font-size: 13px; margin-bottom: 20px; line-height: 1.8; }
+  .sqlins-bar { background: #fff; border-radius: 8px; padding: 14px 20px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .sqlins-bar input[type=text], .sqlins-bar select { padding: 7px 10px; border: 1px solid #dcdfe6;
+    border-radius: 4px; font-size: 13px; background: #fff; }
+  .sqlins-bar input[type=text] { min-width: 240px; }
+  .sqlins-btn { padding: 7px 16px; border: none; border-radius: 4px; background: #409EFF; color: #fff;
+    font-size: 13px; cursor: pointer; font-weight: 500; }
+  .sqlins-btn:hover { opacity: .88; }
+  .sqlins-btn.ghost { background: #fff; color: #409EFF; border: 1px solid #409EFF; }
+  .sqlins-tbl-wrap { overflow-x: auto; overflow-y: hidden; }
+  .sqlins-card { background: #fff; border-radius: 8px; padding: 0; overflow: hidden;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+  table.sqlins-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.sqlins-tbl th { background: #fafafa; color: #606266; font-weight: 600; text-align: left;
+    padding: 12px 14px; border-bottom: 1px solid #ebeef5; white-space: nowrap; }
+  table.sqlins-tbl td { padding: 10px 14px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+  table.sqlins-tbl tr:hover td { background: #fafbfc; }
+  table.sqlins-tbl td.sqlins-name { font-weight: 600; color: #303133; font-family: Menlo, Consolas, monospace; }
+  table.sqlins-tbl td.sqlins-desc { color: #606266; max-width: 420px; }
+  table.sqlins-tbl td.sqlins-desc small { display: block; color: #909399; margin-top: 3px; }
+  .sqlins-op { display: inline-block; min-width: 46px; text-align: center; padding: 2px 8px;
+    border-radius: 3px; background: #f4f4f5; color: #606266; font-family: Menlo, Consolas, monospace; font-size: 12px; }
+  .sqlins-val { width: 130px; padding: 6px 9px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 13px; }
+  .sqlins-val:focus { border-color: #409EFF; outline: none; }
+  .sqlins-lv { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 11px;
+    font-weight: 600; color: #fff; white-space: nowrap; }
+  .sqlins-lv.HIGH { background: #F56C6C; }
+  .sqlins-lv.MEDIUM { background: #E6A23C; }
+  .sqlins-lv.LOW { background: #409EFF; }
+  .sqlins-lv.INFO { background: #909399; }
+  .sqlins-rowbtn { padding: 5px 12px; border: none; border-radius: 3px; background: #409EFF;
+    color: #fff; font-size: 12px; cursor: pointer; }
+  .sqlins-rowbtn[disabled] { background: #c0c4cc; cursor: not-allowed; }
+  .sqlins-empty { padding: 60px 20px; text-align: center; color: #909399; font-size: 14px; }
+  .sqlins-warn { background: #fdf6ec; border: 1px solid #f5dab1; color: #E6A23C;
+    padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
+  .sqlins-err { background: #fef0f0; border: 1px solid #fbc4c4; color: #F56C6C;
+    padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
+</style>
+
+<div class="sqlins-page">
+  <h1 style="font-size: 22px; margin: 0 0 6px;">巡检基线</h1>
+  <p class="sqlins-sub">
+    基线决定"什么算问题" —— 例如 binlog 保留天数应 ≥ 7 天。
+    这里改的是 <b>RaccoonX 侧的真实基线</b>(不是副本), 改完下一次巡检立刻生效。
+    预期值不贴合业务就会被误报骚扰, 所以这一页很值钱。
+  </p>
+
+  {% if error %}
+    <div class="sqlins-err">{{ error }}</div>
+  {% endif %}
+
+  {% if not can_edit %}
+    <div class="sqlins-warn">
+      当前账号只能查看, 不能修改 —— 修改巡检基线是全局配置, 仅 DBA 可操作。
+    </div>
+  {% endif %}
+
+  <form class="sqlins-bar" method="get" action="{% url 'sql_inspect:baseline_list' %}">
+    <input type="text" name="q" value="{{ keyword }}" placeholder="搜参数名或说明">
+    <select name="risk_level">
+      <option value="">全部级别</option>
+      {% for lv in risk_levels %}
+        <option value="{{ lv }}" {% if risk_level == lv %}selected{% endif %}>{{ lv }}</option>
+      {% endfor %}
+    </select>
+    <input type="hidden" name="db_type" value="{{ db_type }}">
+    <button type="submit" class="sqlins-btn">筛选</button>
+    <span style="color: #909399; font-size: 12px;">共 {{ total }} 条</span>
+  </form>
+
+  <div class="sqlins-card">
+    {% if items %}
+      <div class="sqlins-tbl-wrap">
+      <table class="sqlins-tbl">
+        <thead>
+          <tr>
+            <th style="width: 30%;">参数</th>
+            <th style="width: 10%;">判定</th>
+            <th style="width: 14%;">期望值</th>
+            <th style="width: 10%;">风险级别</th>
+            <th style="width: 12%;">说明</th>
+            <th style="width: 10%;">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in items %}
+          <tr data-bid="{{ item.id }}">
+            <td class="sqlins-name">{{ item.param_name }}</td>
+            <td><span class="sqlins-op">{{ item.operator }}</span></td>
+            <td>
+              <input class="sqlins-val js-expected" type="text"
+                     value="{{ item.expected_value|default_if_none:'' }}"
+                     placeholder="期望值">
+            </td>
+            <td>
+              <select class="sqlins-val js-level">
+                {% for lv in risk_levels %}
+                  <option value="{{ lv }}" {% if item.risk_level == lv %}selected{% endif %}>{{ lv }}</option>
+                {% endfor %}
+              </select>
+            </td>
+            <td class="sqlins-desc">
+              {{ item.description_zh|default:'' }}
+              <small>{{ item.description_en|default:'' }}</small>
+            </td>
+            <td>
+              <button class="sqlins-rowbtn js-save" {% if not can_edit %}disabled{% endif %}>保存</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    {% else %}
+      <div class="sqlins-empty">
+        {% if error %}没能读到基线清单{% else %}没有符合条件的基线{% endif %}
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+<script>
+(function () {
+  var CSRF = '{{ csrf_token }}';
+  document.querySelectorAll('.js-save').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var tr = btn.closest('tr');
+      var expected = tr.querySelector('.js-expected').value.trim();
+      var level = tr.querySelector('.js-level').value;
+      var bid = tr.getAttribute('data-bid');
+      if (!expected) { alert('期望值不能为空'); return; }
+
+      btn.disabled = true;
+      btn.textContent = '保存中...';
+      var body = 'baseline_id=' + encodeURIComponent(bid)
+        + '&expected_value=' + encodeURIComponent(expected)
+        + '&risk_level=' + encodeURIComponent(level);
+
+      fetch("{% url 'sql_inspect:api_baseline_update' %}", {
+        method: 'POST',
+        headers: {'X-CSRFToken': CSRF, 'Content-Type': 'application/x-www-form-urlencoded'},
+        body: body,
+        credentials: 'same-origin'
+      }).then(function (r) { return r.json(); }).then(function (res) {
+        if (res && res.status === 0) {
+          btn.textContent = '已保存';
+          setTimeout(function () { btn.textContent = '保存'; btn.disabled = false; }, 1200);
+        } else {
+          alert((res && res.msg) || '保存失败');
+          btn.textContent = '保存';
+          btn.disabled = false;
+        }
+      }).catch(function (e) {
+        alert('保存失败: ' + e);
+        btn.textContent = '保存';
+        btn.disabled = false;
+      });
+    });
+  });
+})();
+</script>
+{% endblock %}

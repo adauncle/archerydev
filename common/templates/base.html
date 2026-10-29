@@ -189,6 +189,18 @@
                                     <a href="{% url 'sql_inspect:schedule_list' %}"><i class="fa fa-clock-o fa-fw"></i> 定时巡检</a>
                                 </li>
                                 {% endif %}
+                                {# CUSTOM-MODIFIED: Phase 2 趋势/基线/巡检项子项 @ 2026-10-29 @ mavis #}
+                                {# 守卫: sql_inspect_menu_visible (与巡检任务同一个判据) #}
+                                {# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md #}
+                                <li>
+                                    <a href="{% url 'sql_inspect:trend' %}"><i class="fa fa-line-chart fa-fw"></i> 巡检趋势</a>
+                                </li>
+                                <li>
+                                    <a href="{% url 'sql_inspect:baseline_list' %}"><i class="fa fa-sliders fa-fw"></i> 巡检基线</a>
+                                </li>
+                                <li>
+                                    <a href="{% url 'sql_inspect:query_config' %}"><i class="fa fa-cogs fa-fw"></i> 巡检项配置</a>
+                                </li>
                             </ul>
                             <!-- /.nav-second-level -->
                         </li>

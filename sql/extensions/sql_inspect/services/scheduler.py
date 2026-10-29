@@ -217,3 +217,99 @@ def describe_schedule(schedule):
         "cron": schedule.cron_expression,
         "enabled": schedule.enabled,
     }
+
+
+# ===========================================================================
+# Phase 2: 定时指标采集
+# ===========================================================================
+#
+# CUSTOM-MODIFIED: RaccoonX 接入 Archery Phase 2 @ 2026-10-29 @ mavis
+# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+#
+# 为什么需要它:
+#   趋势线要靠**连续采样点**连起来。只靠"巡检结束顺手采一条"的话,
+#   没有巡检的那段时间就是空的, 曲线会断成一段一段。
+#   独立的定时采集保证水位点密度稳定。
+
+## django-q2 任务路径
+METRICS_COLLECT_FUNC = "sql.extensions.sql_inspect.tasks.collect_all_metrics"
+## django-q2 任务名 (全局唯一, 不带实例 id)
+METRICS_Q_NAME = "sql_inspect_metrics"
+## 默认采集频率 (每 10 分钟)
+METRICS_DEFAULT_CRON = "*/10 * * * *"
+
+
+def metrics_cron():
+    """定时采集的 cron (可用环境变量改)。"""
+    return (
+        getattr(settings, "CUSTOM_SQL_INSPECT_METRICS_CRON", "")
+        or METRICS_DEFAULT_CRON
+    ).strip()
+
+
+def sync_metrics_schedule(enabled=True, save=True):
+    """把定时指标采集同步成 django-q2 Schedule。
+
+    Args:
+        enabled: False 表示停用 (会删掉 django-q2 Schedule)
+        save: 是否把状态写回 (目前没有对应的模型字段, 恒为 True 即可)
+
+    Returns:
+        bool —— 是否成功
+    """
+    Schedule = _django_q_schedule_model()
+    if Schedule is None:
+        return False
+
+    # 先删旧的 (django-q2 的 cron 改不了, 只能删了重建)
+    for obj in Schedule.objects.filter(name=METRICS_Q_NAME):
+        try:
+            Schedule.delete(obj)
+        except Exception:  # noqa: BLE001
+            logger.warning("删 django-q2 Schedule 失败 name=%s", METRICS_Q_NAME, exc_info=True)
+            Schedule.objects.filter(pk=obj.pk).delete()
+
+    if not enabled:
+        return True
+
+    cron = metrics_cron()
+    if not cron:
+        logger.warning("定时指标采集 cron 为空, 跳过同步")
+        return False
+
+    try:
+        Schedule.objects.create(
+            name=METRICS_Q_NAME,
+            func=METRICS_COLLECT_FUNC,
+            # ⚠️ 无参函数 → args 必须是 "()" (tuple 字面量), 见 sync_schedule 的注释
+            args="()",
+            schedule_type=SCHEDULE_TYPE_CRON,
+            cron=cron,
+            repeats=-1,
+            cluster=_cluster_name(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("同步定时指标采集失败")
+        logger.warning("同步失败: %s", exc)
+        return False
+
+    logger.info("已同步定时指标采集 cron=%s name=%s", cron, METRICS_Q_NAME)
+    return True
+
+
+def describe_metrics_schedule():
+    """定时指标采集的状态 (体检用)。"""
+    Schedule = _django_q_schedule_model()
+    exists = False
+    next_run = None
+    if Schedule is not None:
+        obj = Schedule.objects.filter(name=METRICS_Q_NAME).first()
+        if obj:
+            exists = True
+            next_run = obj.next_run
+    return {
+        "name": METRICS_Q_NAME,
+        "registered": exists,
+        "next_run": next_run,
+        "cron": metrics_cron(),
+    }

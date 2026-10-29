@@ -23,6 +23,16 @@ Phase 1.5 端点:
 - /api/schedule_toggle/                   — api_schedule_toggle (POST, add perm)
 - /api/batch_start/                       — api_batch_start     (POST, add perm)
 - /api/download_report/<int:task_id>/     — api_download_report (GET, view perm)
+
+Phase 2 端点:
+- /trend/                                  — trend            (趋势分析页, view perm)
+- /baseline/                               — baseline_list    (基线配置页, view perm)
+- /query_config/                           — query_config     (巡检项配置页, view perm)
+- /api/collect_metrics/                    — api_collect_metrics (POST, add perm)
+- /api/baseline_update/                    — api_baseline_update (POST, add perm + DBA)
+- /api/query_chapters/                     — api_query_chapters  (GET, view perm)
+- /api/query_items/                        — api_query_items     (GET, view perm)
+- /api/query_toggle/                       — api_query_toggle    (POST, add perm + DBA)
 """
 
 from django.urls import path
@@ -56,4 +66,16 @@ urlpatterns = [
     path("api/batch_start/", views.api_batch_start, name="api_batch_start"),
     path("api/download_report/<int:task_id>/",
          views.api_download_report, name="api_download_report"),
+
+    # Phase 2 页面
+    path("trend/", views.trend, name="trend"),
+    path("baseline/", views.baseline_list, name="baseline_list"),
+    path("query_config/", views.query_config, name="query_config"),
+
+    # Phase 2 AJAX 端点
+    path("api/collect_metrics/", views.api_collect_metrics, name="api_collect_metrics"),
+    path("api/baseline_update/", views.api_baseline_update, name="api_baseline_update"),
+    path("api/query_chapters/", views.api_query_chapters, name="api_query_chapters"),
+    path("api/query_items/", views.api_query_items, name="api_query_items"),
+    path("api/query_toggle/", views.api_query_toggle, name="api_query_toggle"),
 ]

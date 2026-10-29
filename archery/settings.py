@@ -544,6 +544,45 @@ CUSTOM_SQL_INSPECT_NOTIFY_ENABLED = env("CUSTOM_SQL_INSPECT_NOTIFY_ENABLED", def
 ## 站点对外地址 —— 通知里要带详情页链接, 不配就不带链接 (不硬拼)
 CUSTOM_SQL_INSPECT_BASE_URL = env("CUSTOM_SQL_INSPECT_BASE_URL", default="")
 
+## CUSTOM-MODIFIED: Phase 2 RaccoonX 管理员凭据 @ 2026-10-29 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+##
+## 用途: 只有「巡检项启停」的写操作需要它 —— RaccoonX 的
+##      `PUT /api/inspection/queries/<id>` 要求管理员会话 (实测: 无 session → 403)。
+##      基线的写操作**不需要**管理员, 所以基线配置页不依赖这三项。
+##
+## 取值优先级 (见 services/rx_admin.py::get_admin_creds):
+##   1. USER + PASSWORD 环境变量
+##   2. PWD_FILE 环境变量 (文件内容 = 口令, 用户名默认 admin)
+##      → 134 dev 上指向 /opt/archery/prod/.raccoonx_admin_pwd
+##   3. 都没有 → 巡检项配置页降级为**只读**, 页面给提示, 不报错
+##
+## ⚠️ 凭据不落 git、不进日志、不回显到前端。
+## ⚠️ env() 第二个位置参数是 **cast 不是 default** —— 必须写 env("X", default=...)。
+CUSTOM_SQL_INSPECT_RX_ADMIN_USER = env("CUSTOM_SQL_INSPECT_RX_ADMIN_USER", default="")
+CUSTOM_SQL_INSPECT_RX_ADMIN_PASSWORD = env("CUSTOM_SQL_INSPECT_RX_ADMIN_PASSWORD", default="")
+CUSTOM_SQL_INSPECT_RX_ADMIN_PWD_FILE = env("CUSTOM_SQL_INSPECT_RX_ADMIN_PWD_FILE", default="")
+
+## CUSTOM-MODIFIED: Phase 2 定时指标采集频率 @ 2026-10-29 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+## 默认每 10 分钟采一次资源水位。趋势线靠连续采样点连起来 ——
+## 只靠"巡检结束顺手采一条"的话, 没巡检的那段时间就是空的。
+## ⚠️ env() 第二个位置参数是 **cast 不是 default** —— 必须写 env("X", default=...)。
+CUSTOM_SQL_INSPECT_METRICS_CRON = env("CUSTOM_SQL_INSPECT_METRICS_CRON", default="*/10 * * * *")
+
+## CUSTOM-MODIFIED: Phase 2 pyecharts 走本地 static @ 2026-10-29 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+##
+## pyecharts 默认从公网 CDN 拉 echarts.js —— 内网环境图表会白屏。
+## common/static/echarts/echarts.min.js (780KB) 已在仓库里, 指向它即可离线渲染。
+## 在这里设一次 (全局), 避免依赖模块加载顺序。
+try:
+    from pyecharts.globals import CurrentConfig
+
+    CurrentConfig.ONLINE_HOST = "/static/echarts/"
+except Exception:  # noqa: BLE001
+    pass
+
 # LDAP
 ENABLE_LDAP = env("ENABLE_LDAP", False)
 if ENABLE_LDAP:

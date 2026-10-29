@@ -272,3 +272,97 @@ class InspectSchedule(models.Model):
 
     def __str__(self):
         return f"定时巡检#{self.id} {self.name}"
+
+
+class InspectMetric(models.Model):
+    """一次指标采集的快照 (趋势分析的数据源)。
+
+    ## CUSTOM-MODIFIED: Phase 2 新增 @ 2026-10-29 @ mavis
+    ## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+    ## 关联: docs/plans/2026-10-29-raccoonx-capability-gap-v2.md §3.1
+    ##
+    ## 为什么要自建这张表 (实测依据, 不是猜的):
+    ##   1. RaccoonX 的 `/api/trend` 数据源 `history.db/snapshots` **恒为 0 行** ——
+    ##      它的 `save_snapshot()` 只挂在交互式 Web 巡检路径 (`app.py:1700`),
+    ##      而我们走 `/api/v1/inspect` → `run.py::run_mysql()` → `generate_report()`,
+    ##      **不经过那个调用点** → API 模式触发的巡检一次快照都不写。
+    ##   2. Archery 侧 `InspectTask.raw_result` 里**一个指标都没有** ——
+    ##      RaccoonX 的 `/api/v1/inspect` 根本不返回 context。
+    ##   3. 所以趋势必须**自建数据通道**: 直连目标实例采集指标, 落这张表。
+    ##
+    ## ⚠️ 字段口径说明 (别把这些当 OS 层指标):
+    ##   本表**不含** OS 的 CPU 使用率 / 内存总量 / 磁盘使用率 ——
+    ##   实测 `sys.host_summary` 的字段是
+    ##   (host, statements, statement_latency, statement_avg_latency, table_scans,
+    ##    file_ios, file_io_latency, current_connections, total_connections,
+    ##    unique_users, current_memory, total_memory_allocated)
+    ##   属于**数据库视角**的资源摘要。UI 上叫「MySQL 资源水位」, 不叫「服务器健康」。
+    ##
+    ## ⚠️ 明细表一律不加唯一约束 (DBA-bug 51 教训):
+    ##   同一实例同一时刻多次采集是**合法场景**(手动采 + 定时采撞一起)。
+    """
+
+    id = models.AutoField(primary_key=True)
+    instance = models.ForeignKey(
+        "sql.Instance", on_delete=models.CASCADE, verbose_name="实例",
+    )
+    ## 巡检时采集则挂任务; 独立采集(定时指标采集)为空
+    task = models.ForeignKey(
+        InspectTask, null=True, blank=True, on_delete=models.CASCADE,
+        related_name="metrics", verbose_name="来源巡检任务",
+    )
+    collected_at = models.DateTimeField("采集时间", auto_now_add=True)
+
+    # ===== 连接数 =====
+    threads_connected = models.IntegerField("当前连接数", null=True, blank=True)
+    threads_running = models.IntegerField("运行中连接数", null=True, blank=True)
+    max_used_connections = models.IntegerField("连接峰值", null=True, blank=True)
+    max_connections = models.IntegerField("连接上限", null=True, blank=True)
+    connection_usage_pct = models.FloatField("连接使用率%", null=True, blank=True)
+
+    # ===== 累计量 =====
+    uptime_seconds = models.BigIntegerField("运行时长(秒)", null=True, blank=True)
+    questions = models.BigIntegerField("客户端提问数", null=True, blank=True)
+    queries = models.BigIntegerField("执行语句数", null=True, blank=True)
+    slow_queries = models.BigIntegerField("慢查询数", null=True, blank=True)
+    table_locks_waited = models.BigIntegerField("表锁等待次数", null=True, blank=True)
+    statements = models.BigIntegerField("语句执行数", null=True, blank=True)
+
+    # ===== 延迟 / IO =====
+    statement_avg_latency = models.FloatField("语句平均延迟(秒)", null=True, blank=True)
+    table_scans = models.BigIntegerField("表扫描次数", null=True, blank=True)
+    file_ios = models.BigIntegerField("文件IO次数", null=True, blank=True)
+    file_io_latency = models.FloatField("文件IO延迟(秒)", null=True, blank=True)
+
+    # ===== 内存 =====
+    memory_current_bytes = models.BigIntegerField("当前内存占用(字节)", null=True, blank=True)
+    memory_total_allocated = models.BigIntegerField("已分配内存(字节)", null=True, blank=True)
+    buffer_pool_size = models.BigIntegerField("缓冲池大小(字节)", null=True, blank=True)
+    buffer_pool_used_pct = models.FloatField("缓冲池占用率%", null=True, blank=True)
+
+    # ===== 空间 =====
+    db_size_mb = models.FloatField("库大小(MB)", null=True, blank=True)
+    table_count = models.IntegerField("表数量", null=True, blank=True)
+
+    # ===== 锁 =====
+    lock_waits = models.IntegerField("锁等待数", null=True, blank=True)
+    innodb_lock_waits = models.IntegerField("InnoDB锁等待数", null=True, blank=True)
+
+    ## 采集失败的项 —— 降级留痕, 让"这个指标为什么是空的"可追溯
+    errors = models.JSONField("采集失败项", default=list, blank=True)
+    ## 原始快照 (便于将来补字段时离线重算)
+    extra = models.JSONField("原始快照", default=dict, blank=True)
+
+    class Meta:
+        db_table = "ext_inspect_metric"
+        verbose_name = "巡检指标快照"
+        verbose_name_plural = verbose_name
+        indexes = [
+            models.Index(fields=["instance", "-collected_at"],
+                         name="idx_inspect_metric_inst"),
+            models.Index(fields=["-collected_at"],
+                         name="idx_inspect_metric_time"),
+        ]
+
+    def __str__(self):
+        return f"指标#{self.id} {self.instance.instance_name} @{self.collected_at:%Y-%m-%d %H:%M}"

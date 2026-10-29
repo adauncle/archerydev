@@ -338,6 +338,21 @@ def _finalize(task, data):
             "自算索引建议 task=%s 建议=%d 跳过=%d", task.id, advices, skips,
         )
 
+        # CUSTOM-MODIFIED: Phase 2 采集资源水位 @ 2026-10-29 @ mavis
+        # 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+        # 趋势图需要连续的水位点 —— 每次巡检结束顺手采一条。
+        # 失败**绝不**影响巡检结论 (采集是锦上添花, 巡检才是主菜)。
+        try:
+            from .services.metrics_collector import save_metrics
+
+            metric = save_metrics(task.instance, task=task)
+            if metric is not None:
+                logger.info("资源水位采集完成 task=%s metric=%s", task.id, metric.id)
+            else:
+                logger.warning("资源水位采集为空 task=%s", task.id)
+        except Exception:  # noqa: BLE001
+            logger.warning("资源水位采集失败 task=%s", task.id, exc_info=True)
+
         task.status = "success"
     except Exception as exc:  # noqa: BLE001
         logger.exception("解析巡检结果失败 task=%s", task.id)
@@ -449,3 +464,57 @@ def scheduled_run(schedule_id):
         schedule_id, schedule.name, len(created), len(skipped),
     )
     return created
+
+
+# ===========================================================================
+# 定时指标采集 (Phase 2 P1-1 / P2)
+# ===========================================================================
+#
+# CUSTOM-MODIFIED: RaccoonX 接入 Archery Phase 2 @ 2026-10-29 @ mavis
+# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+
+
+def collect_all_metrics():
+    """定时采集资源水位 (django-q2 入口)。
+
+    采集范围 = **已经被纳入巡检管理的实例**:
+      - 跑过巡检的 (InspectTask 里有它的记录)
+      - 或被某个启用的定时巡检引用着
+    → 不会去碰用户没管的实例, 也不碰 RaccoonX 都没配过的。
+
+    Returns:
+        dict: {"total": n, "ok": n, "fail": n}
+    """
+    from .models import InspectSchedule, InspectTask
+    from .services.metrics_collector import save_metrics
+
+    instance_ids = set(
+        InspectTask.objects.values_list("instance_id", flat=True).distinct()
+    )
+    for schedule in InspectSchedule.objects.filter(enabled=True):
+        instance_ids.update(
+            schedule.instances.values_list("id", flat=True)
+        )
+
+    if not instance_ids:
+        logger.info("没有纳入巡检管理的实例, 跳过本次水位采集")
+        return {"total": 0, "ok": 0, "fail": 0}
+
+    from sql.models import Instance
+
+    instances = list(Instance.objects.filter(id__in=instance_ids))
+    stat = {"total": len(instances), "ok": 0, "fail": 0}
+    for instance in instances:
+        try:
+            metric = save_metrics(instance)
+        except Exception:  # noqa: BLE001
+            logger.warning("定时水位采集失败 instance=%s", instance.id, exc_info=True)
+            stat["fail"] += 1
+            continue
+        if metric is None:
+            stat["fail"] += 1
+        else:
+            stat["ok"] += 1
+
+    logger.info("定时水位采集完成: %s", stat)
+    return stat

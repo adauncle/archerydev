@@ -540,3 +540,287 @@ def api_download_report(request, task_id):
     response["Content-Disposition"] = "attachment; filename*=UTF-8''%s" % quote(filename)
     response["Content-Length"] = str(len(content))
     return response
+
+
+# ===========================================================================
+# Phase 2: 趋势分析 / 指标采集 / 基线配置 / 巡检项配置
+# ===========================================================================
+#
+# CUSTOM-MODIFIED: RaccoonX 接入 Archery Phase 2 @ 2026-10-29 @ mavis
+# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
+
+## 可选的天数
+TREND_DAY_CHOICES = (7, 30, 90, 180, 365)
+## 默认天数
+TREND_DEFAULT_DAYS = 30
+
+
+def _parse_days(raw):
+    try:
+        days = int(raw)
+    except (TypeError, ValueError):
+        return TREND_DEFAULT_DAYS
+    return days if days in TREND_DAY_CHOICES else TREND_DEFAULT_DAYS
+
+
+def _require_config_admin(request):
+    """基线 / 巡检项是 RaccoonX 的全局配置, 只给运维视角的人改。
+
+    没配 RaccoonX 管理员凭据时, 由调用方降级成只读 (不崩页)。
+    """
+    if is_inspect_admin(request.user):
+        return True
+    raise PermissionDenied("仅 DBA 可修改巡检配置")
+
+
+@permission_required("sql_inspect.view_inspecttask", raise_exception=True)
+def trend(request):
+    """趋势分析页。
+
+    两块内容:
+      1. 健康分 / 风险数趋势 —— 来自 ext_inspect_task (巡检时已落库)
+      2. MySQL 资源水位趋势 —— 来自 ext_inspect_metric (Phase 2 新采)
+    """
+    from .services.charts import build_overview_charts
+    from .services.trend import METRIC_FIELDS, get_instance_overview
+
+    instances = visible_instances(request.user)
+    instance_id = (request.GET.get("instance") or "").strip()
+    days = _parse_days(request.GET.get("days"))
+
+    instance = None
+    if instance_id:
+        instance = instances.filter(pk=instance_id).first()
+        if instance is None:
+            instance_id = ""
+
+    overview = {}
+    charts = {"score": "", "risk": "", "groups": {}}
+    if instance is not None:
+        overview = get_instance_overview(instance, days)
+        charts = build_overview_charts(overview)
+
+    # 按分组整理指标定义, 并把对应的图表 HTML 合并进去。
+    # ⚠️ 必须在 view 里合并 —— Django 的 {% if %} 标签**不支持带参数的过滤器**
+    #    (写成 {% if charts.groups|get_item:group %} 会直接 KeyError → 500)。
+    groups = {}
+    for item in METRIC_FIELDS:
+        groups.setdefault(item["group"], []).append(item)
+
+    group_rows = []
+    for group_name, items in groups.items():
+        html = (charts.get("groups") or {}).get(group_name, "")
+        if not html:
+            continue
+        group_rows.append({"name": group_name, "items": items, "html": html})
+
+    context = {
+        "instances": instances,
+        "instance": instance,
+        "selected_instance": instance_id,
+        "days": days,
+        "day_choices": TREND_DAY_CHOICES,
+        "overview": overview,
+        "charts": charts,
+        "metric_groups": group_rows,
+        "score_count": overview.get("score_count", 0),
+        "metric_count": overview.get("metric_count", 0),
+    }
+    return render(request, "sql_inspect/trend.html", context)
+
+
+@permission_required("sql_inspect.add_inspecttask", raise_exception=True)
+@require_http_methods(["POST"])
+def api_collect_metrics(request):
+    """手动采集一次资源水位 (给"还没跑过巡检就想看水位"的场景用)。"""
+    from .services.metrics_collector import save_metrics
+
+    instance_id = (request.POST.get("instance_id") or "").strip()
+    instance = visible_instances(request.user).filter(pk=instance_id).first()
+    if instance is None:
+        return _err("实例不存在或无权限")
+
+    try:
+        metric = save_metrics(instance)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("采集指标失败 instance=%s", instance_id)
+        return _err("采集失败: %s" % exc)
+
+    if metric is None:
+        return _err("采集失败: 目标实例连不上或没有可读指标")
+
+    return _ok({
+        "metric_id": metric.id,
+        "collected_at": metric.collected_at.strftime("%Y-%m-%d %H:%M:%S"),
+        "errors": metric.errors or [],
+    }, "采集完成")
+
+
+@permission_required("sql_inspect.view_inspecttask", raise_exception=True)
+def baseline_list(request):
+    """巡检基线配置页 (代理 RaccoonX 的 /api/inspection/baselines)。"""
+    from .services.baseline_client import list_baselines
+
+    db_type = (request.GET.get("db_type") or "mysql").strip() or "mysql"
+    keyword = (request.GET.get("q") or "").strip()
+    risk_level = (request.GET.get("risk_level") or "").strip()
+
+    error = ""
+    items = []
+    try:
+        items = list_baselines(db_type)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("取基线清单失败: %s", exc)
+        error = "读取基线清单失败: %s" % exc
+
+    if keyword:
+        low = keyword.lower()
+        items = [
+            it for it in items
+            if low in str(it.get("param_name") or "").lower()
+            or low in str(it.get("description_zh") or "").lower()
+        ]
+    if risk_level:
+        items = [
+            it for it in items
+            if str(it.get("risk_level") or "").upper() == risk_level.upper()
+        ]
+
+    context = {
+        "items": items,
+        "db_type": db_type,
+        "keyword": keyword,
+        "risk_level": risk_level,
+        "risk_levels": ("HIGH", "MEDIUM", "LOW", "INFO"),
+        "total": len(items),
+        "error": error,
+        "can_edit": is_inspect_admin(request.user),
+    }
+    return render(request, "sql_inspect/baseline_list.html", context)
+
+
+@permission_required("sql_inspect.add_inspecttask", raise_exception=True)
+@require_http_methods(["POST"])
+def api_baseline_update(request):
+    """改一条基线的期望值 (代理 RaccoonX 的 PUT /api/inspection/baselines/<id>)。"""
+    from .services.baseline_client import MUTABLE_FIELDS, update_baseline
+
+    _require_config_admin(request)
+
+    baseline_id = (request.POST.get("baseline_id") or "").strip()
+    if not baseline_id.isdigit():
+        return _err("基线 ID 不合法")
+
+    changes = {}
+    for field in MUTABLE_FIELDS:
+        if field in request.POST:
+            value = request.POST.get(field)
+            changes[field] = value if value != "" else None
+
+    if not changes:
+        return _err("没有要修改的字段")
+
+    try:
+        result = update_baseline(int(baseline_id), changes)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("改基线失败 id=%s: %s", baseline_id, exc)
+        return _err("修改失败: %s" % exc)
+
+    if not result.get("success"):
+        return _err(result.get("message") or "修改失败")
+
+    return _ok({"baseline_id": int(baseline_id)}, "基线已更新")
+
+
+@permission_required("sql_inspect.view_inspecttask", raise_exception=True)
+def query_config(request):
+    """巡检项配置页 (代理 RaccoonX 的模板/章节/巡检项)。"""
+    from .services.query_config_client import list_templates
+    from .services.rx_admin import has_admin_creds
+
+    db_type = (request.GET.get("db_type") or "mysql").strip() or "mysql"
+
+    error = ""
+    templates = []
+    try:
+        templates = list_templates(db_type)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("取巡检模板失败: %s", exc)
+        error = "读取巡检模板失败: %s" % exc
+
+    context = {
+        "templates": templates,
+        "db_type": db_type,
+        "error": error,
+        "can_edit": is_inspect_admin(request.user),
+        # 没配 RaccoonX 管理员凭据 → 只能看不能改 (页面给出提示, 不崩)
+        "has_admin_creds": has_admin_creds(),
+    }
+    return render(request, "sql_inspect/query_config.html", context)
+
+
+@permission_required("sql_inspect.view_inspecttask", raise_exception=True)
+@require_http_methods(["GET"])
+def api_query_chapters(request):
+    """某个模板下的章节列表 (懒加载)。"""
+    from .services.query_config_client import list_chapters
+
+    template_id = (request.GET.get("template_id") or "").strip()
+    if not template_id.isdigit():
+        return _err("模板 ID 不合法")
+    try:
+        chapters = list_chapters(int(template_id))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("取章节失败: %s", exc)
+        return _err("读取章节失败: %s" % exc)
+    return _ok({"chapters": chapters, "template_id": int(template_id)})
+
+
+@permission_required("sql_inspect.view_inspecttask", raise_exception=True)
+@require_http_methods(["GET"])
+def api_query_items(request):
+    """某个章节下的巡检项列表 (懒加载)。"""
+    from .services.query_config_client import list_queries
+
+    chapter_id = (request.GET.get("chapter_id") or "").strip()
+    if not chapter_id.isdigit():
+        return _err("章节 ID 不合法")
+    try:
+        queries = list_queries(int(chapter_id))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("取巡检项失败: %s", exc)
+        return _err("读取巡检项失败: %s" % exc)
+    return _ok({"queries": queries, "chapter_id": int(chapter_id)})
+
+
+@permission_required("sql_inspect.add_inspecttask", raise_exception=True)
+@require_http_methods(["POST"])
+def api_query_toggle(request):
+    """启用 / 停用一个巡检项。
+
+    ⚠️ RaccoonX 侧这个写操作**需要管理员会话** (实测: 无 session → 403)。
+    没配凭据时降级成明确报错, 不静默失败。
+    """
+    from .services.query_config_client import set_query_enabled
+    from .services.rx_admin import RaccoonXAdminError
+
+    _require_config_admin(request)
+
+    query_id = (request.POST.get("query_id") or "").strip()
+    if not query_id.isdigit():
+        return _err("巡检项 ID 不合法")
+    enabled = (request.POST.get("enabled") or "").strip().lower() in ("1", "true", "on", "yes")
+
+    try:
+        result = set_query_enabled(int(query_id), enabled)
+    except RaccoonXAdminError as exc:
+        return _err("操作失败: %s" % exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("启停巡检项失败 id=%s: %s", query_id, exc)
+        return _err("操作失败: %s" % exc)
+
+    if not result.get("success"):
+        return _err(result.get("message") or "操作失败")
+
+    return _ok({"query_id": int(query_id), "enabled": enabled},
+                "已启用" if enabled else "已停用")
