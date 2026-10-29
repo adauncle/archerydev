@@ -127,6 +127,55 @@ class InspectTask(models.Model):
    - B5：验证通知真的发出去（钉钉 webhook 已配则实发；未配则验证降级不报错）
 4. 浏览器真实登录态验收
 
+## 5. 验证结果（全部实测，134 dev）
+
+### 5.1 静态扫描
+- `scripts/check_js_syntax.py` → **68 文件全过**（含 inspect.js）
+- `scripts/check_py39_compat.py` → **27 文件全过**（110 prod 是 Python 3.9 / Django 4.2）
+- `ast.parse(feature_version=(3,9))` → 6 个改动文件全过
+
+### 5.2 单测
+| 套件 | 结果 |
+|---|---|
+| `tests/test_sql_inspect_phase15.py`（新增） | **41 passed** |
+| `tests/test_sql_inspect_*.py`（全量回归） | **200 passed** |
+
+### 5.3 端到端真跑 `scripts/_e2e_p15_134.py` → **27 PASS / 0 FAIL**
+
+| 段 | 验证内容 | 结果 |
+|---|---|---|
+| T1 | django-q2 Schedule 注册（`schedule_type='C'` / `next_run` 算出 / `repeats=-1`） | ✅ |
+| **T2 ★** | **cron 到点自动触发** → 产出 task #30（`source=schedule`）→ `token=archery-30` → 跑成 `success` → **报告按 token 匹配上** `MySQL巡检报告_API-archery-30_20261029_161507.docx` → 健康分 72 | ✅ |
+| T3 | 停用后 django-q2 Schedule 已删 | ✅ |
+| T4 | 批量建任务（`source=batch`）+ 重复批量被跳过 | ✅ |
+| T5 | 路径穿越 3 类全挡 + 真实下载 299945 字节（PK 头）+ 文件名回显 | ✅ |
+| T6 | 手动触发不推通知；通知异常不冒泡 | ✅ |
+
+### 5.4 页面渲染验证（真实 HTTP + 真实登录态）
+| 页面 | 结果 |
+|---|---|
+| 任务列表页 | 200 / 68320 字符 —— 「批量体检」按钮 ✅「定时巡检」入口 ✅批量弹窗 ✅`SQLINS_GROUPS` 资源组数据 ✅报告下载链接 ✅ |
+| 定时巡检配置页 | 200 / 37588 字符 —— cron 输入框 ✅实例多选 ✅启用开关 ✅高风险通知开关 ✅保存/删除/启停/编辑行 JS 函数全部绑定 ✅ |
+| 详情页 | 200 —— 「下载 Word」按钮 ✅下载链接 ✅报告文件名 ✅ |
+
+### 5.5 部署一致性
+- 134 dev 扩展 **33/33 文件 md5 与仓库一致**
+- `makemigrations --check` → No changes detected（模型与 migration 一致）
+- `migrate sql_inspect` → `0002_phase15_schedule_and_source` OK
+
+### 5.6 110 prod 零改动核验（用户红线）
+| 检查项 | 结果 |
+|---|---|
+| `/dbdata/raccoonx/` | 不存在 ✓ |
+| `sql/extensions/sql_inspect/` | 不存在 ✓ |
+| `raccoonx` 用户 | 不存在 ✓ |
+| 5003 监听 | 0 ✓ |
+| **iptables INPUT 链** | **0 条规则**（134 dev 是 1 条 DROP 5003）✓ |
+| settings.py / base.html / urls.py 里的 `sql_inspect` 痕迹 | 0 / 0 / 0 ✓ |
+| `croniter` | 未装 ✓（发版时才装） |
+| 两个服务 | active ✓ |
+| `/root` 残留 | 无 ✓ |
+
 ## 6. 踩坑记录（查证过程中踩到）
 
 1. **PowerShell 吞嵌套引号** —— `python scripts/_ssh.py 134 "... manage.py shell -c \"...\""` 被 PowerShell 当成自己的语法
