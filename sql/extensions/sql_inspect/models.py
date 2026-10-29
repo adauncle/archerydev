@@ -94,6 +94,20 @@ class InspectTask(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
         related_name="inspect_tasks", verbose_name="创建人",
     )
+    ## CUSTOM-MODIFIED: Phase 1.5 新增 source @ 2026-10-29 @ mavis
+    ## 关联: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md
+    ## 区分任务来源, 便于列表页展示与"批量/定时"排查。
+    ##   manual  = DBA 在页面上点「一键巡检」
+    ##   batch   = 按资源组批量体检 (B2)
+    ##   schedule= 定时巡检自动触发 (B1)
+    source = models.CharField(
+        "来源", max_length=16, default="manual",
+        choices=(
+            ("manual", "手动"),
+            ("batch", "批量"),
+            ("schedule", "定时"),
+        ),
+    )
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     finished_at = models.DateTimeField("完成时间", null=True, blank=True)
 
@@ -241,6 +255,15 @@ class InspectSchedule(models.Model):
         related_name="inspect_schedules", verbose_name="创建人",
     )
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    ## CUSTOM-MODIFIED: Phase 1.5 新增 q_schedule_name @ 2026-10-29 @ mavis
+    ## 关联: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md
+    ## 对应的 django-q2 Schedule.name (约定 "sql_inspect_<本表 id>")。
+    ## 存下来是为了改配置时能**先删后建** (django-q2 的 Schedule 没法原地改 cron),
+    ## 以及排查"配置改了但没生效"时能直接对着看。
+    q_schedule_name = models.CharField(
+        "django-q2 任务名", max_length=128, default="", blank=True,
+    )
 
     class Meta:
         db_table = "ext_inspect_schedule"

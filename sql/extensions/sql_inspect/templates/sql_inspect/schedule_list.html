@@ -1,0 +1,182 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}定时巡检 · Archery{% endblock %}
+
+{% block content %}
+<style>
+  /* 定时巡检配置页 (Phase 1.5 B1) */
+  .sqlins-page { padding-bottom: 30px; }
+  .sqlins-sub { color: #909399; font-size: 13px; margin-bottom: 20px; }
+  .sqlins-list-card { background: #fff; border-radius: 8px; padding: 0;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); overflow: hidden; margin-bottom: 16px; }
+  table.sqlins-tasks { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.sqlins-tasks th { background: #fafafa; color: #606266; font-weight: 600; text-align: left;
+    padding: 12px 14px; border-bottom: 1px solid #ebeef5; white-space: nowrap; }
+  table.sqlins-tasks td { padding: 12px 14px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+  table.sqlins-tasks tr:hover td { background: #fafbfc; }
+
+  .sqlins-form-card { background: #fff; border-radius: 8px; padding: 18px 20px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+  .sqlins-form-card h2 { font-size: 16px; margin: 0 0 14px; }
+  .sqlins-form-card label { display: block; margin-bottom: 6px; color: #606266; font-size: 13px; }
+  .sqlins-form-card input[type=text], .sqlins-form-card select {
+    width: 100%; padding: 7px 10px; border: 1px solid #dcdfe6; border-radius: 4px;
+    font-size: 13px; box-sizing: border-box; margin-bottom: 14px; }
+  .sqlins-form-card select[multiple] { padding: 6px; }
+  .sqlins-form-card .row2 { display: flex; gap: 16px; flex-wrap: wrap; }
+  .sqlins-form-card .row2 > div { flex: 1 1 220px; }
+
+  .sqlins-badge { display: inline-block; padding: 3px 10px; border-radius: 12px;
+    font-size: 11px; font-weight: 600; color: #fff; white-space: nowrap; }
+  .sqlins-badge.on { background: #67C23A; }
+  .sqlins-badge.off { background: #909399; }
+  .sqlins-badge.warn { background: #E6A23C; }
+
+  .sqlins-actions { display: flex; gap: 6px; }
+  .sqlins-act-btn { padding: 4px 10px; border: none; border-radius: 3px; font-size: 12px;
+    cursor: pointer; color: #fff; font-weight: 500; text-decoration: none; display: inline-block; }
+  .sqlins-act-btn.edit { background: #409EFF; }
+  .sqlins-act-btn.toggle { background: #E6A23C; }
+  .sqlins-act-btn.del { background: #F56C6C; }
+  .sqlins-act-btn.mini { padding: 3px 8px; font-size: 11px; }
+
+  .sqlins-tip { color: #909399; font-size: 12px; line-height: 1.9; }
+  .sqlins-cron { font-family: Menlo, Consolas, monospace; background: #f4f4f5;
+    padding: 2px 6px; border-radius: 3px; font-size: 12px; }
+  .sqlins-empty { padding: 60px 20px; text-align: center; color: #909399; font-size: 14px; }
+</style>
+
+<div class="sqlins-page">
+  <h1 style="font-size: 22px; margin: 0 0 6px;">定时巡检</h1>
+  <p class="sqlins-sub">
+    按 cron 表达式自动巡检指定实例 · 产出的任务与手动巡检完全一致(同一个列表、同一个详情页) ·
+    仅读取元数据与统计信息, 不修改任何数据
+  </p>
+
+  <!-- 新建 / 编辑表单 -->
+  <div class="sqlins-form-card" id="sqlins-s-form-box">
+    <h2 id="sqlins-s-title">新建定时巡检</h2>
+    <input type="hidden" id="sqlins-s-id" value="">
+    <div class="row2">
+      <div>
+        <label for="sqlins-s-name">名称</label>
+        <input type="text" id="sqlins-s-name" placeholder="如: 每日凌晨全量巡检">
+      </div>
+      <div>
+        <label for="sqlins-s-cron">cron 表达式</label>
+        <input type="text" id="sqlins-s-cron" value="0 3 * * *" placeholder="分 时 日 月 周">
+      </div>
+    </div>
+
+    <label for="sqlins-s-instances">实例 (可多选, 按住 Ctrl / ⌘ 点选)</label>
+    <select id="sqlins-s-instances" multiple size="8">
+      {% for inst in instance_choices %}
+        <option value="{{ inst.id }}">{{ inst.instance_name }} ({{ inst.host }}:{{ inst.port }})</option>
+      {% endfor %}
+    </select>
+
+    <div style="margin:12px 0 4px;">
+      <label style="display:inline-block;margin-right:20px;margin-bottom:0;">
+        <input type="checkbox" id="sqlins-s-enabled" checked> 启用
+      </label>
+      <label style="display:inline-block;margin-right:20px;margin-bottom:0;">
+        <input type="checkbox" id="sqlins-s-high" checked> 有高风险时单独通知我
+      </label>
+      <label style="display:inline-block;margin-bottom:0;">
+        <input type="checkbox" id="sqlins-s-daily" checked> 巡检完成推钉钉群
+      </label>
+    </div>
+
+    <div class="sqlins-tip">
+      cron 格式为 <b>分 时 日 月 周</b> (5 段), 例如:
+      <span class="sqlins-cron">0 3 * * *</span> 每天凌晨 3 点 ·
+      <span class="sqlins-cron">0 2 * * 1</span> 每周一凌晨 2 点 ·
+      <span class="sqlins-cron">*/30 * * * *</span> 每 30 分钟。<br>
+      保存后会立刻同步到后台调度器; 同一实例若已有巡检在跑, 该次自动巡检会跳过该实例。
+    </div>
+
+    <div class="sqlins-tip" id="sqlins-s-msg" style="color:#F56C6C;margin-top:6px;"></div>
+
+    <div style="margin-top:12px;">
+      <button class="btn btn-primary btn-xs" id="sqlins-s-submit" onclick="sqlinsScheduleSave();">
+        <i class="fa fa-check"></i> 保存
+      </button>
+      <button class="btn btn-default btn-xs" onclick="sqlinsScheduleReset();">
+        <i class="fa fa-refresh"></i> 重置
+      </button>
+    </div>
+  </div>
+
+  <!-- 配置列表 -->
+  <div class="sqlins-list-card">
+    {% if rows %}
+      <table class="sqlins-tasks">
+        <thead>
+          <tr>
+            <th style="width: 60px;">#</th>
+            <th>名称</th>
+            <th style="width: 150px;">cron</th>
+            <th>实例</th>
+            <th style="width: 90px;">状态</th>
+            <th style="width: 160px;">下次执行</th>
+            <th style="width: 160px;">最近执行</th>
+            <th style="width: 190px;">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr class="sqlins-sched-row"
+                data-id="{{ row.obj.id }}"
+                data-name="{{ row.obj.name|escapejs }}"
+                data-cron="{{ row.obj.cron_expression|escapejs }}"
+                data-instances="{% for i in row.obj.instances.all %}{{ i.id }}{% if not forloop.last %},{% endif %}{% endfor %}"
+                data-enabled="{% if row.obj.enabled %}1{% else %}0{% endif %}"
+                data-high="{% if row.obj.notify_high_risk %}1{% else %}0{% endif %}"
+                data-daily="{% if row.obj.notify_daily_report %}1{% else %}0{% endif %}">
+              <td>{{ row.obj.id }}</td>
+              <td>{{ row.obj.name }}</td>
+              <td><span class="sqlins-cron">{{ row.obj.cron_expression }}</span></td>
+              <td style="font-size:12px;color:#606266;">
+                {{ row.instance_names|join:"、"|truncatechars:60 }}
+              </td>
+              <td>
+                {% if row.obj.enabled %}
+                  <span class="sqlins-badge on">启用</span>
+                {% else %}
+                  <span class="sqlins-badge off">停用</span>
+                {% endif %}
+                {% if row.obj.enabled and not row.info.registered %}
+                  <span class="sqlins-badge warn" title="配置在库里, 但没同步到调度器 —— 请检查 qcluster 是否在跑">未同步</span>
+                {% endif %}
+              </td>
+              <td style="font-size:12px;color:#606266;">
+                {% if row.info.next_run %}{{ row.info.next_run|date:"Y-m-d H:i" }}{% else %}—{% endif %}
+              </td>
+              <td style="font-size:12px;color:#606266;">
+                {% if row.obj.last_run_at %}{{ row.obj.last_run_at|date:"Y-m-d H:i" }}{% else %}—{% endif %}
+              </td>
+              <td>
+                <div class="sqlins-actions">
+                  <button class="sqlins-act-btn edit mini" onclick="sqlinsScheduleEditRow(this);">编辑</button>
+                  <button class="sqlins-act-btn toggle mini" onclick="sqlinsScheduleToggle({{ row.obj.id }});">
+                    {% if row.obj.enabled %}停用{% else %}启用{% endif %}
+                  </button>
+                  <button class="sqlins-act-btn del mini" onclick="sqlinsScheduleDelete({{ row.obj.id }});">删除</button>
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <div class="sqlins-empty">
+        <i class="fa fa-clock-o" style="font-size:32px;display:block;margin-bottom:12px;color:#c0c4cc;"></i>
+        还没有定时巡检配置<br>
+        <span style="font-size:12px;">用上面的表单新建一个, 巡检就会按 cron 自动跑</span>
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+<script src="{% static 'sql_inspect/inspect.js' %}"></script>
+{% endblock %}

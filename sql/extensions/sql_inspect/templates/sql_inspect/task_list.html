@@ -65,6 +65,7 @@
   .sqlins-act-btn.view { background: #409EFF; }
   .sqlins-act-btn.rerun { background: #67C23A; }
   .sqlins-act-btn.cancel { background: #E6A23C; }
+  .sqlins-act-btn.download { background: #909399; }
   .sqlins-act-btn.mini { padding: 3px 8px; font-size: 11px; }
 
   .sqlins-sub { color: #909399; font-size: 13px; margin-bottom: 20px; }
@@ -164,7 +165,14 @@
               onclick="sqlinsOpenStartModal();">
         <i class="fa fa-play"></i> 一键巡检
       </button>
+      <button type="button" class="btn btn-info btn-xs" style="margin-left:6px;"
+              onclick="sqlinsOpenBatchModal();">
+        <i class="fa fa-layer-group"></i> 批量体检
+      </button>
     {% endif %}
+    <a href="{% url 'sql_inspect:schedule_list' %}" class="btn btn-default btn-xs" style="margin-left:6px;">
+      <i class="fa fa-clock-o"></i> 定时巡检
+    </a>
   </form>
 
   <!-- 列表 -->
@@ -218,6 +226,10 @@
               <td>
                 <div class="sqlins-actions">
                   <a class="sqlins-act-btn view mini" href="{% url 'sql_inspect:task_detail' t.id %}">详情</a>
+                  {% if t.report_url %}
+                    <a class="sqlins-act-btn download mini"
+                       href="{% url 'sql_inspect:api_download_report' t.id %}">报告</a>
+                  {% endif %}
                   {% if perms.sql_inspect.add_inspecttask %}
                     <button class="sqlins-act-btn rerun mini" onclick="sqlinsRerun({{ t.id }});">重跑</button>
                   {% endif %}
@@ -259,6 +271,7 @@
 </div>
 
 {% include "sql_inspect/_start_modal.html" %}
+{% include "sql_inspect/_batch_modal.html" %}
 
 <script src="{% static 'sql_inspect/inspect.js' %}"></script>
 <script>
@@ -267,6 +280,15 @@
       {id: "{{ inst.id|escapejs }}", name: "{{ inst.instance_name|escapejs }}", db: "{{ inst.db_name|escapejs }}"},
     {% endfor %}
   ];
+  var SQLINS_GROUPS = {
+    {% for g in resource_groups %}
+      "{{ g.group_id|escapejs }}": [
+        {% for i in g.instances %}
+          {id: "{{ i.id|escapejs }}", name: "{{ i.name|escapejs }}"},
+        {% endfor %}
+      ],
+    {% endfor %}
+  };
   sqlinsBindList();
 </script>
 {% endblock %}

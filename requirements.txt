@@ -23,6 +23,12 @@ psycopg2-binary==2.*
 pymysql==0.9.3
 mysql-replication==0.22
 django-q2==1.9.0
+# CUSTOM-MODIFIED: croniter —— django-q2 的 cron 调度类型是**可选依赖** @ 2026-10-29 @ mavis
+# 不装它 → Schedule(schedule_type='C') 保存时抛 ImportError("Please install croniter
+# to enable cron expressions") → 定时巡检(B1)完全不可用。
+# 纯 Python 包, 无 C 扩展; 6.2.4 要求 Python >=3.9 (110 prod 是 3.9.10, 兼容)。
+# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md
+croniter==6.2.4
 django-redis==5.2.0
 redis==3.5.3
 redis-py-cluster==2.1.3

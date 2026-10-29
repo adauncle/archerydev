@@ -1,0 +1,52 @@
+{% comment %}
+批量体检弹窗 (Phase 1.5 · B2)
+
+按**资源组**批量发起巡检 —— DBA 日常是"把这组实例都体检一遍", 不是一个一个点。
+
+范围口径:
+- 只列出**当前用户可见实例**所属的资源组 (后端已过滤)
+- 提交时后端会再用可见实例做一次交集, 前端传什么都不越权
+{% endcomment %}
+<div class="sqlins-modal-mask" id="sqlins-batch-modal" style="display:none;">
+  <div class="sqlins-modal" style="width:560px;">
+    <div class="sqlins-modal-head">
+      <i class="fa fa-layer-group"></i> 批量体检
+      {% if running_count %}
+        <span style="float:right;font-size:12px;color:#E6A23C;font-weight:400;">
+          当前有 {{ running_count }} 个任务在跑
+        </span>
+      {% endif %}
+    </div>
+    <div class="sqlins-modal-body">
+      <label for="sqlins-b-group">资源组</label>
+      <select id="sqlins-b-group" onchange="sqlinsBatchPreview();">
+        <option value="">请选择资源组</option>
+        {% for g in resource_groups %}
+          <option value="{{ g.group_id }}" data-count="{{ g.instances|length }}">{{ g.group_name }} ({{ g.instances|length }} 个实例)</option>
+        {% endfor %}
+      </select>
+
+      <div class="sqlins-notice" id="sqlins-b-preview" style="margin-top:4px;">
+        选择资源组后, 下面会列出将被巡检的实例。
+      </div>
+
+      <div style="max-height:220px;overflow:auto;border:1px solid #ebeef5;border-radius:4px;padding:10px 12px;margin-top:10px;">
+        <div id="sqlins-b-list" style="font-size:13px;color:#606266;line-height:1.9;">
+          ——
+        </div>
+      </div>
+
+      <div class="sqlins-notice" style="margin-top:14px;">
+        说明:<br>
+        · 每个实例会生成**一个独立巡检任务**, 报告互不干扰<br>
+        · 后台并发受控 (默认同时最多 2 个巡检在跑), 任务会依次完成<br>
+        · 批量任务完成后会推钉钉通知; 手动单个巡检不推
+      </div>
+      <div class="sqlins-tip" id="sqlins-b-msg" style="color:#F56C6C;"></div>
+    </div>
+    <div class="sqlins-modal-foot">
+      <button type="button" class="cancel" onclick="sqlinsCloseBatchModal();">取消</button>
+      <button type="button" class="ok" id="sqlins-b-submit" onclick="sqlinsBatchStart();">开始批量体检</button>
+    </div>
+  </div>
+</div>

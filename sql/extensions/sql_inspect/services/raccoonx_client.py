@@ -235,6 +235,105 @@ class RaccoonXClient:
             return [], None
         return _parse_auto_analyze(report.get("auto_analyze")), report
 
+    # ---------- 报告下载 (Phase 1.5 B3) ----------
+
+    def download_report_file(self, report_name):
+        """下载 Word 巡检报告 (二进制)。
+
+        ## CUSTOM-MODIFIED: Phase 1.5 B3 @ 2026-10-29 @ mavis
+        ## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md §2 决策 2/3
+
+        **为什么走 /api/download_file?name= 而不是 /api/download/<task_id>**:
+        - `/api/download/<task_id>` 和 `/api/download_pdf/<task_id>` 依赖 RaccoonX **进程内存里的
+          task dict** (`tasks.get(task_id)`), 只认 RaccoonX 自己 Web UI 触发的任务。
+          Archery 走 `/api/v1/inspect` 触发的 task 不在里面 → 实测 404。
+        - `/api/download_file?name=<文件名>` 按**落盘文件**取 → 实测 200 + 真 docx (300093 字节)。
+
+        ⚠️ **路径穿越防御 (必读)**
+        上游实现是 `os.path.join(REPORTS_DIR, name)`, **name 完全不做净化** ——
+        name 里带 `../` 就能跳出报告目录读任意文件。
+        所以这里**不信任**上游返回的文件名, 先做白名单校验再发请求。
+
+        Returns:
+            tuple[bytes, str] —— (文件内容, Content-Disposition 里的文件名)
+        Raises:
+            RaccoonXError
+        """
+        safe_name = sanitize_report_name(report_name)
+        if not safe_name:
+            raise RaccoonXError("报告文件名不合法: %r" % (report_name,), status=400)
+
+        url = "%s/api/download_file" % self.base_url
+        try:
+            resp = requests.get(
+                url,
+                params={"name": safe_name},
+                headers={"X-API-Key": self.api_key},
+                timeout=max(self.timeout, 60),
+            )
+        except requests.RequestException as exc:
+            raise RaccoonXError("下载报告失败: %s" % exc, retryable=True)
+
+        if resp.status_code == 404:
+            raise RaccoonXError("报告文件不存在: %s" % safe_name, status=404)
+        if resp.status_code >= 400:
+            raise RaccoonXError(
+                "下载报告失败 HTTP %s: %s" % (resp.status_code, resp.text[:300]),
+                status=resp.status_code,
+            )
+
+        content = resp.content or b""
+        if not content:
+            raise RaccoonXError("报告文件为空: %s" % safe_name, status=404)
+        # docx 是 zip 容器, 头两个字节必须是 PK
+        if not content.startswith(b"PK"):
+            raise RaccoonXError(
+                "下载到的不是有效的 docx (缺少 PK 头): %s" % safe_name,
+                status=502,
+            )
+        return content, safe_name
+
+
+def sanitize_report_name(name):
+    """校验 + 净化报告文件名。
+
+    ## CUSTOM-MODIFIED: Phase 1.5 B3 @ 2026-10-29 @ mavis
+    ## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md §2 决策 3
+
+    规则 (全部满足才放行):
+      1. 非空, 长度 <= 255
+      2. **不含路径分隔符** —— `/` `\\` 一律拒 (含 Windows 的 `\\` 与 URL 编码后的 `%2f`)
+      3. **不含 `..`** —— 拒绝任何形式的父目录跳转
+      4. 不以 `.` 开头 (挡 `.` `..` 和隐藏文件)
+      5. 必须以 `.docx` 结尾 (只放行 Word 巡检报告)
+      6. 字符集: 字母 / 数字 / 下划线 / 连字符 / 空格 / 中文 / 全角符号
+
+    Returns:
+        str —— 净化后的文件名; 不合法时返回空串
+    """
+    if not name:
+        return ""
+    name = str(name).strip()
+    if not name or len(name) > 255:
+        return ""
+    # 路径分隔符 / 父目录 / 隐藏文件
+    if "/" in name or "\\" in name or ".." in name:
+        return ""
+    if name.startswith("."):
+        return ""
+    # URL 编码过的分隔符
+    lowered = name.lower().replace("%2f", "/").replace("%5c", "\\")
+    if "/" in lowered or "\\" in lowered or ".." in lowered:
+        return ""
+    if not name.lower().endswith(".docx"):
+        return ""
+    # 字符白名单
+    for ch in name:
+        if not (ch.isalnum() or ch in "_-. " or ord(ch) > 0x2E80):
+            return ""
+    return name
+
+
 
 def _parse_auto_analyze(raw):
     """解析 auto_analyze 字段。

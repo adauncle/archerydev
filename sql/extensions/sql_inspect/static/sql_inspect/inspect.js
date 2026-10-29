@@ -348,6 +348,244 @@
     /* 详情页的复制/编辑按钮用 inline onclick, 这里无需额外绑定 */
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 批量体检 (Phase 1.5 B2)                                             */
+  /* ------------------------------------------------------------------ */
+
+  function sqlinsOpenBatchModal() {
+    var m = document.getElementById("sqlins-batch-modal");
+    if (m) { m.style.display = "flex"; }
+    sqlinsBatchPreview();
+  }
+
+  function sqlinsCloseBatchModal() {
+    var m = document.getElementById("sqlins-batch-modal");
+    if (m) { m.style.display = "none"; }
+    var msg = document.getElementById("sqlins-b-msg");
+    if (msg) { msg.textContent = ""; }
+  }
+
+  function sqlinsBatchPreview() {
+    var sel = document.getElementById("sqlins-b-group");
+    var list = document.getElementById("sqlins-b-list");
+    if (!sel || !list) { return; }
+    var gid = sel.value;
+    if (!gid) {
+      list.textContent = "——";
+      return;
+    }
+    var arr = (global.SQLINS_GROUPS || {})[gid] || [];
+    list.style.whiteSpace = "pre";
+    if (!arr.length) {
+      list.textContent = "该资源组下没有你可见的实例";
+      return;
+    }
+    /* 只用 textContent 拼, 不用 innerHTML (XSS) */
+    var parts = [];
+    arr.forEach(function (i) { parts.push("· " + i.name); });
+    list.textContent = parts.join("\n");
+  }
+
+  function sqlinsBatchStart() {
+    var sel = document.getElementById("sqlins-b-group");
+    var msg = document.getElementById("sqlins-b-msg");
+    var btn = document.getElementById("sqlins-b-submit");
+    if (!sel || !sel.value) {
+      if (msg) { msg.textContent = "请选择资源组"; }
+      return;
+    }
+    var arr = (global.SQLINS_GROUPS || {})[sel.value] || [];
+    if (!arr.length) {
+      if (msg) { msg.textContent = "该资源组下没有可巡检的实例"; }
+      return;
+    }
+    if (!global.confirm("确认对该资源组的 " + arr.length + " 个实例发起巡检?")) { return; }
+    if (btn) { btn.disabled = true; btn.textContent = "提交中..."; }
+
+    var body = new URLSearchParams();
+    body.append("group_id", sel.value);
+
+    fetch(BASE + "api/batch_start/", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "X-CSRFToken": sqlinsCsrf()},
+      body: body.toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (btn) { btn.disabled = false; btn.textContent = "开始批量体检"; }
+        if (!j || j.status !== 0) {
+          if (msg) { msg.textContent = (j && j.msg) || "提交失败"; }
+          return;
+        }
+        global.location.href = BASE + "task_list/";
+      })
+      .catch(function () {
+        if (btn) { btn.disabled = false; btn.textContent = "开始批量体检"; }
+        if (msg) { msg.textContent = "提交失败, 请稍后重试"; }
+      });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 定时巡检配置 (Phase 1.5 B1)                                         */
+  /* ------------------------------------------------------------------ */
+
+  function sqlinsScheduleReset() {
+    var form = document.getElementById("sqlins-s-form");
+    if (form) { form.reset(); }
+    var hid = document.getElementById("sqlins-s-id");
+    if (hid) { hid.value = ""; }
+    var title = document.getElementById("sqlins-s-title");
+    if (title) { title.textContent = "新建定时巡检"; }
+    var msg = document.getElementById("sqlins-s-msg");
+    if (msg) { msg.textContent = ""; }
+  }
+
+  function sqlinsScheduleEditRow(btn) {
+    /* 从行上的 data-* 读配置回填表单 —— 避免 inline onclick 拼字符串的转义地狱 */
+    var tr = btn.closest ? btn.closest(".sqlins-sched-row") : null;
+    if (!tr || !tr.dataset) { return; }
+    var d = tr.dataset;
+    sqlinsScheduleEdit(
+      d.id, d.name, d.cron, d.instances,
+      d.enabled === "1", d.high === "1", d.daily === "1"
+    );
+  }
+
+  function sqlinsScheduleEdit(id, name, cron, instanceIds, enabled,
+                              notifyHighRisk, notifyDaily) {    var hid = document.getElementById("sqlins-s-id");
+    if (hid) { hid.value = id; }
+    var nm = document.getElementById("sqlins-s-name");
+    if (nm) { nm.value = name; }
+    var cr = document.getElementById("sqlins-s-cron");
+    if (cr) { cr.value = cron; }
+    var sel = document.getElementById("sqlins-s-instances");
+    if (sel) {
+      var want = String(instanceIds || "").split(",");
+      for (var i = 0; i < sel.options.length; i++) {
+        sel.options[i].selected = want.indexOf(sel.options[i].value) >= 0;
+      }
+    }
+    var en = document.getElementById("sqlins-s-enabled");
+    if (en) { en.checked = !!enabled; }
+    var nh = document.getElementById("sqlins-s-high");
+    if (nh) { nh.checked = !!notifyHighRisk; }
+    var nd = document.getElementById("sqlins-s-daily");
+    if (nd) { nd.checked = !!notifyDaily; }
+    var title = document.getElementById("sqlins-s-title");
+    if (title) { title.textContent = "编辑定时巡检 #" + id; }
+    var msg = document.getElementById("sqlins-s-msg");
+    if (msg) { msg.textContent = ""; }
+    var box = document.getElementById("sqlins-s-form-box");
+    if (box) { box.scrollIntoView({behavior: "smooth", block: "start"}); }
+  }
+
+  function sqlinsScheduleSave() {
+    var msg = document.getElementById("sqlins-s-msg");
+    var btn = document.getElementById("sqlins-s-submit");
+    var idEl = document.getElementById("sqlins-s-id");
+    var nm = document.getElementById("sqlins-s-name");
+    var cr = document.getElementById("sqlins-s-cron");
+    var sel = document.getElementById("sqlins-s-instances");
+    var en = document.getElementById("sqlins-s-enabled");
+    var nh = document.getElementById("sqlins-s-high");
+    var nd = document.getElementById("sqlins-s-daily");
+
+    if (!nm || !nm.value.trim()) {
+      if (msg) { msg.textContent = "请填写名称"; }
+      return;
+    }
+    if (!cr || !cr.value.trim()) {
+      if (msg) { msg.textContent = "请填写 cron 表达式"; }
+      return;
+    }
+    var ids = [];
+    if (sel) {
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].selected) { ids.push(sel.options[i].value); }
+      }
+    }
+    if (!ids.length) {
+      if (msg) { msg.textContent = "请至少选择一个实例"; }
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = "保存中..."; }
+
+    var body = new URLSearchParams();
+    body.append("schedule_id", idEl ? idEl.value : "");
+    body.append("name", nm.value.trim());
+    body.append("cron", cr.value.trim());
+    body.append("instance_ids", ids.join(","));
+    body.append("enabled", en && en.checked ? "1" : "0");
+    body.append("notify_high_risk", nh && nh.checked ? "1" : "0");
+    body.append("notify_daily_report", nd && nd.checked ? "1" : "0");
+
+    fetch(BASE + "api/schedule_save/", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "X-CSRFToken": sqlinsCsrf()},
+      body: body.toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (btn) { btn.disabled = false; btn.textContent = "保存"; }
+        if (!j || j.status !== 0) {
+          if (msg) { msg.textContent = (j && j.msg) || "保存失败"; }
+          return;
+        }
+        global.location.reload();
+      })
+      .catch(function () {
+        if (btn) { btn.disabled = false; btn.textContent = "保存"; }
+        if (msg) { msg.textContent = "保存失败, 请稍后重试"; }
+      });
+  }
+
+  function sqlinsScheduleDelete(id) {
+    if (!global.confirm("确认删除定时巡检配置 #" + id + "? 删掉后不会再自动巡检。")) { return; }
+    var body = new URLSearchParams();
+    body.append("schedule_id", id);
+    fetch(BASE + "api/schedule_delete/", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "X-CSRFToken": sqlinsCsrf()},
+      body: body.toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || j.status !== 0) {
+          global.alert((j && j.msg) || "删除失败");
+          return;
+        }
+        global.location.reload();
+      })
+      .catch(function () { global.alert("删除失败"); });
+  }
+
+  function sqlinsScheduleToggle(id) {
+    var body = new URLSearchParams();
+    body.append("schedule_id", id);
+    fetch(BASE + "api/schedule_toggle/", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "X-CSRFToken": sqlinsCsrf()},
+      body: body.toString()
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (!j || j.status !== 0) {
+          global.alert((j && j.msg) || "操作失败");
+          return;
+        }
+        global.location.reload();
+      })
+      .catch(function () { global.alert("操作失败"); });
+  }
+
   global.sqlinsCopy = sqlinsCopy;
   global.sqlinsToggleEdit = sqlinsToggleEdit;
   global.sqlinsOpenStartModal = sqlinsOpenStartModal;
@@ -357,4 +595,14 @@
   global.sqlinsCancel = sqlinsCancel;
   global.sqlinsBindList = sqlinsBindList;
   global.sqlinsBindDetail = sqlinsBindDetail;
+  global.sqlinsOpenBatchModal = sqlinsOpenBatchModal;
+  global.sqlinsCloseBatchModal = sqlinsCloseBatchModal;
+  global.sqlinsBatchPreview = sqlinsBatchPreview;
+  global.sqlinsBatchStart = sqlinsBatchStart;
+  global.sqlinsScheduleReset = sqlinsScheduleReset;
+  global.sqlinsScheduleEdit = sqlinsScheduleEdit;
+  global.sqlinsScheduleEditRow = sqlinsScheduleEditRow;
+  global.sqlinsScheduleSave = sqlinsScheduleSave;
+  global.sqlinsScheduleDelete = sqlinsScheduleDelete;
+  global.sqlinsScheduleToggle = sqlinsScheduleToggle;
 }(window));

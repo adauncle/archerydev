@@ -529,6 +529,21 @@ CUSTOM_SQL_INSPECT_TARGET_PORT = env("CUSTOM_SQL_INSPECT_TARGET_PORT", default=3
 CUSTOM_SQL_INSPECT_TARGET_USER = env("CUSTOM_SQL_INSPECT_TARGET_USER", default="")
 CUSTOM_SQL_INSPECT_TARGET_PASSWORD = env("CUSTOM_SQL_INSPECT_TARGET_PASSWORD", default="")
 
+## CUSTOM-MODIFIED: Phase 1.5 巡检能力补齐 (B1/B2/B3/B5) @ 2026-10-29 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md
+
+## 同时最多几个巡检在跑 (B2 批量体检的并发闸门)
+## ⚠️ RaccoonX 是单进程 Flask, 批量体检时 N 个实例同时打过去会打它。
+##    抢不到槽位的任务会延后重试, 不会丢。
+CUSTOM_SQL_INSPECT_MAX_CONCURRENT = env("CUSTOM_SQL_INSPECT_MAX_CONCURRENT", default=2)
+
+## 巡检完成后是否推钉钉通知 (B5)
+## 默认 True; 但资源组没配 ding_webhook 时会**安静跳过** (不报错、不打扰)。
+CUSTOM_SQL_INSPECT_NOTIFY_ENABLED = env("CUSTOM_SQL_INSPECT_NOTIFY_ENABLED", default=True)
+
+## 站点对外地址 —— 通知里要带详情页链接, 不配就不带链接 (不硬拼)
+CUSTOM_SQL_INSPECT_BASE_URL = env("CUSTOM_SQL_INSPECT_BASE_URL", default="")
+
 # LDAP
 ENABLE_LDAP = env("ENABLE_LDAP", False)
 if ENABLE_LDAP:

@@ -181,6 +181,14 @@
                                 <li>
                                     <a href="{% url 'sql_inspect:task_list' %}"><i class="fa fa-list fa-fw"></i> 巡检任务</a>
                                 </li>
+                                {# CUSTOM-MODIFIED: Phase 1.5 定时巡检子项 @ 2026-10-29 @ mavis #}
+                                {# 守卫: sql_inspect_can_manage_schedule (后端算好, 与视图同一个判据) #}
+                                {# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md #}
+                                {% if sql_inspect_can_manage_schedule %}
+                                <li>
+                                    <a href="{% url 'sql_inspect:schedule_list' %}"><i class="fa fa-clock-o fa-fw"></i> 定时巡检</a>
+                                </li>
+                                {% endif %}
                             </ul>
                             <!-- /.nav-second-level -->
                         </li>

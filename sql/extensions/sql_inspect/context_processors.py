@@ -33,4 +33,21 @@ def sql_inspect_info(request):
         visible = user.is_superuser or user.has_perm(
             "sql_inspect.view_inspecttask",
         )
-    return {"sql_inspect_menu_visible": visible}
+
+    ## CUSTOM-MODIFIED: Phase 1.5 新增 sql_inspect_can_manage_schedule @ 2026-10-29 @ mavis
+    ## 关联: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md
+    ## 定时巡检配置页只给运维视角的人 (超管 / DBA 白名单), 跟 views._require_schedule_admin
+    ## 用**同一个**判据 (is_inspect_admin) —— 不另造一套, 避免"菜单看得见但点进去 403"。
+    can_manage_schedule = False
+    if visible:
+        try:
+            from sql.extensions.sql_inspect.services.perm_guard import is_inspect_admin
+
+            can_manage_schedule = is_inspect_admin(user)
+        except Exception:  # noqa: BLE001
+            can_manage_schedule = False
+
+    return {
+        "sql_inspect_menu_visible": visible,
+        "sql_inspect_can_manage_schedule": can_manage_schedule,
+    }

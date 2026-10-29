@@ -9,6 +9,9 @@
     box-shadow: 0 1px 4px rgba(0,0,0,.06); }
   .sqlins-detail-meta { display: flex; gap: 28px; flex-wrap: wrap; font-size: 13px; color: #606266; }
   .sqlins-detail-meta b { color: #303133; }
+  .sqlins-dl-btn { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 3px;
+    background: #409EFF; color: #fff; font-size: 11px; text-decoration: none; font-weight: 500; }
+  .sqlins-dl-btn:hover { background: #66b1ff; color: #fff; }
   .sqlins-detail-title { font-size: 18px; font-weight: 700; margin: 0 0 12px; }
   .sqlins-score-big { font-size: 30px; font-weight: 700; }
   .sqlins-score-big.good { color: #67C23A; }
@@ -99,7 +102,12 @@
       <div>RaccoonX 任务 <b>{{ task.raccoonx_task_id|default:"—" }}</b></div>
       <div>巡检标识 <b>{{ task.inspector_token|default:"—" }}</b></div>
       {% if task.report_url %}
-        <div>报告文件 <b title="{{ task.report_url }}">{{ task.report_url|truncatechars:40 }}</b></div>
+        <div>报告文件
+          <b title="{{ task.report_url }}">{{ task.report_url|truncatechars:40 }}</b>
+          <a class="sqlins-dl-btn" href="{% url 'sql_inspect:api_download_report' task.id %}">
+            <i class="fa fa-download"></i> 下载 Word
+          </a>
+        </div>
       {% endif %}
       {% if perms.sql_inspect.add_inspecttask %}
         <div style="margin-left:auto;">

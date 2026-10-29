@@ -66,10 +66,19 @@ def parse_result(task, data, issues):
         counts["high"], counts["medium"], counts["low"], counts["info"],
     )
 
-    task.save(update_fields=[
-        "raw_result", "risk_high", "risk_medium", "risk_low", "risk_info",
-        "health_score",
-    ])
+    # ⚠️ 用 queryset.update 而不是 save(update_fields=...) ——
+    #   行被并发删掉时 save 会抛 DatabaseError, 且 except 分支里的 save 会再抛一次
+    #   → task 卡在 running 变僵尸。详见 tasks.py::_update_task 的说明。
+    from ..models import InspectTask
+
+    InspectTask.objects.filter(pk=task.pk).update(
+        raw_result=task.raw_result,
+        risk_high=task.risk_high,
+        risk_medium=task.risk_medium,
+        risk_low=task.risk_low,
+        risk_info=task.risk_info,
+        health_score=task.health_score,
+    )
     return counts
 
 
@@ -151,6 +160,8 @@ def generate_index_advice(task):
         )
 
     task.index_skips = skips
-    task.save(update_fields=["index_skips"])
+    from ..models import InspectTask
+
+    InspectTask.objects.filter(pk=task.pk).update(index_skips=task.index_skips)
 
     return len(advices), len(skips)

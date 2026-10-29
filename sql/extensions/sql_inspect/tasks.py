@@ -44,13 +44,103 @@ REPORT_FETCH_RETRIES = 3
 ## 重试间隔(秒)
 REPORT_FETCH_INTERVAL = 3
 
+# ===========================================================================
+# 并发闸门常量 (Phase 1.5)
+# ===========================================================================
+
+## RaccoonX 是**单进程 Flask** (socketio.run), 批量巡检时 N 个实例同时打过去会打它。
+## 用 Django cache (Redis, cache.add 是原子的 SETNX) 做信号量:
+## 最多 CUSTOM_SQL_INSPECT_MAX_CONCURRENT 个巡检同时在跑, 其余的延后重试。
+##
+## 槽位 TTL 必须 > 单次巡检最长耗时, 否则进程被 kill 时槽位会永久占住
+## (只能靠 Redis 键过期自愈)。
+SLOT_TTL_SECONDS = 1800
+## 抢不到槽位时的等待间隔(秒)
+SLOT_WAIT_SECONDS = 3
+## 抢不到槽位的最大重试次数 (5 × 3s = 15s, 之后放弃并把任务标失败)
+SLOT_MAX_RETRY = 5
+## 槽位键前缀
+SLOT_KEY_PREFIX = "sql_inspect:slot:"
+
+
+def _max_concurrent():
+    return max(1, int(getattr(settings, "CUSTOM_SQL_INSPECT_MAX_CONCURRENT", 2)))
+
+
+def _cache():
+    from django.core.cache import caches
+
+    return caches["default"]
+
+
+def _acquire_inspect_slot(task_id):
+    """抢一个巡检并发槽位。
+
+    Returns:
+        str —— 抢到的槽位键; 没抢到返回空串
+    """
+    cache = _cache()
+    limit = _max_concurrent()
+    for i in range(limit):
+        key = "%s%d" % (SLOT_KEY_PREFIX, i)
+        # cache.add 是原子的 (Redis SETNX) → 不会两个进程抢到同一个槽
+        if cache.add(key, task_id, timeout=SLOT_TTL_SECONDS):
+            return key
+    return ""
+
+
+def _release_inspect_slot(task_id):
+    """释放属于该 task 的槽位。"""
+    try:
+        cache = _cache()
+        limit = _max_concurrent()
+        for i in range(limit):
+            key = "%s%d" % (SLOT_KEY_PREFIX, i)
+            try:
+                if cache.get(key) == task_id:
+                    cache.delete(key)
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        logger.warning("释放巡检槽位失败 task=%s", task_id, exc_info=True)
+    return False
+
+
+def _update_task(task, *fields):
+    """按字段名更新 task 的这些字段 (值从 task 对象上取)。
+
+    ## ⚠️ 为什么不用 save(update_fields=...)
+    Django 的 `save(update_fields=[...])` 在目标行**不存在**时抛
+    `DatabaseError: Save with update_fields did not affect any rows`。
+
+    巡检期间 task 完全可能被并发删掉 (DBA 手动删任务 / 批量测试清理 /
+    重跑时清旧任务)。一旦抛异常:
+        except 分支里的 save 会**再抛一次** →
+        task 永远停在 running → 变成僵尸任务 (DBA-bug 46 的教训: 卡在 running)。
+
+    → 改用 queryset.update(): 行不存在时静默返回 0, 不抛异常。
+
+    实测证据: 134 dev qcluster 日志
+        `Failed 'sql.extensions.sql_inspect.tasks.run_inspect' (xxx) -
+         Save with update_fields did not affect any rows.`
+    """
+    values = {name: getattr(task, name) for name in fields}
+    return InspectTask.objects.filter(pk=task.pk).update(**values)
+
 
 # ===========================================================================
 # 入口: HTTP 端点调用
 # ===========================================================================
 
-def create_inspect_task(instance, user, db_name=""):
+def create_inspect_task(instance, user, db_name="", source="manual"):
     """建 task + 排异步任务, 立即返回。
+
+    Args:
+        instance: 目标实例
+        user:     创建人 (定时巡检时是定时配置的创建人)
+        db_name:  发起时的备注 (MySQL 是实例级巡检, 不作为巡检参数)
+        source:   manual / batch / schedule
 
     Returns:
         InspectTask
@@ -60,10 +150,11 @@ def create_inspect_task(instance, user, db_name=""):
         db_name=db_name or "",
         status="queued",
         created_by=user,
+        source=source,
     )
     # 巡检标识要在 task 建出来之后才有 (archery-<task_id>)
     task.inspector_token = build_inspector_token(task.id)
-    task.save(update_fields=["inspector_token"])
+    _update_task(task, "inspector_token")
     schedule_run(task.id)
     return task
 
@@ -91,6 +182,24 @@ def run_inspect(task_id):
     if task.status not in ("queued", "running"):
         return
 
+    # ---- 并发闸门: 抢不到就等一等再试 (别把 RaccoonX 打挂) ----
+    slot_key = ""
+    for attempt in range(SLOT_MAX_RETRY):
+        slot_key = _acquire_inspect_slot(task_id)
+        if slot_key:
+            break
+        logger.info("巡检并发已满 (%s), task=%s 第 %s 次等待",
+                    _max_concurrent(), task_id, attempt + 1)
+        time.sleep(SLOT_WAIT_SECONDS)
+    if not slot_key:
+        task.status = "failed"
+        task.error_message = "巡检排队超时: 并发上限 %s, 等待 %s 秒仍未轮到" % (
+            _max_concurrent(), SLOT_WAIT_SECONDS * SLOT_MAX_RETRY,
+        )
+        task.finished_at = timezone.now()
+        _update_task(task, "status", "error_message", "finished_at")
+        return
+
     try:
         creds = get_inspect_creds(task.instance)
         client = RaccoonXClient()
@@ -102,13 +211,14 @@ def run_inspect(task_id):
             raise RaccoonXError("RaccoonX 未返回 task_id: %s" % str(resp)[:300])
         task.raccoonx_task_id = str(rc_id)
         task.status = "running"
-        task.save(update_fields=["raccoonx_task_id", "status"])
+        _update_task(task, "raccoonx_task_id", "status")
     except Exception as exc:  # noqa: BLE001
         logger.exception("run_inspect 触发失败 task=%s", task_id)
+        _release_inspect_slot(task_id)
         task.status = "failed"
         task.error_message = "触发巡检失败: %s" % exc
         task.finished_at = timezone.now()
-        task.save(update_fields=["status", "error_message", "finished_at"])
+        _update_task(task, "status", "error_message", "finished_at")
         return
 
     # 排下一次轮询
@@ -147,10 +257,11 @@ def poll_inspect(task_id, poll_count=0):
     except Exception as exc:  # noqa: BLE001
         logger.warning("poll_inspect 查询失败 task=%s err=%s", task_id, exc)
         if poll_count + 1 >= max_poll:
+            _release_inspect_slot(task_id)
             task.status = "failed"
             task.error_message = "RaccoonX 轮询超时 (%d 次): %s" % (max_poll, exc)
             task.finished_at = timezone.now()
-            task.save(update_fields=["status", "error_message", "finished_at"])
+            _update_task(task, "status", "error_message", "finished_at")
         else:
             schedule_poll(task_id, poll_count + 1)
         return
@@ -159,18 +270,19 @@ def poll_inspect(task_id, poll_count=0):
     if rc_status in ("success", "done", "completed", "finished"):
         _finalize(task, data)
     elif rc_status in ("failed", "error", "cancelled"):
+        _release_inspect_slot(task_id)
         task.status = "failed"
         task.error_message = str(
             data.get("error") or data.get("message") or "RaccoonX 巡检失败"
         )
         task.finished_at = timezone.now()
-        task.save(update_fields=["status", "error_message", "finished_at"])
+        _update_task(task, "status", "error_message", "finished_at")
     else:
         if poll_count + 1 >= max_poll:
             task.status = "failed"
             task.error_message = "RaccoonX 轮询超时 (%d 次 × %ds)" % (max_poll, interval)
             task.finished_at = timezone.now()
-            task.save(update_fields=["status", "error_message", "finished_at"])
+            _update_task(task, "status", "error_message", "finished_at")
         else:
             schedule_poll(task_id, poll_count + 1)
 
@@ -213,7 +325,7 @@ def _finalize(task, data):
         if report:
             name = str(report.get("name") or "")
             task.report_url = name
-            task.save(update_fields=["report_url"])
+            _update_task(task, "report_url")
             logger.info(
                 "巡检结果落库 task=%s 报告=%s issue=%d (高%d 中%d 低%d 提示%d)",
                 task.id, name, sum(counts.values()),
@@ -237,6 +349,103 @@ def _finalize(task, data):
             0, int((timezone.now() - started).total_seconds()),
         )
     task.finished_at = timezone.now()
-    task.save(update_fields=[
-        "status", "error_message", "finished_at", "duration_seconds",
-    ])
+    _update_task(task, "status", "error_message", "finished_at", "duration_seconds")
+
+    # 释放并发槽位 (失败路径也要放, 否则槽位要等 TTL 才回收)
+    _release_inspect_slot(task.id)
+
+    # 通知 (Phase 1.5 B5): 失败不发, 手动触发不发
+    if task.status == "success":
+        try:
+            from .services.notify import notify_inspect_done
+
+            notify_inspect_done(task)
+        except Exception:  # noqa: BLE001
+            # 通知失败**绝不**影响巡检结果
+            logger.warning("巡检通知失败 task=%s", task.id, exc_info=True)
+
+
+# ===========================================================================
+# 批量体检 (Phase 1.5 B2)
+# ===========================================================================
+
+
+def create_batch_tasks(instances, user, db_name=""):
+    """按一组实例批量建巡检任务。
+
+    同一实例已有在跑的任务就跳过 (不重复建) —— 否则批量点两遍会起两轮巡检。
+
+    Returns:
+        tuple[list[int], list[str]] —— (新建的 task id 列表, 被跳过的实例名列表)
+    """
+    created = []
+    skipped = []
+    for instance in instances:
+        running = InspectTask.objects.filter(
+            instance=instance, status__in=("queued", "running"),
+        ).count()
+        if running:
+            skipped.append(instance.instance_name)
+            continue
+        try:
+            task = create_inspect_task(
+                instance, user, db_name=db_name, source="batch",
+            )
+            created.append(task.id)
+        except Exception:  # noqa: BLE001
+            logger.exception("批量建任务失败 instance=%s", instance.id)
+            skipped.append(instance.instance_name)
+    return created, skipped
+
+
+# ===========================================================================
+# 定时巡检入口 (Phase 1.5 B1)
+# ===========================================================================
+
+
+def scheduled_run(schedule_id):
+    """django-q2 定时任务的入口。
+
+    django-q2 的 ``func`` 用字符串路径 ``"模块路径.函数名"`` 调到这里,
+    ``args`` 是 JSON 数组 ``[schedule_id]`` (见 services/scheduler.py)。
+
+    ## 为什么走这条链路而不是 RaccoonX 自带的 scheduler
+    详见 services/scheduler.py 顶部注释 —— 两个独立原因:
+    job 存明文密码 + 没有 inspector token 导致报告匹配不上。
+
+    Returns:
+        list[int] —— 新建的 task id
+    """
+    from .models import InspectSchedule
+
+    # 防御: django-q2 投递任务时若 args 是非 tuple 的单值, 会被包成 ([2],)
+    # → 这里收到的是 list 而不是 int。取第一个元素 (见 services/scheduler.py 的注释)。
+    if isinstance(schedule_id, (list, tuple)):
+        schedule_id = schedule_id[0] if schedule_id else None
+
+    schedule = InspectSchedule.objects.filter(pk=schedule_id).first()
+    if schedule is None:
+        logger.warning("定时巡检 #%s 不存在, 跳过", schedule_id)
+        return []
+    if not schedule.enabled:
+        logger.info("定时巡检 #%s 已停用, 跳过", schedule_id)
+        return []
+
+    instances = list(schedule.instances.all())
+    if not instances:
+        logger.info("定时巡检 #%s 没配实例, 跳过", schedule_id)
+        return []
+
+    created, skipped = create_batch_tasks(
+        instances, schedule.created_by, db_name=schedule.db_names or "",
+    )
+    # 批量建的是 batch 来源, 这里改成 schedule 以便通知走定时口径
+    InspectTask.objects.filter(id__in=created).update(source="schedule")
+
+    schedule.last_run_at = timezone.now()
+    InspectSchedule.objects.filter(pk=schedule.pk).update(last_run_at=schedule.last_run_at)
+    logger.info(
+        "定时巡检 #%s (%s) 执行完毕: 新建 %s 个, 跳过 %s 个",
+        schedule_id, schedule.name, len(created), len(skipped),
+    )
+    return created
