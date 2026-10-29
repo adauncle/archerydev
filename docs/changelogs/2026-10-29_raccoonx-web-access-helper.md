@@ -2,7 +2,8 @@
 
 日期：2026-10-29
 类型：工具 / 运维辅助（新增文件，无业务代码改动）
-范围：`raccoonx_web_134.bat`（仓库根目录）
+范围：`raccoonx_web_134.bat`（一键打开）、`raccoonx_web_stop.bat`（断开隧道）、
+`scripts/_verify_raccoonx_web_134.ps1`（回归验证脚本）
 
 ## 背景
 
@@ -71,7 +72,65 @@
 
 **修法**：提示符改成 `->`。
 
-## 验证（134 dev 真跑）
+### 坑 4：PowerShell 5.1 读 UTF-8 无 BOM 的 `.ps1`，中文路径被读坏
+
+**现象**：`Start-Process : ... "WorkingDirectory" has a value that is not valid`
+（实际路径 `G:\MiniMax工作空间\archery_dev` 完全正常）
+
+**根因**：PowerShell 5.1 按系统 ANSI 代码页（936 GBK）读 `.ps1`；
+文件是 UTF-8 无 BOM → 中文目录名被解成乱码 → 目录找不到。
+
+**修法**：`.ps1` 同样必须存成 UTF-8 with BOM；或脚本里干脆不写死中文路径
+（改用 `Start-Process` 不带 `-WorkingDirectory`，继承当前目录）。
+
+> 这条对 `.bat` / `.ps1` / `.cmd` 一律成立，不只是 RaccoonX 这个场景。
+
+## 二轮修复：用户实测反馈「页面打不开」
+
+### 现象
+
+产品负责人双击脚本后，浏览器打开 `127.0.0.1:5003/um/login`，
+但页面显示 `ERR_CONNECTION_REFUSED`（127.0.0.1 拒绝连接）。
+
+### 根因
+
+**第一版把隧道跑在 `.bat` 窗口的前台**（`ssh -N -L ...` 直接阻塞在脚本最后一行），
+并假设"关窗口 = 断开隧道"。
+
+实际用户行为是：看到窗口里显示的口令 → 浏览器自动打开 → **顺手把那个黑色窗口关了**
+→ 前台 `ssh` 进程随 cmd 一起死 → 隧道断开 → 浏览器再刷新就是 refused。
+
+排查证据（本机）：
+
+```
+5003 监听: NOT LISTENING
+ssh.exe 进程: NO
+172.20.2.134:5003 直连: 000        (被 iptables 挡, 符合预期)
+134 上 raccoonx: active / 5003 在听 / 本机访问 200   (服务端完全正常)
+```
+
+→ 结论：**服务端无罪，是本机隧道没活着**。第一版"关窗口即断"的设计假设不成立。
+
+### 修法
+
+1. **隧道改为后台独立进程**：用 PowerShell `Start-Process ssh -WindowStyle Hidden` 启动。
+   该进程**不 attach 当前 console**，因此关掉 `.bat` 窗口它照样活着。
+2. **幂等**：先探测 5003 是否已在监听且可访问；已通就直接开浏览器，不重复起隧道。
+3. **开浏览器前自检**：起隧道后轮询最多 15 次（每次 `curl` 取真实 HTTP 状态码），
+   拿到 `200` 才开浏览器；拿不到就把 ssh 的 stderr 打印出来并中止。
+4. **另出 `raccoonx_web_stop.bat`**：按端口找进程（权威）+ PID 文件兜底，双管齐下断开隧道。
+5. 浏览器直接开 `/um/login`，少一次 302 跳转。
+
+### 验证（`scripts/_verify_raccoonx_web_134.ps1`，本机真跑）
+
+| # | 场景 | 断言 | 结果 |
+|---|------|------|------|
+| 1 | 双击启动 | 5003 监听 + HTTP 200 + ssh 进程 = 1 | ✓ |
+| 2 | **杀掉 `.bat` 窗口后** | 5003 仍监听 + HTTP 仍 200 + ssh 仍在 | ✓ **PASS**（第一版此处 FAIL） |
+| 3 | 幂等：再双击一次 | ssh 进程数仍为 1，不重复起隧道 | ✓ PASS |
+| 4 | 跑 `raccoonx_web_stop.bat` | 5003 释放 + HTTP 000 + ssh 进程归 0 | ✓ PASS |
+
+## 验证（134 dev 真跑，第一版）
 
 | 项 | 结果 |
 |----|------|
