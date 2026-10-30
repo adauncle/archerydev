@@ -69,6 +69,104 @@ RaccoonX 的 69 项巡检本质是**配置体检**，不是**行为分析**：
 
 → 1 分钟一档 = 每分钟 0.026 秒 = **0.04% 开销**，完全无压力。
 
+### 1.5 【实测结论】一键巡检的"巡检时间范围"到底是多少
+
+产品负责人追问："一键巡检的巡检时间范围多少？"
+下面是**源码级 + 真跑**双重取证后的结论，不是推断。
+
+#### 结论一句话
+
+> **一键巡检 = 一个时间点，没有时间范围。**
+> 它体检的是"巡检那一刻"的库；其中 16 项累计计数器顺带告诉你"**自 MySQL 上次启动至今**"的累计量。
+> **能回看任意历史时间段的项：0 条。**
+
+#### 取证 1：Archery 侧压根没传时间参数
+
+`services/raccoonx_client.py::trigger_inspect` 的 payload 只有：
+
+```python
+body = {"db_type", "host", "port", "user", "password", "mode"}   # + inspector
+```
+
+**没有任何时间字段** → 巡检范围完全由 RaccoonX 决定，Archery 侧**不可选、也传不了**。
+
+#### 取证 2：RaccoonX 引擎原样执行 SQL，无参数化
+
+`modules/inspection/engine.py:1619` → `sql = q.get('query_sql', '')`，原样执行。
+全文件里唯一的 SQL 改写是 `table_schema` 替换（`re.sub`，针对有库名概念的库型，MySQL 不涉及），
+**没有任何时间窗口注入**。
+
+#### 取证 3：69 项 SQL 的时间语义分类（查 `inspection.db` 实库）
+
+MySQL 默认模板 = 21 章 / **69 项**（全部 enabled）。逐条分类：
+
+| 类别 | 条数 | 覆盖范围 |
+|------|------|---------|
+| 瞬时快照（`SELECT @@` / `SHOW VARIABLES` / `information_schema` 等） | **51** | **巡检那一刻**，历史覆盖 = 0 |
+| 累计计数器（`SHOW GLOBAL STATUS`） | **16** | **MySQL 上次启动 → 巡检那一刻** |
+| 带时间条件、但仍是**当前状态** | **2** | `innodb_long_trx`（当前跑超 60 秒的事务）、`stale_tables`（7 天没更新的表） |
+| **能回看任意历史窗口的** | **0** | — |
+
+那 2 条"带时间窗口"的项容易被误读 —— 它们是"**筛当前状态**"（长事务 / 陈旧表），
+不是"回看某段时间发生过什么"。
+
+累计计数器那 16 项具体是：
+`Uptime` / `Threads_connected` / `Max_used_connections` / `Aborted_connects` /
+`Connection_errors%` / `Threads_running` / `Queries` / `Com_commit` / `Com_rollback` /
+`Innodb_rows_%` / `Innodb_data_%` / `Innodb_buffer_pool_reads` /
+`Innodb_buffer_pool_read_requests` / `Innodb_buffer_pool%` / `Slow_queries` / `Binlog_cache%`
+
+#### 取证 4：真跑闭环（134 dev，实例 #2）
+
+```
+MySQL uptime        = 1,900,930 秒 = 22.00 天
+Slow_queries        = 1
+Queries             = 813,421
+```
+
+→ 巡检查到的"**慢查询数 = 1**"，真实含义是「**22 天以来一共 1 条**」，
+**不是**"最近 1 小时 1 条"。
+→ 同理"语句数 813,421" = 22 天累计，不是当前 QPS。
+
+（这也是 Phase 3 为什么必须做增量视图：累计计数器本身是**自启动至今**的口径，
+拿它当"当前负载"看会严重误导。）
+
+#### 取证 5：基线是**静态阈值**对比，不是"和上次比"
+
+`inspection_baseline` 表结构 = `operator + expected_value(_min/_max)`，
+比如 `expire_logs_days <= 7`、`innodb_flush_log_at_trx_commit >= 1`。
+→ 巡检产出的是"**当前值 vs 固定阈值**"，**不产出变化量**，也不做"与上次巡检的差"。
+
+#### 取证 6：为什么这台库回看不了历史（数据源实测）
+
+| 数据源 | 实测 | 能否回看任意窗口 |
+|--------|------|-----------------|
+| 慢日志文件 | `log_output=FILE`、`slow_query_log=ON`、`long_query_time=10` → 写**本机文件** `/dbdata/mysql/log/slow.log`，**最后修改 2026-10-10**（20 天没动） | ❌ 文件在本地，且已停更 |
+| `mysql.slow_log` 表 | **0 行**（因为 `log_output=FILE` 不写表） | ❌ 空表 |
+| `events_statements_history` | 108 行，`TIMER_START` 跨度 = **337 秒 ≈ 5.6 分钟** | ❌ 环形缓冲，重启即丢 |
+| `events_statements_history_long` | **0 行**（没开） | ❌ 没开 |
+| `events_statements_summary_by_digest` | 8018 行 | ❌ 累计口径，拆不出窗口 |
+
+#### 澄清：页面上的「时间」筛选器 ≠ 巡检时间范围
+
+任务列表页那个「时间」下拉是按**任务创建时间**筛列表
+（`views.py::task_list` → `created_at__gte = now - N days`），
+跟"这次巡检的内容覆盖了哪段时间"**毫无关系**，容易误读。
+
+#### 那"带时间范围"的一层在哪？
+
+只有 **Phase 3 的增量视图**：
+
+```
+get_delta_trend(days=1)  → 回看 1 天,  桶=5 分钟,  桶数=104, 采样点=135
+get_delta_trend(days=7)  → 回看 7 天,  桶=15 分钟, 桶数=67,  采样点=135
+get_delta_trend(days=30) → 回看 30 天, 桶=60 分钟, 桶数=17,  采样点=135
+```
+
+但它的**上限 = 采样历史长度**（从开始采样算起），不是无限回溯。
+→ 所以 Phase 3 §7 里"慢日志历史窗口"那条路**仍然要做**：
+  要覆盖"昨天上午"这种**采样开始之前**的时间段，只能靠慢日志表 + 归档。
+
 ---
 
 ## 2. 架构决策
