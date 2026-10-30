@@ -17,6 +17,12 @@
             <option value="60">≥ 60 秒</option>
             <option value="300">≥ 300 秒</option>
         </select>
+        <!-- CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 批量终止事务
+             与「进程状态」的「终止会话」同一套后端端点与权限（sql.process_kill）：
+             事务的 trx_mysql_thread_id 就是 MySQL 连接线程 id（processlist.id），
+             直接喂给现有 kill 实现即可，不需要新接口。 -->
+        <button id="kill_trx" class="btn btn-default" type="button"
+                style="margin-left:8px;">终止事务</button>
     </div>
     <!-- Nav tabs -->
     <ul id="nav-tabs" class="nav nav-tabs" role="tablist">
@@ -103,6 +109,34 @@
             </div>
         </div>
     </div>
+    <!-- CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 终止事务确认框
+         与「进程状态」的 #killComfirm 同款两段式：先展示将要执行的 kill 语句，人点确定才真执行。 -->
+    <div class="modal fade" id="killComfirmTrx">
+        <div class="modal-dialog">
+            <div class="modal-content message_align">
+                <div class="modal-header ">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span
+                            aria-hidden="true">×</span></button>
+                    <h4 class="modal-title text-danger">确定要终止所选事务吗？</h4>
+                </div>
+                <div class="modal-body">
+                    <input type="text" id="request_params_trx" hidden>
+                    <b id="kill_sql_trx"></b>
+                    <p class="text-muted" style="margin-top:10px;font-size:12px;">
+                        终止事务 = KILL 该连接。连接会断开，<b>该连接上未提交的事务由 MySQL 自动回滚</b>。
+                        若该事务正在被其它事务等锁，阻塞会随之解除。
+                    </p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-info" data-dismiss="modal">取消</button>
+                    <button type="button" onclick="kill_trx_session()" class="btn btn-danger"
+                            data-dismiss="modal">确定终止
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- 配置信息确认 -->
     <div class="modal fade" id="killComfirm">
         <div class="modal-dialog">
@@ -430,6 +464,9 @@
         // 等于自相矛盾，正是本次要消除的「查不了 vs 真没有」混淆。
         // 这两个变量由各自的 responseHandler 在每次响应时重置。
         var ddTrxEmptyText = '当前没有符合条件的事务';
+        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— kill 成功后的反馈文案
+        // （终止事务后要刷新列表，而刷新会重画提示条，所以先存下来由 responseHandler 用）
+        var ddTrxPendingMsg = '';
         var ddLockEmptyText = '当前没有锁等待（没有事务被阻塞）';
 
         // CUSTOM-MODIFIED: 2026-10-30 —— 兜底定义 truncateText / formatSqlText
@@ -596,7 +633,11 @@
                     showRefresh: true,                  //是否显示刷新按钮
                     minimumCountColumns: 2,             //最少允许的列数
                     clickToSelect: true,                //是否启用点击选中行
-                    uniqueId: "id",                     //每一行的唯一标识，一般为主键列
+                    // CUSTOM-MODIFIED: 2026-10-30 @ mavis
+                    // 事务行根本没有 id 字段（有的是 trx_id / trx_mysql_thread_id），
+                    // uniqueId 写 "id" 会让 getRowUniqueId() 对所有行都返回 undefined，
+                    // 勾选状态共用同一个 key —— 勾一行可能整表都被勾上。必须用真实唯一字段。
+                    uniqueId: "trx_mysql_thread_id",     //每一行的唯一标识
                     showToggle: true,                   //是否显示详细视图和列表视图的切换按钮
                     showExport: true,
                     exportDataType: "all",
@@ -630,6 +671,12 @@
                         }
                     },
                     columns: [{
+                        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 勾选框（批量终止事务用）
+                        // 写法与上游进程状态表一致（common/static/dbdiagnostic/js/db_info.js）
+                        title: '',
+                        field: 'checkbox',
+                        checkbox: true
+                    }, {
                         title: '事务已持续(秒)',
                         field: 'trx_duration',
                         sortable: true
@@ -754,14 +801,19 @@
                             '按「事务已持续时长」降序' +
                             (limitRows ? ('，最多 ' + limitRows + ' 条') : '') + '。' +
                             '注意：「事务已持续」= 事务开了多久，「当前语句耗时」= 这一条语句跑了多久，两者不是一回事。</span>';
+                        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 优先显示 kill 结果反馈
+                        var ddTrxHead = ddTrxPendingMsg
+                            ? ddTrxPendingMsg
+                            : ('<strong>共 ' + rows.length + ' 个事务。</strong>');
+                        ddTrxPendingMsg = '';
                         if (res.warning) {
                             render_tip('#trx-tip', 'warning',
-                                '<strong>共 ' + rows.length + ' 个事务。</strong>' + scope +
+                                ddTrxHead + scope +
                                 '<br><strong>部分信息不可用：</strong>' + escape_html(res.warning));
                         } else if (rows.length === 0) {
-                            render_tip('#trx-tip', 'info', '<strong>当前没有事务。</strong>' + scope);
+                            render_tip('#trx-tip', 'info', ddTrxHead + scope);
                         } else {
-                            render_tip('#trx-tip', 'info', '<strong>共 ' + rows.length + ' 个事务。</strong>' + scope);
+                            render_tip('#trx-tip', 'info', ddTrxHead + scope);
                         }
                         return { total: rows.length, rows: rows };
                     },
@@ -1112,6 +1164,100 @@
             } else {
                 alert("请先选择要终止的会话")
             }
+        }
+
+        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 「事务信息」tab 批量终止事务
+        //
+        // 为什么不用新后端端点：
+        //   INNODB_TRX.trx_mysql_thread_id 就是 MySQL 的连接线程 id（processlist.id），
+        //   上游 kill 实现拼的就是 "kill <processlist.id>;" ——
+        //   所以直接复用「进程状态」那套 create_kill_session / kill_session 端点，
+        //   权限也沿用同一个 sql.process_kill，不新增权限点。
+        function dd_trx_selected_ids() {
+            var selections = [];
+            try {
+                selections = $("#trx-list").bootstrapTable('getSelections') || [];
+            } catch (e) {
+                selections = [];
+            }
+            var ids = [];
+            for (var i = 0; i < selections.length; i++) {
+                var tid = selections[i]['trx_mysql_thread_id'];
+                // 后端 get_kill_command() 只接受 int，混入非整数会让整批静默失效
+                if (tid === null || tid === undefined || tid === '') { continue; }
+                var num = parseInt(tid, 10);
+                if (!isNaN(num) && num > 0) { ids.push(num); }
+            }
+            return ids;
+        }
+
+        $(function () {
+            $("#kill_trx").click(function () {
+                var ids = dd_trx_selected_ids();
+                if (ids.length === 0) {
+                    alert("请先勾选要终止的事务");
+                    return;
+                }
+                $.ajax({
+                    type: "post",
+                    url: "/db_diagnostic/create_kill_session/",
+                    dataType: "json",
+                    data: {
+                        instance_name: $("#instance_name").val(),
+                        ThreadIDs: JSON.stringify(ids)
+                    },
+                    traditional: true,
+                    success: function (data) {
+                        if (data.status === 0) {
+                            var result = data.data || '';
+                            // 拼不出 kill 语句：连接已不在 processlist，或账号缺 PROCESS 权限。
+                            // 上游进程状态这里会弹一个【空确认框】，用户点确定后执行空 SQL —— 不跟。
+                            if (!result) {
+                                alert("未找到要终止的连接：这些事务可能已经结束，"
+                                    + "或该实例账号缺少 PROCESS 权限，无法读取会话列表。");
+                                return;
+                            }
+                            $("#request_params_trx").val(result);
+                            $("#kill_sql_trx").text(result);
+                            $("#killComfirmTrx").modal();
+                        } else {
+                            alert(data.msg);
+                        }
+                    }
+                });
+            });
+        });
+
+        // 终止事务（确认弹窗里点「确定终止」时调用）
+        function kill_trx_session() {
+            var ids = dd_trx_selected_ids();
+            if (ids.length === 0) {
+                alert("请先勾选要终止的事务");
+                return;
+            }
+            $.ajax({
+                type: "post",
+                url: "/db_diagnostic/kill_session/",
+                dataType: "json",
+                data: {
+                    instance_name: $("#instance_name").val(),
+                    ThreadIDs: JSON.stringify(ids)
+                },
+                traditional: true,
+                success: function (data) {
+                    if (data.status === 0) {
+                        ddTrxPendingMsg = '<strong>已终止 ' + ids.length
+                            + ' 个事务。</strong><span class="text-muted">对应连接已断开，'
+                            + '未提交的事务已由 MySQL 回滚。</span>';
+                    } else {
+                        ddTrxPendingMsg = '<strong>终止失败：</strong>' + escape_html(data.msg);
+                    }
+                },
+                complete: function () {
+                    // 刷新事务列表（会重画提示条，ddTrxPendingMsg 由 responseHandler 取用）
+                    get_trx_list();
+                }
+            });
         }
 
         var allInstances = NaN;

@@ -323,6 +323,158 @@ class TestGetLongTransaction:
 
 
 # ===========================================================================
+# 1c. 「事务信息」tab —— 批量终止会话
+# ===========================================================================
+
+class TestTrxBatchKill:
+    """勾选框 + 「终止事务」按钮
+
+    关键设计：后端零改动 —— INNODB_TRX.trx_mysql_thread_id 就是 MySQL 的连接线程 id
+    （processlist.id），上游 kill 实现拼的就是 "kill <processlist.id>;"，
+    所以直接复用「进程状态」那套 create_kill_session / kill_session 端点。
+    """
+
+    def test_engine_kill_command_works_with_trx_thread_id(self):
+        """事务的 trx_mysql_thread_id 喂给现有 kill 实现，必须能拼出 kill 语句"""
+        engine = _mk_engine()
+        rs = ResultSet()
+        rs.column_list = ["concat('kill ', id, ';')"]
+        rs.column_type = ["VARCHAR"]
+        rs.rows = [("kill 45385501;",)]
+        with patch.object(MysqlEngine, "query") as q:
+            q.return_value = rs
+            sql = engine.get_kill_command([45385501])
+        assert sql == "kill 45385501;"
+        used_sql = q.call_args.args[1]
+        assert "information_schema.processlist" in used_sql
+        assert "45385501" in used_sql
+
+    def test_trx_table_has_checkbox_column(self):
+        """每行最前面要有勾选框"""
+        text = _template_text()
+        body = _extract_function(text, "get_trx_list")
+        assert "checkbox: true" in body
+        # 勾选框必须是第一列：排在第一个数据列（trx_duration）之前
+        cols_at = body.index("columns: [{")
+        cb_at = body.index("checkbox: true", cols_at)
+        first_data_col = body.index("field: 'trx_duration'", cols_at)
+        assert cb_at < first_data_col, "勾选框列不是第一列"
+
+    def test_trx_table_unique_id_fixed(self):
+        """回归锁点：事务行没有 id 字段，uniqueId 写 "id" 会让勾选状态串行
+
+        getRowUniqueId() 对所有行都返回 undefined → 勾选状态共用一个 key →
+        勾一行可能整表都被勾上。
+        """
+        text = _template_text()
+        body = _extract_function(text, "get_trx_list")
+        assert 'uniqueId: "trx_mysql_thread_id"' in body
+        assert 'uniqueId: "id"' not in body
+
+    def test_trx_toolbar_has_kill_button(self):
+        text = _template_text()
+        assert 'id="kill_trx"' in text
+        assert "终止事务" in text
+
+    def test_kill_reuses_existing_endpoints(self):
+        """必须复用现有端点，不新造后端接口"""
+        text = _template_text()
+        assert "/db_diagnostic/create_kill_session/" in text
+        assert "/db_diagnostic/kill_session/" in text
+
+    def test_kill_collects_trx_thread_id(self):
+        text = _template_text()
+        assert "dd_trx_selected_ids" in text
+        assert "trx_mysql_thread_id" in text
+
+    def test_kill_has_confirmation_modal(self):
+        """两段式确认：先看要执行的 kill 语句，再点确定"""
+        text = _template_text()
+        assert 'id="killComfirmTrx"' in text
+        assert 'id="kill_sql_trx"' in text
+        assert "kill_trx_session()" in text
+
+    def test_modal_explains_kill_semantics(self):
+        """弹窗里必须写清「终止事务 = 杀连接 + 未提交事务被回滚」"""
+        text = _template_text()
+        i = text.index('id="killComfirmTrx"')
+        block = text[i:i + 2200]
+        assert "KILL" in block
+        assert "回滚" in block
+
+    def test_empty_kill_sql_is_not_shown_as_blank_confirm(self):
+        """拼不出 kill 语句时不能弹空确认框（上游进程状态有这个坑）"""
+        text = _template_text()
+        assert "未找到要终止的连接" in text
+
+    def test_view_create_kill_session_accepts_trx_thread_id(self):
+        """视图层：create_kill_session 收到事务线程号要能正常返回 kill 语句"""
+        instance = _mk_instance("dd_trxkill_inst")
+        superuser = _mk_superuser("dd_trxkill_admin")
+        client = Client()
+        client.force_login(superuser)
+
+        fake_engine = type("E", (), {})()
+        fake_engine.get_kill_command = lambda ids: "".join(
+            "kill %d;" % i for i in ids
+        )
+
+        with patch("sql.db_diagnostic.get_engine", return_value=fake_engine):
+            with patch("sql.db_diagnostic.user_instances") as ui:
+                ui.return_value.get.return_value = instance
+                resp = client.post(
+                    "/db_diagnostic/create_kill_session/",
+                    {
+                        "instance_name": instance.instance_name,
+                        "ThreadIDs": "[45385501]",
+                    },
+                )
+
+        body = resp.json()
+        assert body["status"] == 0
+        assert body["data"] == "kill 45385501;"
+
+    def test_view_kill_session_executes_for_trx_thread_id(self):
+        """视图层：kill_session 收到事务线程号要真的去调 engine.kill()"""
+        instance = _mk_instance("dd_trxkill_inst2")
+        superuser = _mk_superuser("dd_trxkill_admin2")
+        client = Client()
+        client.force_login(superuser)
+
+        killed = {}
+
+        def fake_kill(ids):
+            killed["ids"] = ids
+            return ResultSet()
+
+        fake_engine = type("E", (), {})()
+        fake_engine.kill = fake_kill
+
+        with patch("sql.db_diagnostic.get_engine", return_value=fake_engine):
+            with patch("sql.db_diagnostic.user_instances") as ui:
+                ui.return_value.get.return_value = instance
+                resp = client.post(
+                    "/db_diagnostic/kill_session/",
+                    {
+                        "instance_name": instance.instance_name,
+                        "ThreadIDs": "[45385501]",
+                    },
+                )
+
+        assert resp.json()["status"] == 0
+        assert killed["ids"] == [45385501]
+
+    def test_kill_button_uses_process_kill_permission(self):
+        """权限沿用 sql.process_kill，不新增权限点"""
+        import sql.db_diagnostic as dd
+
+        src = io.open(dd.__file__, encoding="utf-8").read()
+        assert 'permission_required("sql.process_kill"' in src
+        # 没有新增 kill 端点
+        assert "kill_trx_session" not in src
+
+
+# ===========================================================================
 # 1b. 引擎层 —— INNODB_TRX 列清单探测
 # ===========================================================================
 
