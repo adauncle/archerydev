@@ -302,7 +302,143 @@ data_lock_waits 行数 = ((0,),)                   ← 无残留锁等待
 
 ---
 
-## 7. 关联
+## 7. 110 prod 发布记录（2026-10-30）
+
+**授权**：产品负责人在对话中明确指示「仅发布这次修复到110prod」→ 只发本次会话管理修复，
+**不含** Phase 1~3 的 RaccoonX 巡检扩展。
+
+### 7.1 发布范围
+
+| 文件 | 说明 |
+|------|------|
+| `sql/engines/mysql.py` | 长事务口径重写 + `held_locks()` + `processlist()` None 防护 |
+| `sql/db_diagnostic.py` | `_friendly_error()` / `_safe_held_locks()` + 视图返回体 |
+| `sql/templates/dbdiagnostic.html` | 兜底定义 + 提示条 + 空态文案 + 持有锁子表 + 列标题 |
+
+**未发布**：`sql/extensions/sql_inspect/`（Phase 1~3）、migration、cronier、RaccoonX 本体 —— 均**未**推送到 110 prod
+（发布后核查：`/dbdata/archery_v114_c9236a0/sql/extensions/sql_inspect` 不存在 ✅）
+
+### 7.2 发布前必做检查（避免覆盖生产本地 patch）
+
+110 prod 是「v1.14.0 + 6 个 MR patch」的 scp 部署，**不是 git 仓库**。整文件覆盖前先逐字节比对：
+
+```
+git show HEAD~1:sql/engines/mysql.py         vs  110prod  →  完全一致
+git show HEAD~1:sql/db_diagnostic.py          vs  110prod  →  完全一致
+git show HEAD~1:sql/templates/dbdiagnostic.html vs 110prod  →  完全一致
+```
+
+→ 三个文件在生产上**没有任何本地改动**，整文件覆盖安全。
+
+### 7.3 备份（回滚用）
+
+```
+/backup/dbdiag_fix_20261030/sql/engines/mysql.py            e3ce3110e3f8907fa1fe9c02d7138597
+/backup/dbdiag_fix_20261030/sql_diagnostic.py                f4584bec2e71871ae0dc1269b1f67bab
+/backup/dbdiag_fix_20261030/sql/templates/dbdiagnostic.html  7ed02496cc7ecf8096d9288a73890b18
+```
+
+### 7.4 部署与重启
+
+| 步骤 | 结果 |
+|------|------|
+| scp 三个文件 + md5 双向校验 | 三个全部 `MD5 MATCH` |
+| `py_compile`（Python **3.9.10** 兼容性） | OK |
+| `manage.py check` | `System check identified no issues` |
+| 模板编译 `get_template('dbdiagnostic.html')` | OK, len=72366 |
+| 属主对齐回 `archery:archery` | ✅ |
+| `systemctl restart archery-v114-gunicorn` | active，4 个新 worker（qcluster 未重启，本次未改异步任务代码） |
+
+> **静态文件不需要 collectstatic** —— 模板自带 `truncateText` / `formatSqlText` 兜底定义，
+> 上游版和改造版 `db_info.js` 都能跑，生产 collectstatic 一行未动。
+
+### 7.5 生产只读验证（不造任何数据）
+
+**权限全景**（逐实例只读探测）：110 prod 的业务实例**全部是 MySQL 8.0.x**（8.0.22 / 8.0.24 / 8.0.40 / 8.0.43）
+→ 全部走 8.0 分支；除 `AI` 实例外，其余实例的 `data_locks` / `data_lock_waits` / `events_statements_history` 均可读。
+
+**端点实测**：
+
+```
+实例 'ETC-本地查询'
+  /db_diagnostic/process/      http=200 status=0 rows=10          ← 进程状态无回归
+  /db_diagnostic/innodb_trx/   http=200 status=0 rows=0
+  /db_diagnostic/trxandlocks/  http=200 status=0 rows=0 held_locks=0 stats={'wait_count':0,'held_lock_count':0}
+
+实例 'AI'（账号缺 PROCESS + performance_schema 权限）
+  /db_diagnostic/process/      http=200 status=0 rows=1
+  /db_diagnostic/innodb_trx/   http=200 status=1
+     msg=该实例的账号缺少 PROCESS 权限，无法查看事务 / 锁信息。请 DBA 执行：GRANT PROCESS ON *.* TO '用户名'@'主机';（MySQL 原始报错：(1227, …)）
+  /db_diagnostic/trxandlocks/  http=200 status=1
+     msg=该实例的账号权限不足，无法读取所需的系统视图（INNODB_TRX 需要 PROCESS 权限；锁明细与 SQL 文本需要 performance_schema 的 SELECT 权限）。…
+```
+
+→ **修复前**：两个 tab 一律返回 38 字节 `{"status":0,"msg":"ok","rows":[]}`，页面上是「没有找到数据」
+→ **修复后**：要么真实数据，要么**红色可执行提示**，不再有「查不了伪装成没数据」。
+
+### 7.6 生产环境上的 A/B 对照实证（同一时刻、同一实例、同一份数据）
+
+```
+实例 'prod core for etc变更'（INNODB_TRX 总数约 17）
+  -- 所有运行中事务的持续时长 --
+     dur=0  command=Sleep  p.time=0      ← 大批瞬时事务
+     ...
+  -- 旧口径 (COMMAND='Sleep' AND p.time>3) --  行数=0
+  -- 新口径 (事务持续>3秒, 不限 COMMAND)  --  行数=1
+       dur=5 command=Sleep thread=0 user=hly_flowcenter_rw
+```
+
+**那个事务实际持续了 5 秒，但连接刚进 Sleep、`p.time` 归零 → 旧口径漏报，新口径抓到了。**
+生产真实数据上直接复现了根因 B 的第 ② 点，并证明**新口径是旧口径的严格超集**。
+
+### 7.7 端点实抓真实长事务
+
+对 `prod core for etc变更` 连打 15 次 `/db_diagnostic/innodb_trx/`：
+
+```
+#01..#07  http=200 bytes=38    status=0 rows=0
+#08       http=200 bytes=1493  status=0 rows=1
+             dur=4 command=Query thread=4 user=hly_accesscard_rw db=hly_accesscard
+             info=select org_id from hly_usercenter.accesscard_orgaccount where hly_id i…
+             trx_operation_state=starting index read
+#09..#15  http=200 bytes=38    status=0 rows=0
+```
+
+→ **`command=Query` 型长事务**（旧口径 100% 漏报的那一类）在生产上被真实抓到并返回。
+
+### 7.8 预期管理（重要）
+
+生产业务以**瞬时事务**为主（实测大量 `dur=0`），持续超过 3 秒的事务偶发（15 次里命中 1 次）。
+所以「事务信息」tab **大多数时候仍然是空的** —— 但这已经是**正确的空态**：
+蓝色提示条写明「当前没有长事务。口径：事务状态 RUNNING 且已持续超过 3 秒…」，
+而不再是旧版那种「查不出来也显示没有数据」的 38 字节空表。
+
+### 7.9 发布后健康检查
+
+```
+服务：archery-v114-gunicorn active / archery-v114-qcluster active
+探活：/login/ 200、/index/ 302（未登录跳登录，正常）、/dbdiagnostic/ 302
+重启后新增 ERROR：仅 AI 实例预期的 1227 / 1142（引擎 warning，视图已友好化处理），无其它错误
+访问日志：15 次 POST /db_diagnostic/innodb_trx/ → 200
+最终 md5：与仓库版本逐字节一致
+临时文件：已全部清理
+```
+
+### 7.10 回滚方式
+
+```bash
+R=/dbdata/archery_v114_c9236a0
+B=/backup/dbdiag_fix_20261030
+cp -p "$B/sql/engines/mysql.py"            "$R/sql/engines/mysql.py"
+cp -p "$B/sql_diagnostic.py"                "$R/sql/db_diagnostic.py"
+cp -p "$B/sql/templates/dbdiagnostic.html" "$R/sql/templates/dbdiagnostic.html"
+chown archery:archery "$R/sql/engines/mysql.py" "$R/sql/db_diagnostic.py" "$R/sql/templates/dbdiagnostic.html"
+systemctl restart archery-v114-gunicorn
+```
+
+---
+
+## 8. 关联
 
 - 上游源码位置：
   - `sql/engines/mysql.py:1104` `trxandlocks()` / `:1167` `get_long_transaction()` / `:1030` `processlist()`
