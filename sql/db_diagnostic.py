@@ -1,3 +1,10 @@
+## CUSTOM-MODIFIED: 会话管理「事务信息 / 锁信息」展示逻辑修复 @ 2026-10-30 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-30_db-diagnostic-trx-lock-display-fix.md
+##
+## 影响视图:
+##   - trxandlocks()  锁等待之外补「当前已持有的锁」(held_locks) + 统计 + 降级 warning
+##   - innodb_trx()   透传引擎层 warning, 错误走 _friendly_error() 友好化
+##   - _friendly_error()  新增: MySQL 原始报错 -> DBA 可直接行动的中文提示
 import logging
 import traceback
 import MySQLdb
@@ -14,6 +21,57 @@ from sql.utils.resource_group import user_instances
 from .models import Instance
 
 logger = logging.getLogger("default")
+
+
+## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增
+def _friendly_error(msg):
+    """把 MySQL 原始报错翻译成 DBA 能直接行动的中文提示
+
+    上游直接把 (1142, "SELECT command denied to user ...") 之类丢给前端，
+    用户分不清「没数据」和「没权限查不到」，也不知道该去补哪个权限。
+    """
+    if not msg:
+        return "查询失败，未返回错误详情"
+    low = str(msg).lower()
+    if "process privilege" in low or "super privilege" in low:
+        return (
+            "该实例的账号缺少 PROCESS 权限，无法查看事务 / 锁信息。"
+            "请 DBA 执行：GRANT PROCESS ON *.* TO '用户名'@'主机';"
+            "（MySQL 原始报错：{}）".format(msg)
+        )
+    if "command denied" in low or "access denied" in low:
+        return (
+            "该实例的账号权限不足，无法读取所需的系统视图"
+            "（INNODB_TRX 需要 PROCESS 权限；锁明细与 SQL 文本需要 performance_schema 的 SELECT 权限）。"
+            "请 DBA 补齐对应权限后再看本页。（MySQL 原始报错：{}）".format(msg)
+        )
+    return str(msg)
+
+
+## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增
+def _safe_held_locks(query_engine):
+    """取「当前已持有的锁」，失败只降级不阻断主流程
+
+    返回: (held_locks_list, warning)
+    """
+    getter = getattr(query_engine, "held_locks", None)
+    if not callable(getter):
+        return [], ""
+    try:
+        res = getter()
+    except Exception as e:  # noqa: BLE001 —— 降级优先于报错
+        return [], "读取「当前已持有的锁」失败：{}".format(e)
+    if res is None:
+        return [], ""
+    if getattr(res, "error", None):
+        return [], (
+            "「当前已持有的锁」不可用：读取失败"
+            "（该实例账号可能缺少 PROCESS / performance_schema 的 SELECT 权限）：{}".format(res.error)
+        )
+    try:
+        return res.to_dict(), ""
+    except Exception as e:  # noqa: BLE001
+        return [], "「当前已持有的锁」解析失败：{}".format(e)
 
 
 # 问题诊断--进程列表
@@ -183,8 +241,20 @@ def trxandlocks(request):
     if not query_result.error:
         trxandlocks = query_result.to_dict()
         result = {"status": 0, "msg": "ok", "rows": trxandlocks}
+        # CUSTOM-MODIFIED: 2026-10-30 —— 补「当前已持有的锁」
+        # 上游只查锁等待(data_lock_waits 的 INNER JOIN)，没有等待时必然 0 行
+        # → 页面永远「没有找到数据」，用户既看不到实例上实际持有的锁，
+        #   也无法区分「当前无阻塞」与「查不出来」。
+        held_locks, held_warning = _safe_held_locks(query_engine)
+        result["held_locks"] = held_locks
+        result["stats"] = {
+            "wait_count": len(trxandlocks),
+            "held_lock_count": len(held_locks),
+        }
+        if held_warning:
+            result["warning"] = held_warning
     else:
-        result = {"status": 1, "msg": query_result.error}
+        result = {"status": 1, "msg": _friendly_error(query_result.error)}
 
     # 返回查询结果
     return HttpResponse(
@@ -218,8 +288,13 @@ def innodb_trx(request):
     if not query_result.error:
         trx = query_result.to_dict()
         result = {"status": 0, "msg": "ok", "rows": trx}
+        # CUSTOM-MODIFIED: 2026-10-30 —— 透传引擎层降级 warning
+        # （SQL 文本明细读不到时不让整张长事务表查不出来）
+        warning = getattr(query_result, "warning", None)
+        if warning:
+            result["warning"] = warning
     else:
-        result = {"status": 1, "msg": query_result.error}
+        result = {"status": 1, "msg": _friendly_error(query_result.error)}
 
     # 返回查询结果
     return HttpResponse(

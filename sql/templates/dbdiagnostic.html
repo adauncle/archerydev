@@ -59,15 +59,35 @@
         </div>
         <!-- 事务信息的表格-->
         <div id="trx" role="tabpanel" class="tab-pane fade table-responsive">
+            <!-- CUSTOM-MODIFIED: 2026-10-30 —— 提示条：区分「真没有数据」/「查不了」/「部分降级」 -->
+            <div id="trx-tip" class="alert" style="display:none;margin-bottom:12px;"></div>
             <table id="trx-list" data-toggle="table" class="table table-hover"
                    style="table-layout:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
             </table>
         </div>
         <!-- 锁信息的表格-->
         <div id="trxandlocks" role="tabpanel" class="tab-pane fade table-responsive">
+            <!-- CUSTOM-MODIFIED: 2026-10-30 —— 同上 -->
+            <div id="trxandlocks-tip" class="alert" style="display:none;margin-bottom:12px;"></div>
             <table id="trxandlocks-list" data-toggle="table" class="table table-hover"
                    style="table-layout:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
             </table>
+            <!-- CUSTOM-MODIFIED: 2026-10-30 —— 「当前已持有的锁」子表
+                 上面的锁等待表只覆盖「有事务在等锁」；没有阻塞时这张表依然有内容 -->
+            <div id="held-locks-block" style="display:none;margin-top:20px;">
+                <h4 style="margin-bottom:4px;">当前已持有的锁
+                    <small id="held-locks-count" class="text-muted"></small>
+                </h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:8px;">
+                    上表只展示「有事务在等锁」的情况；这张表是实例上当前实际持有的锁，
+                    没有阻塞时这里依然有内容。
+                </p>
+                <div class="table-responsive">
+                    <table id="held-locks-list" class="table table-hover"
+                           style="table-layout:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    </table>
+                </div>
+            </div>
         </div>
     </div>
     <!-- 配置信息确认 -->
@@ -390,10 +410,145 @@
             }
         }
 
+        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 两个 tab 的空态文案
+        // 查询失败时不能还写「当前没有长事务」—— 红色错误条下面挂一句「没有数据」
+        // 等于自相矛盾，正是本次要消除的「查不了 vs 真没有」混淆。
+        // 这两个变量由各自的 responseHandler 在每次响应时重置。
+        var ddTrxEmptyText = '当前没有符合条件的长事务';
+        var ddLockEmptyText = '当前没有锁等待（没有事务被阻塞）';
+
+        // CUSTOM-MODIFIED: 2026-10-30 —— 兜底定义 truncateText / formatSqlText
+        //
+        // 为什么必须有：服务器上实际跑的 db_info.js（上游版本）里【没有】这两个函数，
+        // 它自己的 mysql/doris 等列 formatter 用的是内联的 value.substr(0, 20) 截断；
+        // 而本模板的「事务信息」tab 用 truncateText 截断 info 列、
+        // 两个 tab 的 detailFormatter 用 formatSqlText 美化 SQL。
+        // 函数缺失时 formatter 抛 ReferenceError
+        // → bootstrap-table 的 initRow 中断 → 整张表渲染不出来
+        // → 页面只显示「没有找到数据」，跟「真的没数据」长得一模一样。
+        //
+        // 这个坑让上游「事务信息」tab 无论有没有数据都显示为空（比 SQL 过滤更早的一道死结）。
+        // 这里用「存在才保留、不存在才补」的写法，两个版本都能跑。
+        if (typeof window.truncateText === 'undefined') {
+            window.truncateText = function (value, maxLength) {
+                if (value === null || value === undefined) { return ''; }
+                value = String(value);
+                if (value.length > maxLength) {
+                    return value.substr(0, maxLength) + '...';
+                }
+                return value;
+            };
+        }
+        if (typeof window.formatSqlText === 'undefined') {
+            window.formatSqlText = function (value) {
+                if (value === null || value === undefined) { return ''; }
+                var sql = String(value);
+                if (window.sqlFormatter && typeof window.sqlFormatter.format === 'function') {
+                    try {
+                        sql = window.sqlFormatter.format(sql);
+                    } catch (e) {
+                        // sql-formatter 解析不了就原样返回，不能让整个表挂掉
+                        sql = String(value);
+                    }
+                }
+                sql = sql.replace(/\r\n/g, "<br>");
+                sql = sql.replace(/\n/g, "<br>");
+                sql = sql.replace(/\s/g, "&nbsp;");
+                return sql;
+            };
+        }
+
+        // CUSTOM-MODIFIED: 2026-10-30 —— 提示条渲染
+        // level: info=正常/真没有数据, danger=查不了, warning=部分降级
+        function render_tip(selector, level, html) {
+            var $el = $(selector);
+            if (!html) {
+                $el.hide().empty();
+                return;
+            }
+            $el.removeClass('alert-info alert-danger alert-warning')
+                .addClass('alert-' + level)
+                .html(html)
+                .show();
+        }
+
+        // CUSTOM-MODIFIED: 2026-10-30 —— 服务端文本转义（错误信息里含 MySQL 原文）
+        function escape_html(s) {
+            if (s === null || s === undefined) { return ''; }
+            return String(s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        // CUSTOM-MODIFIED: 2026-10-30 —— 渲染「当前已持有的锁」子表
+        function render_held_locks(res) {
+            var $block = $('#held-locks-block');
+            var $table = $('#held-locks-list');
+            var held = (res && res.held_locks) ? res.held_locks : [];
+            if (!held.length) {
+                $block.hide();
+                return;
+            }
+            $block.show();
+            $('#held-locks-count').text('（共 ' + held.length + ' 条）');
+            if ($table.data('bootstrap.table')) {
+                $table.bootstrapTable('destroy');
+            }
+            $table.bootstrapTable({
+                // ★ 必须把数据交给 bootstrap-table：只给 columns 的话表格初始化时是空的，
+                //   会渲染成「当前没有已持有的锁」，看起来像真的没锁
+                data: held,
+                escape: true,
+                striped: true,
+                cache: false,
+                pagination: true,
+                sortable: false,
+                sidePagination: 'client',
+                pageNumber: 1,
+                pageSize: 20,
+                pageList: [20, 50, 100],
+                search: true,
+                strictSearch: false,
+                showColumns: true,
+                showRefresh: false,
+                minimumCountColumns: 2,
+                clickToSelect: true,
+                showToggle: false,
+                showExport: true,
+                exportDataType: 'all',
+                cardView: false,
+                detailView: false,
+                locale: 'zh-CN',
+                columns: [
+                    { title: '库', field: '锁的库' },
+                    { title: '表', field: '锁的表' },
+                    { title: '索引', field: '锁的索引' },
+                    { title: '锁类型', field: '锁类型' },
+                    { title: '锁模式', field: '锁模式' },
+                    { title: '锁状态', field: '锁状态' },
+                    { title: '锁定数据', field: '锁定的数据' },
+                    { title: '事务ID', field: '事务ID' },
+                    { title: '事务开始时间', field: '事务开始时间' },
+                    { title: '事务状态', field: '事务状态' },
+                    { title: '事务线程ID', field: '事务线程ID' }
+                ],
+                responseHandler: function (r) {
+                    var rows = r || [];
+                    return { total: rows.length, rows: rows };
+                },
+                formatNoMatches: function () {
+                    return '<span class="text-muted">当前没有已持有的锁</span>';
+                }
+            });
+        }
+
         // 问题诊断--事务列表
         function get_trx_list() {
             $("#command-div").hide();
             $("#process-toolbar").hide();
+            render_tip('#trx-tip', 'info', '');
             if ($("#instance_name").val()) {
                 //初始化table
                 $('#trx-list').bootstrapTable('destroy').bootstrapTable({
@@ -441,16 +596,23 @@
                         }
                     },
                     columns: [{
-                        title: 'trx_started',
+                        title: '事务开始时间 (trx_started)',
                         field: 'trx_started',
                         sortable: true
                     }, {
-                        title: 'trx_idle_time',
-                        field: 'trx_idle_time',
+                        title: '事务已持续(秒) (trx_duration)',
+                        field: 'trx_duration',
                         sortable: true
                     }, {
-                        title: 'trx_state',
+                        title: '事务状态 (trx_state)',
                         field: 'trx_state',
+                        sortable: true
+                    }, {
+                        title: '连接状态 (command)',
+                        field: 'command'
+                    }, {
+                        title: '连接已持续(秒) (thread_time)',
+                        field: 'thread_time',
                         sortable: true
                     }, {
                         title: 'user',
@@ -462,30 +624,26 @@
                         title: 'db',
                         field: 'db'
                     }, {
-                        title: 'trx_mysql_thread_id',
+                        title: '线程ID (trx_mysql_thread_id)',
                         field: 'trx_mysql_thread_id',
                     }, {
-                        title: 'trx_operation_state',
+                        title: '操作状态 (trx_operation_state)',
                         field: 'trx_operation_state'
                     }, {
-                        title: 'trx_tables_locked',
+                        title: '锁定的表数',
                         field: 'trx_tables_locked',
                     }, {
-                        title: 'trx_rows_locked',
+                        title: '锁定的行数',
                         field: 'trx_rows_locked',
                     }, {
-                        title: 'trx_rows_modified',
+                        title: '修改的行数',
                         field: 'trx_rows_modified',
                     }, {
-                        title: 'trx_is_read_only',
+                        title: '只读事务',
                         field: 'trx_is_read_only'
                     }, {
-                        title: 'trx_isolation_level',
+                        title: '隔离级别',
                         field: 'trx_isolation_level'
-                    }, {
-                        title: 'thread_time',
-                        field: 'thread_time',
-                        sortable: true
                     }, {
                         title: 'info',
                         field: 'info',
@@ -497,9 +655,44 @@
                         field: 'info',
                         visible: false // 默认不显示
                     }],
+                    // CUSTOM-MODIFIED: 2026-10-30 —— status 判断必须放这里
+                    // （onLoadSuccess 收到的是本 responseHandler 的输出，不是原始响应）
+                    responseHandler: function (res) {
+                        if (!res) {
+                            render_tip('#trx-tip', 'danger', '<strong>查询失败：</strong>后端没有返回数据');
+                            return { total: 0, rows: [] };
+                        }
+                        if (res.status !== 0) {
+                            ddTrxEmptyText = '（查询失败，未取到数据 —— 详见上方红色提示）';
+                            render_tip('#trx-tip', 'danger',
+                                '<strong>查询失败：</strong>' + escape_html(res.msg) +
+                                '<br><span class="text-muted">这不是「没有数据」，而是没查到。请按提示补权限或检查实例连通性。</span>');
+                            return { total: 0, rows: [] };
+                        }
+                        ddTrxEmptyText = '当前没有符合条件的长事务';
+                        var rows = res.rows || [];
+                        var scope = '<span class="text-muted">口径：事务状态 RUNNING 且已持续超过 3 秒；' +
+                            '连接状态包含「执行中 Query」与「空闲 Sleep」两类。</span>';
+                        if (res.warning) {
+                            render_tip('#trx-tip', 'warning',
+                                '<strong>共 ' + rows.length + ' 个长事务。</strong>' + scope +
+                                '<br><strong>部分信息不可用：</strong>' + escape_html(res.warning));
+                        } else if (rows.length === 0) {
+                            render_tip('#trx-tip', 'info', '<strong>当前没有长事务。</strong>' + scope);
+                        } else {
+                            render_tip('#trx-tip', 'info', '<strong>共 ' + rows.length + ' 个长事务。</strong>' + scope);
+                        }
+                        return { total: rows.length, rows: rows };
+                    },
+                    formatNoMatches: function () {
+                        return '<span class="text-muted">' + ddTrxEmptyText + '</span>';
+                    },
                     onLoadSuccess: function (data) {
-                        if (data.status !== 0) {
-                            alert("数据加载失败！" + data.msg);
+                        // CUSTOM-MODIFIED: 2026-10-30 —— status 已在 responseHandler 里处理，
+                        // 这里改成对「未知 status」兜底，不再用 alert 弹窗
+                        if (data && data.status !== undefined && data.status !== 0) {
+                            render_tip('#trx-tip', 'danger',
+                                '<strong>查询失败：</strong>' + escape_html(data.msg));
                         }
                     },
                     onLoadError: onLoadErrorCallback,
@@ -629,6 +822,8 @@
         function get_trxandlocks_list() {
             $("#command-div").hide();
             $("#process-toolbar").hide();
+            render_tip('#trxandlocks-tip', 'info', '');
+            $('#held-locks-block').hide();
             if ($("#instance_name").val()) {
                 //初始化table
                 $('#trxandlocks-list').bootstrapTable('destroy').bootstrapTable({
@@ -640,8 +835,8 @@
                     cache: false,                       //是否使用缓存，默认为true，所以一般情况下需要设置一下这个属性（*）
                     pagination: true,                   //是否显示分页（*）
                     sortable: true,                     //是否启用排序
-                    sortName: 'total_size',
-                    sortOrder: "desc",                   //排序方式
+                    // CUSTOM-MODIFIED: 2026-10-30 —— 删掉 sortName:'total_size' / sortOrder:'desc'
+                    // 这是从 Top表空间 那张表复制过来的残留字段，锁等待表里根本没有 total_size 列
                     sidePagination: "client",           //分页方式：client客户端分页，server服务端分页（*）
                     pageNumber: 1,                      //初始化加载第一页，默认第一页,并记录
                     pageSize: 30,                     //每页的记录行数（*）
@@ -669,9 +864,50 @@
                         }
                     },
                     columns: lockListColumns,
+                    // CUSTOM-MODIFIED: 2026-10-30 —— status 判断必须放这里
+                    // （onLoadSuccess 收到的是本 responseHandler 的输出，不是原始响应）
+                    responseHandler: function (res) {
+                        render_held_locks(res);
+                        if (!res) {
+                            render_tip('#trxandlocks-tip', 'danger', '<strong>查询失败：</strong>后端没有返回数据');
+                            return { total: 0, rows: [] };
+                        }
+                        if (res.status !== 0) {
+                            ddLockEmptyText = '（查询失败，未取到数据 —— 详见上方红色提示）';
+                            render_tip('#trxandlocks-tip', 'danger',
+                                '<strong>查询失败：</strong>' + escape_html(res.msg) +
+                                '<br><span class="text-muted">这不是「没有数据」，而是没查到。请按提示补权限或检查实例连通性。</span>');
+                            return { total: 0, rows: [] };
+                        }
+                        ddLockEmptyText = '当前没有锁等待（没有事务被阻塞）';
+                        var rows = res.rows || [];
+                        var stats = res.stats || {};
+                        var heldCount = stats.held_lock_count || 0;
+                        var scope = '<span class="text-muted">上表口径：只展示「有事务在等锁」的锁等待关系；' +
+                            '下方「当前已持有的锁」表是实例上实际持有的锁，没有阻塞时依然有内容。</span>';
+                        if (res.warning) {
+                            render_tip('#trxandlocks-tip', 'warning',
+                                '<strong>当前锁等待 ' + rows.length + ' 条，已持有锁 ' + heldCount + ' 条。</strong>' + scope +
+                                '<br><strong>部分信息不可用：</strong>' + escape_html(res.warning));
+                        } else if (rows.length === 0) {
+                            render_tip('#trxandlocks-tip', 'info',
+                                '<strong>当前没有锁等待（没有事务被阻塞）。</strong>' +
+                                '<span class="text-muted">已持有锁 ' + heldCount + ' 条，见下方表格。</span>' + scope);
+                        } else {
+                            render_tip('#trxandlocks-tip', 'info',
+                                '<strong>当前锁等待 ' + rows.length + ' 条，已持有锁 ' + heldCount + ' 条。</strong>' + scope);
+                        }
+                        return { total: rows.length, rows: rows };
+                    },
+                    formatNoMatches: function () {
+                        return '<span class="text-muted">' + ddLockEmptyText + '</span>';
+                    },
                     onLoadSuccess: function (data) {
-                        if (data.status !== 0) {
-                            alert("数据加载失败！" + data.msg);
+                        // CUSTOM-MODIFIED: 2026-10-30 —— status 已在 responseHandler 里处理，
+                        // 这里改成对「未知 status」兜底，不再用 alert 弹窗
+                        if (data && data.status !== undefined && data.status !== 0) {
+                            render_tip('#trxandlocks-tip', 'danger',
+                                '<strong>查询失败：</strong>' + escape_html(data.msg));
                         }
                     },
                     onLoadError: onLoadErrorCallback,

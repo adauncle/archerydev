@@ -1,4 +1,14 @@
 # -*- coding: UTF-8 -*-
+## CUSTOM-MODIFIED: 会话管理「事务信息 / 锁信息」展示逻辑修复 @ 2026-10-30 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-30_db-diagnostic-trx-lock-display-fix.md
+##
+## 影响方法:
+##   - get_long_transaction()  重写: 去掉 COMMAND='Sleep' 限制、过滤口径改成「事务已持续秒数」、
+##                              info 子查询拆成独立查询单独降级
+##   - held_locks()           新增: 查「当前已持有的锁」(上游只查锁等待, 无等待时必然 0 行)
+##   - _get_thread_sql_texts() 新增: 单独取线程最近 SQL 文本, performance_schema 无权限时不阻断主表
+##
+## 背景: 生产上「事务信息」「锁信息」两个 tab 恒空表, 且无法区分「真没有数据」与「没权限查不到」。
 import logging
 import traceback
 import MySQLdb
@@ -1017,6 +1027,12 @@ class MysqlEngine(EngineBase):
     ):
         """获取连接信息"""
         # escape
+        # CUSTOM-MODIFIED: 2026-10-30 @ mavis —— None 防护
+        # 上游这里直接 escape_string(command_type)，command_type 缺失时
+        # pymysql.escape_string(None) 抛 AttributeError -> 整个「进程状态」tab 500。
+        # 浏览器正常会带这个参数，但手工构造请求就会踩到；这里兜一层。
+        if command_type is None:
+            command_type = ""
         command_type = self.escape_string(command_type)
         if not command_type:
             command_type = "Query"
@@ -1164,36 +1180,163 @@ class MysqlEngine(EngineBase):
 
         return self.query("information_schema", sql)
 
+    ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 长事务恒空表修复
+    # 上游原实现有三个缺陷，导致生产上「事务信息」tab 永远显示「没有找到数据」：
+    #   1) 过滤条件 p.COMMAND = 'Sleep' 把「正在执行语句」的长事务整体排除 ——
+    #      而 DBA 最该看的恰恰是这批（一条跑了几分钟的慢 SQL 正卡着行锁，别人全在等它）；
+    #   2) 过滤条件 p.time 不是「事务已持续多久」，而是 information_schema.PROCESSLIST.time
+    #      「连接处于当前状态的秒数」：Sleep 时=空闲秒数。长事务刚跑完一条语句进入 Sleep，
+    #      p.time 立刻归零 → 长事务漏报；
+    #   3) info 子查询硬编码在主 SQL 里（performance_schema.events_statements_history），
+    #      账号缺 performance_schema 的 SELECT 权限时整条 SQL 报 1142，
+    #      主查询本来能出的数据也一起没了（权限问题伪装成「没数据」）。
+    #
+    # 修法：按「事务已持续秒数」过滤、去掉 COMMAND 限制、info 拆成独立查询单独降级。
+    #
+    # 口径（2026-10-30 起）：
+    #   - 事务状态 = RUNNING
+    #   - 事务已持续秒数 trx_duration > thread_time
+    #   - 不区分连接当前是「执行中(Query)」还是「空闲(Sleep)」—— 两种都算长事务
     def get_long_transaction(self, thread_time=3):
-        """获取长事务"""
-        sql = """select trx.trx_started,
-        trx.trx_state,
-        trx.trx_operation_state,
-        trx.trx_mysql_thread_id,
-        trx.trx_tables_locked,
-        trx.trx_rows_locked,
-        trx.trx_rows_modified,
-        trx.trx_is_read_only,
-        trx.trx_isolation_level,
-        p.user,
-        p.host,
-        p.db,
-        TO_SECONDS(NOW()) - TO_SECONDS(trx.trx_started) trx_idle_time,
-        p.time thread_time,
-        IFNULL((SELECT
-        GROUP_CONCAT(t1.sql_text order by t1.TIMER_START desc SEPARATOR ';
-        ')
+        """获取长事务
+
+        返回列:
+            trx_started / trx_duration / trx_state / trx_operation_state /
+            trx_mysql_thread_id / trx_tables_locked / trx_rows_locked / trx_rows_modified /
+            trx_is_read_only / trx_isolation_level / user / host / db /
+            command / thread_time / info
+        """
+        core_sql = """
+        SELECT
+            trx.trx_started,
+            TIMESTAMPDIFF(SECOND, trx.trx_started, NOW()) AS trx_duration,
+            trx.trx_state,
+            trx.trx_operation_state,
+            trx.trx_mysql_thread_id,
+            trx.trx_tables_locked,
+            trx.trx_rows_locked,
+            trx.trx_rows_modified,
+            trx.trx_is_read_only,
+            trx.trx_isolation_level,
+            p.user,
+            p.host,
+            p.db,
+            p.command,
+            p.time AS thread_time
+        FROM information_schema.INNODB_TRX trx
+        LEFT JOIN information_schema.PROCESSLIST p
+            ON trx.trx_mysql_thread_id = p.id
+        WHERE trx.trx_state = 'RUNNING'
+          AND TIMESTAMPDIFF(SECOND, trx.trx_started, NOW()) > {}
+        ORDER BY trx_duration DESC;""".format(
+            int(thread_time)
+        )
+
+        core_result = self.query("information_schema", core_sql)
+        if core_result.error:
+            # 主查询失败（典型：账号缺 PROCESS 权限）→ 原样透出，视图层做友好化
+            return core_result
+
+        rows = core_result.to_dict()
+        info_map, info_warning = self._get_thread_sql_texts(
+            [r.get("trx_mysql_thread_id") for r in rows]
+        )
+        for r in rows:
+            tid = r.get("trx_mysql_thread_id")
+            r["info"] = info_map.get(tid, "") if tid is not None else ""
+
+        result = ResultSet(
+            full_sql=core_sql,
+            rows=rows,
+            column_list=list(core_result.column_list) + ["info"],
+            column_type=list(core_result.column_type) + ["VARCHAR"],
+        )
+        if info_warning:
+            result.warning = info_warning
+        return result
+
+    ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增方法
+    def _get_thread_sql_texts(self, thread_ids):
+        """取指定线程最近执行的 SQL 文本（performance_schema）
+
+        独立于主查询单独执行：账号没有 performance_schema 的 SELECT 权限时，
+        这里单独降级（返回空 + warning），而不是让整张长事务表都查不出来。
+        返回: (info_map, warning)
+        """
+        clean_ids = []
+        for tid in thread_ids or []:
+            if tid is None:
+                continue
+            try:
+                clean_ids.append(int(tid))
+            except (TypeError, ValueError):
+                continue
+        if not clean_ids:
+            return {}, ""
+
+        ids = ",".join(str(i) for i in clean_ids)
+        sql = """
+        SELECT t2.PROCESSLIST_ID AS pid,
+               IFNULL(GROUP_CONCAT(t1.sql_text ORDER BY t1.TIMER_START DESC SEPARATOR ';'), '') AS info
         FROM performance_schema.events_statements_history t1
         INNER JOIN performance_schema.threads t2
             ON t1.thread_id = t2.thread_id
-        WHERE t2.PROCESSLIST_ID = p.id), '') info
-        FROM information_schema.INNODB_TRX trx
-        INNER JOIN information_schema.PROCESSLIST p
-        ON trx.trx_mysql_thread_id = p.id
-        WHERE trx.trx_state = 'RUNNING'
-        AND p.COMMAND = 'Sleep'
-        AND p.time > {}
-        ORDER BY trx.trx_started ASC;""".format(thread_time)
+        WHERE t2.PROCESSLIST_ID IN ({})
+        GROUP BY t2.PROCESSLIST_ID;""".format(
+            ids
+        )
+        res = self.query("performance_schema", sql)
+        if res.error:
+            return {}, (
+                "SQL 文本明细不可用：读取 performance_schema 失败"
+                "（该实例账号可能缺少 performance_schema 的 SELECT 权限）：{}".format(res.error)
+            )
+        info_map = {}
+        for r in res.to_dict():
+            info_map[r.get("pid")] = r.get("info", "")
+        return info_map, ""
+
+    ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增方法
+    # 上游锁信息 tab 只查「锁等待」(data_lock_waits 的 INNER JOIN)，没有等待时必然 0 行，
+    # 页面永远「没有找到数据」，用户既看不到实例上实际持有的锁，也无法区分
+    # 「当前没有阻塞」与「查不出来」。这里补一个「已持有的锁」的独立查询。
+    def held_locks(self):
+        """获取当前已持有的锁（行锁 / 表锁）"""
+        if self.server_version < (8, 0, 1):
+            sql = """
+                SELECT
+                l.`LOCK_TABLE`            AS "锁的表",
+                l.`LOCK_TYPE`             AS "锁类型",
+                l.`LOCK_MODE`             AS "锁模式",
+                l.`LOCK_STATUS`           AS "锁状态",
+                l.`LOCK_DATA`             AS "锁定的数据",
+                l.`OWNER_THREAD_ID`       AS "线程ID",
+                l.`OWNER_TRANSACTION_ID`  AS "事务ID",
+                trx.`trx_started`         AS "事务开始时间",
+                trx.`trx_state`           AS "事务状态",
+                trx.`trx_mysql_thread_id` AS "事务线程ID"
+                FROM information_schema.`INNODB_LOCKS` l
+                LEFT JOIN information_schema.`INNODB_TRX` trx
+                    ON trx.trx_id = l.`OWNER_TRANSACTION_ID`
+                ORDER BY l.`LOCK_TABLE`, l.`LOCK_ID`;"""
+        else:
+            sql = """
+                SELECT
+                dl.`OBJECT_SCHEMA`         AS "锁的库",
+                dl.`OBJECT_NAME`           AS "锁的表",
+                dl.`INDEX_NAME`            AS "锁的索引",
+                dl.`LOCK_TYPE`             AS "锁类型",
+                dl.`LOCK_MODE`             AS "锁模式",
+                dl.`LOCK_STATUS`           AS "锁状态",
+                dl.`LOCK_DATA`             AS "锁定的数据",
+                dl.`ENGINE_TRANSACTION_ID` AS "事务ID",
+                trx.`trx_started`          AS "事务开始时间",
+                trx.`trx_state`            AS "事务状态",
+                trx.`trx_mysql_thread_id`  AS "事务线程ID"
+                FROM performance_schema.`data_locks` dl
+                LEFT JOIN information_schema.`INNODB_TRX` trx
+                    ON trx.trx_id = dl.`ENGINE_TRANSACTION_ID`
+                ORDER BY dl.`OBJECT_SCHEMA`, dl.`OBJECT_NAME`, dl.`LOCK_STATUS`;"""
 
         return self.query("information_schema", sql)
 
