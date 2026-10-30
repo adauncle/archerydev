@@ -3,7 +3,7 @@
 - 日期：2026-10-30
 - 模块：`sql`（上游会话管理 / db_diagnostic）
 - 关联上一轮：`docs/changelogs/2026-10-30_db-diagnostic-trx-lock-display-fix.md`（commit `46f2609`）
-- 状态：实现中（134 dev 真跑验证 + 回归通过后定稿）
+- 状态：**已完成 134 dev 真跑验证，并已发布到 110 prod**（发布记录见 §7）
 
 ---
 
@@ -307,4 +307,149 @@ Cookie 桥已停并删文件、本轮所有 /tmp 临时脚本已删。
   事务数量多的实例上返回行数会变多 → 用 LIMIT 500 兜底，提示条会写明上限。
 - **权限**：新增的 `trx_weight` / `thread_os_id` / `timer_wait` 等来自 performance_schema，
   无权限时降级为 warning，主表（INNODB_TRX + PROCESSLIST）照常显示。
-- **110 prod**：本轮改动**尚未发布**，需产品负责人明确点头后再发（红线：未经当轮明确同意不动 110 prod）。
+- **110 prod**：本轮改动已于 2026-10-30 14:40 发布，发布记录见 §7。
+
+---
+
+## 7. 110 prod 发布记录（2026-10-30 14:40）
+
+产品负责人明确点头后执行。发布范围**仅 3 个文件**，不含 Phase 1~3 的 RaccoonX 本体。
+
+### 7.1 发布范围
+
+| 文件 | 变更 |
+|------|------|
+| `sql/engines/mysql.py` | `get_long_transaction()` 重写 + `_innodb_trx_columns()` + `_get_thread_statement_details()` + `_to_float()` |
+| `sql/db_diagnostic.py` | `innodb_trx()` 支持 min_duration / limit + 回传 scope；新增 `_int_param()` |
+| `sql/templates/dbdiagnostic.html` | 24 列重排 + LOCK WAIT 标红 + 口径提示条 + 「最短持续」下拉 + `render_sql_detail()` |
+
+**静态文件一行未动**（模板自带 `truncateText` / `formatSqlText` / `escape_html` 兜底定义，不需要 collectstatic）。
+
+### 7.2 发布前基线核对（110 prod 非 git 仓库，必做）
+
+110 prod 是「v1.14.0 + 6 个 MR patch」的 scp 部署、**不是 git 仓库**，
+所以整文件覆盖前必须先把生产文件拉下来跟仓库基线逐字节比对，确认生产上没有本地 patch：
+
+```
+sql/engines/mysql.py               IDENTICAL  (prod=58302 bytes  repo=58302 bytes)
+sql/db_diagnostic.py                IDENTICAL  (prod=12336 bytes  repo=12336 bytes)
+sql/templates/dbdiagnostic.html     IDENTICAL  (prod=57701 bytes  repo=57701 bytes)
+```
+
+（对比基准 = 仓库 `HEAD~1`，即上一轮已发布到生产的那一版。三项全一致 → 可安全整文件覆盖。）
+
+### 7.3 备份
+
+`/backup/trx_align_20261030/`（三个文件 md5 = `2e1ca3d8…` / `68ad79f1…` / `fcdbacd2…`）
+上一轮的 `/backup/dbdiag_fix_20261030/` 仍在位，两级回滚保险都在。
+
+### 7.4 上传与校验
+
+scp 覆盖 + **md5 双向校验**（本地 == 远端）：
+
+```
+mysql.py            00f51dc0cb38f6ea28e53dd8dab5d16c  MATCH
+db_diagnostic.py    40dc64e907f1eb1c1ab80e3500a440d3  MATCH
+dbdiagnostic.html   203f348db9cbb94befaafcc7662926c6  MATCH
+```
+
+### 7.5 重启前预检
+
+| 检查 | 结果 |
+|------|------|
+| 属主 / 权限 | `archery:archery 666`（scp 以 root 上传，已 chown 回原属主） |
+| `py_compile`（生产 **Python 3.9.10**） | OK |
+| `manage.py check` | System check identified no issues (0 silenced) |
+| 模板编译 | OK，源长度 55844；9 个关键锚点全部命中（`id="trx-toolbar"` / `id="trx_min_duration"` / `render_sql_detail` / `escape_html` / `LOCK WAIT` / `kill_cmd` / `timer_wait_sec` / `res.scope` / `truncateText` 兜底） |
+
+> 模板语法错误不会在上传时报，只会在第一次渲染时炸（那时 gunicorn 已重启、用户正在点页面），
+> 所以模板编译必须提前做。
+
+### 7.6 重启
+
+`systemctl restart archery-v114-gunicorn` → 4 个新 worker（pid 27764 / 27767 / 27770 / 27775），
+启动日志无异常。**qcluster 未重启**（本次未改任何异步任务代码）。
+
+### 7.7 只读验证（不造长事务、不造锁等待、不建账号建表）
+
+**引擎层逐实例对照**（16 个 MySQL 实例，全部 8.0.x：8.0.22 / 8.0.23 / 8.0.24 / 8.0.40 / 8.0.43）：
+
+| 实例 | 旧版已发布口径 | 新版 | 备注 |
+|------|---------------|------|------|
+| `prod core for etc变更` | 0 行 | **1 行** | 字段齐全 |
+| `prod core for etc慢日志` | 0 行 | **1 行** | timer_wait_sec=0.0003 (float) |
+| `prod core for replica慢日志` | 1 行 | 1 行 | timer_wait_sec=7.3869 (float) |
+| `物流-好慧运-变更` | 0 行 | **1 行** | |
+| `物流-好慧运-慢日志` | 0 行 | **1 行** | **trx_weight=63**（该事务持锁权重很高，正是新字段的价值） |
+| 其余 10 个实例 | 0 行 | 0 行 | 当时确实无活跃事务 |
+
+- `performance_schema.events_statements_current` / `threads`：**除 AI 实例外全部可读**
+- 新版首行 28 个字段**全部齐全**；`timer_wait_sec` 实测是 **float**（0.0002 / 0.0003 / 0.0007 / 7.3869）→ 前端数值排序正确
+- `kill_cmd` 正常输出（`kill 45385397 ;`）
+- 当下生产没有 LOCK WAIT 事务（瞬时业务为主），但**新版不再过滤 trx_state**，
+  一旦出现被阻塞者会直接出现在列表里并标红（旧版口径永远查不出）
+
+**真实 HTTP**（走完整中间件栈，含 CSRF）：
+
+```
+GET  /dbdiagnostic/                 http=200 bytes=86973
+POST /db_diagnostic/innodb_trx/     18 次全部 http=200
+  prod core for etc变更              status=0 rows=7  scope={'min_duration':0,'limit':500,'returned':7}
+      - state=RUNNING dur=0 user=hly_accesscard_rw weight=0 timer_wait_sec=0.24    kill=kill 45392610 ;
+      - state=RUNNING dur=0 user=hly_accesscard_rw weight=0 timer_wait_sec=0.0002 kill=kill 45385509 ;
+      - state=RUNNING dur=0 user=hly_accesscard_rw weight=0 timer_wait_sec=0.6535 kill=kill 45385397 ;
+  prod core for replica慢日志        status=0 rows=1  scope={...}
+  AI                                status=1  msg=该实例的账号缺少 PROCESS 权限，无法查看事务 / 锁信息。
+                                             请 DBA 执行：GRANT PROCESS ON *.* TO '用户名'@'主机';…
+```
+
+口径参数生效：
+
+```
+min_duration=60   status=0 rows=0  scope={'min_duration': 60, ...}
+limit=3           status=0 rows=3  scope={'limit': 3, ...}
+min_duration=abc  status=0 rows=4  scope={'min_duration': 0, ...}   <- 非法值回落，不 500
+```
+
+### 7.8 日志核查
+
+```
+5xx 响应数              : 0
+Internal Server Error 数 : 0
+Traceback 数             : 2   ← 全部来自 AI 实例
+```
+
+那 2 条 Traceback 是引擎 `query()` 的标准 warning（会把 SQL 全文和 traceback 打出来），
+来源单一：`MySQLdb.OperationalError: (1227, 'Access denied; you need … PROCESS privilege')`
+—— **AI 实例（id=38，账号 `archery`@172.20.2.110）确实缺 PROCESS 权限**，属预期降级路径，
+端点返回的是 HTTP 200 + 中文可执行提示，不是 500。
+
+### 7.9 清理与最终状态
+
+- 发布用临时脚本已全部删除（`/tmp` 无残留）
+- 静态文件 `find -newermt` 检查：发布期间**一行未动**
+- `gunicorn=active` / `qcluster=active`，5 个进程（1 master + 4 worker）
+- 三个文件 md5 与仓库一致
+
+### 7.10 回滚命令（一键）
+
+```bash
+cd /dbdata/archery_v114_c9236a0
+cp /backup/trx_align_20261030/mysql.py           sql/engines/mysql.py
+cp /backup/trx_align_20261030/db_diagnostic.py    sql/db_diagnostic.py
+cp /backup/trx_align_20261030/dbdiagnostic.html  sql/templates/dbdiagnostic.html
+chown archery:archery sql/engines/mysql.py sql/db_diagnostic.py sql/templates/dbdiagnostic.html
+chmod 666 sql/engines/mysql.py sql/db_diagnostic.py sql/templates/dbdiagnostic.html
+systemctl restart archery-v114-gunicorn
+```
+
+### 7.11 使用侧注意事项
+
+1. **「事务信息」tab 现在默认列全部事务**（不再只显示 RUNNING 且 >3 秒）。
+   生产实例上「`prod core for etc变更`」实测有 7 个活跃事务 —— 全部会列出来，按已持续时长降序。
+   想只看长事务，用工具条上的「最短持续」下拉切 ≥3 / ≥10 / ≥60 / ≥300 秒。
+2. **多了一列「当前语句耗时(秒)」**，它不是事务时长而是当前这一条语句的耗时，两者标题已区分开。
+3. **LOCK WAIT 行标红**，出现在列表里就说明有事务被行锁堵住了 —— 这是旧版完全看不到的一类。
+4. **AI 实例仍需补权限**：`GRANT PROCESS ON *.* TO 'archery'@'172.20.2.110';`
+   （另需 performance_schema 的 SELECT 权限才能取到语句明细）
+
