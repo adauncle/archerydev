@@ -1013,3 +1013,153 @@ class TestProcesslistNoneGuard:
         sql = q.call_args.args[1]
         assert "'None'" not in sql
 
+
+# ===========================================================================
+# 5. 「事务信息」tab 列排序（与「进程状态」保持一致）
+# ===========================================================================
+
+
+class TestTrxColumnSort:
+    """补齐「事务信息」tab 的列排序
+
+    回归锁点：bootstrap-table 要求【表级 sortable 与列级 sortable 同时为真】
+    表头才可排序（见 bootstrap-table.min.js 的 initHeader：
+    'th-inner %s' -> e.options.sortable && t.sortable ? 'sortable ...' : ''）。
+    之前表级是 sortable: false（总开关），把列级已声明的 sortable: true
+    全部废掉了 —— DBA 点「事务已持续」和「当前语句耗时」表头没反应。
+    """
+
+    @staticmethod
+    def _strip_js_comments(text):
+        """去掉整行 // 注释 —— 注释里也会出现 sortable: false 这类关键字，会干扰断言"""
+        return "\n".join(
+            line for line in text.split("\n") if not line.strip().startswith("//")
+        )
+
+    @staticmethod
+    def _trx_body():
+        return _extract_function(_template_text(), "get_trx_list")
+
+    @staticmethod
+    def _col_block(body, field, occurrence=0):
+        """取某个 field 所在列定义的片段（先去掉注释行，列定义里 sortable 紧跟在 field 后面）"""
+        body = TestTrxColumnSort._strip_js_comments(body)
+        needle = "field: '%s'" % field
+        idx = -1
+        for _ in range(occurrence + 1):
+            idx = body.index(needle, idx + 1)
+        return body[idx:idx + 200]
+
+    def test_table_level_sortable_is_enabled(self):
+        """表级总开关必须打开，否则列级 sortable:true 全是死代码"""
+        body = self._trx_body()
+        # 只看表格选项区（columns 之前），列级声明不算
+        options = self._strip_js_comments(body[:body.index("columns: [{")])
+        assert "sortable: true," in options
+        assert "sortable: false" not in options
+
+    def test_default_sort_matches_backend_order(self):
+        """默认排序列与后端 ORDER BY trx_duration DESC 一致，默认视图观感不变"""
+        body = self._trx_body()
+        assert "sortName: 'trx_duration'" in body
+        assert "sortOrder: 'desc'" in body
+
+    def test_empty_values_sort_last(self):
+        """读不到 performance_schema 时 timer_wait_sec 为 null，空值不能霸榜"""
+        body = self._trx_body()
+        assert "sortEmptyLast: true" in body
+
+    def test_checkbox_column_sort_is_disabled(self):
+        """点「全选」框不能顺带触发排序
+
+        bootstrap-table 的表头点击处理对 bs-checkbox 的 th 不走提前返回，
+        会继续走到 onSort 分支 —— 列级 sortable 为真时点全选框会顺带触发排序。
+        """
+        body = self._trx_body()
+        block = self._col_block(body, "checkbox")
+        assert "checkbox: true" in block
+        assert "sortable: false" in block
+
+    def test_requested_columns_are_sortable(self):
+        """需求点名：事务已持续、当前语句耗时(秒) 两列可排序"""
+        body = self._trx_body()
+        for field in ("trx_duration", "timer_wait_sec"):
+            assert "sortable: true" in self._col_block(body, field), field
+
+    def test_common_dimensions_are_sortable(self):
+        """DBA 常用的维度列也都可排序"""
+        body = self._trx_body()
+        for field in (
+            "trx_state",
+            "trx_started",
+            "trx_mysql_thread_id",
+            "user",
+            "host",
+            "db",
+            "command",
+            "thread_time",
+            "rows_examined",
+            "trx_tables_locked",
+            "trx_rows_locked",
+            "trx_rows_modified",
+        ):
+            assert "sortable: true" in self._col_block(body, field), field
+
+    def test_long_text_columns_are_not_sortable(self):
+        """长文本 / 派生列排了没意义，显式关掉"""
+        body = self._trx_body()
+        for field in ("kill_cmd", "trx_query", "trx_is_read_only"):
+            assert "sortable: false" in self._col_block(body, field), field
+        # sql_text 有两列（语句明细 / 完整SQL），两列都要关
+        for occ in (0, 1):
+            assert "sortable: false" in self._col_block(body, "sql_text", occ), occ
+
+    def test_tip_does_not_hardcode_sort_order(self):
+        """提示条不能写死「按事务已持续时长降序」
+
+        用户一改排序那句话就成了假话 —— 必须跟着实际排序渲染。
+        """
+        text = _template_text()
+        body = self._trx_body()
+        assert "按「事务已持续时长」降序" not in body
+        # 整份模板也要查（dd_trx_sort_text 是独立函数，不在 get_trx_list 里），
+        # 但注释里会引用旧文案说明来龙去脉，所以先去掉注释行再断言
+        code = self._strip_js_comments(text)
+        assert "按「事务已持续时长」降序" not in code
+        assert "function dd_trx_sort_text()" in code
+        assert "dd_trx_sort_text()" in code
+
+    def test_sort_state_variables_exist(self):
+        text = _template_text()
+        assert "var ddTrxSortField = 'trx_duration'" in text
+        assert "var ddTrxSortOrder = 'desc'" in text
+        assert "ddTrxSortLabels" in text
+
+    def test_sort_labels_cover_requested_columns(self):
+        text = _template_text()
+        assert "trx_duration: '事务已持续时长'" in text
+        assert "timer_wait_sec: '当前语句耗时'" in text
+
+    def test_on_sort_event_updates_tip(self):
+        """bootstrap-table 的 sort 事件回调入参 = (name, order, table)"""
+        body = self._trx_body()
+        assert "onSort: function (name, order)" in body
+        assert "ddTrxSortField = name" in body
+        assert "ddTrxSortOrder = order" in body
+        assert "render_trx_tip()" in body
+
+    def test_tip_render_is_shared_between_handler_and_sort(self):
+        """提示条渲染抽成独立函数，responseHandler 与 onSort 共用"""
+        text = _template_text()
+        assert "function render_trx_tip()" in text
+        assert "function dd_trx_scope_text()" in text
+        body = self._trx_body()
+        assert "render_trx_tip();" in body
+        assert "ddTrxScope = res.scope" in body
+
+    def test_process_list_is_the_aligned_baseline(self):
+        """「进程状态」是本次对齐的基准：表级 sortable:true + sortName / sortOrder"""
+        body = _extract_function(_template_text(), "get_process_list")
+        assert "sortable: true," in body
+        assert "sortName: 'time'" in body
+        assert 'sortOrder: "desc"' in body

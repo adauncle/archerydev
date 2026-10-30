@@ -467,6 +467,36 @@
         // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— kill 成功后的反馈文案
         // （终止事务后要刷新列表，而刷新会重画提示条，所以先存下来由 responseHandler 用）
         var ddTrxPendingMsg = '';
+        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 当前排序列
+        // （提示条原来写死「按「事务已持续时长」降序」，用户一改排序这句话就成了假话）
+        var ddTrxSortField = 'trx_duration';
+        var ddTrxSortOrder = 'desc';
+        var ddTrxSortLabels = {
+            trx_duration: '事务已持续时长',
+            trx_state: '事务状态',
+            trx_operation_state: '操作状态',
+            trx_weight: '事务权重',
+            trx_concurrency_tickets: '并发票数',
+            trx_started: '事务开始时间',
+            trx_mysql_thread_id: '线程ID',
+            user: '用户',
+            host: '主机',
+            db: '库',
+            command: '连接状态',
+            thread_time: '连接已持续时长',
+            timer_wait_sec: '当前语句耗时',
+            event_name: '事件类型',
+            rows_examined: '扫描行数',
+            thread_os_id: 'OS线程号',
+            trx_tables_locked: '锁定的表数',
+            trx_rows_locked: '锁定的行数',
+            trx_rows_modified: '修改的行数',
+            trx_isolation_level: '隔离级别'
+        };
+        // 口径快照（排序变化时只重画提示条，不重新查后端）
+        var ddTrxScope = { min_duration: 0, limit: 0, returned: 0 };
+        var ddTrxRowsCount = 0;
+        var ddTrxWarning = '';
         var ddLockEmptyText = '当前没有锁等待（没有事务被阻塞）';
 
         // CUSTOM-MODIFIED: 2026-10-30 —— 兜底定义 truncateText / formatSqlText
@@ -606,6 +636,46 @@
             });
         }
 
+        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 排序描述 + 提示条渲染
+        // （抽成独立函数，供 responseHandler 与 onSort 共用；排序一变提示条就跟着重画）
+        function dd_trx_sort_text() {
+            var label = ddTrxSortLabels[ddTrxSortField];
+            if (!label) { return ''; }
+            return '当前按「' + label + '」' + (ddTrxSortOrder === 'asc' ? '升序' : '降序');
+        }
+
+        function dd_trx_scope_text() {
+            var minDuration = ddTrxScope.min_duration || 0;
+            var limitRows = ddTrxScope.limit || 0;
+            var parts = [];
+            parts.push(minDuration > 0
+                ? ('只列已持续 ≥ ' + minDuration + ' 秒的事务')
+                : '列出全部事务（不限时长）');
+            parts.push('包含 RUNNING 与 LOCK WAIT（被行锁阻塞）两类状态');
+            var sortText = dd_trx_sort_text();
+            if (sortText) { parts.push(sortText + '（点表头可切换）'); }
+            if (limitRows) { parts.push('最多 ' + limitRows + ' 条'); }
+            return parts.join('；') + '。';
+        }
+
+        function render_trx_tip() {
+            var head = ddTrxPendingMsg
+                ? ddTrxPendingMsg
+                : (ddTrxRowsCount === 0
+                    ? '<strong>当前没有事务。</strong>'
+                    : ('<strong>共 ' + ddTrxRowsCount + ' 个事务。</strong>'));
+            ddTrxPendingMsg = '';
+            var scope = '<span class="text-muted">口径：' + escape_html(dd_trx_scope_text()) +
+                '注意：「事务已持续」= 事务开了多久，「当前语句耗时」= 这一条语句跑了多久，两者不是一回事。</span>';
+            if (ddTrxWarning) {
+                render_tip('#trx-tip', 'warning',
+                    head + scope +
+                    '<br><strong>部分信息不可用：</strong>' + escape_html(ddTrxWarning));
+            } else {
+                render_tip('#trx-tip', 'info', head + scope);
+            }
+        }
+
         // 问题诊断--事务列表
         function get_trx_list() {
             $("#command-div").hide();
@@ -622,7 +692,17 @@
                     striped: true,                      //是否显示行间隔色
                     cache: false,                       //是否使用缓存，默认为true，所以一般情况下需要设置一下这个属性（*）
                     pagination: true,                   //是否显示分页（*）
-                    sortable: false,                     //是否启用排序
+                    // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 补齐列排序，与「进程状态」保持一致
+                    // 之前这里是 sortable: false（总开关），导致列级写了 sortable: true 也完全没用：
+                    // bootstrap-table 要求【表级 sortable 与列级 sortable 同时为真】表头才可排序
+                    // （见 common/static/bootstrap-table/js/bootstrap-table.min.js 的 initHeader：
+                    //   'th-inner %s' -> e.options.sortable && t.sortable ? 'sortable ...' : ''）
+                    sortable: true,                     //是否启用排序（总开关）
+                    sortName: 'trx_duration',           //默认排序列：事务已持续（与后端 ORDER BY trx_duration DESC 一致）
+                    sortOrder: 'desc',                  //默认降序
+                    // 空值（读不到 performance_schema 时 timer_wait_sec 为 null）永远排最后，
+                    // 免得排「当前语句耗时」时一堆空值把真正的事务挤下去
+                    sortEmptyLast: true,
                     sidePagination: "client",           //分页方式：client客户端分页，server服务端分页（*）
                     pageNumber: 1,                      //初始化加载第一页，默认第一页,并记录
                     pageSize: 30,                     //每页的记录行数（*）
@@ -675,7 +755,11 @@
                         // 写法与上游进程状态表一致（common/static/dbdiagnostic/js/db_info.js）
                         title: '',
                         field: 'checkbox',
-                        checkbox: true
+                        checkbox: true,
+                        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 必须显式关掉排序。
+                        // bootstrap-table 的表头点击处理对 bs-checkbox 的 th 不走提前返回，
+                        // 会继续走到 onSort 分支 —— 列级 sortable 为真时，点一下「全选」框会顺带触发排序。
+                        sortable: false
                     }, {
                         title: '事务已持续(秒)',
                         field: 'trx_duration',
@@ -693,38 +777,47 @@
                         }
                     }, {
                         title: '操作状态',
-                        field: 'trx_operation_state'
+                        field: 'trx_operation_state',
+                        sortable: true
                     }, {
                         title: '事务权重',
-                        field: 'trx_weight'
+                        field: 'trx_weight',
+                        sortable: true
                     }, {
                         title: '并发票数',
-                        field: 'trx_concurrency_tickets'
+                        field: 'trx_concurrency_tickets',
+                        sortable: true
                     }, {
                         title: '事务开始时间',
                         field: 'trx_started',
                         sortable: true
                     }, {
                         title: '线程ID',
-                        field: 'trx_mysql_thread_id'
+                        field: 'trx_mysql_thread_id',
+                        sortable: true
                     }, {
                         title: 'kill 命令',
                         field: 'kill_cmd',
+                        sortable: false,
                         formatter: function (value) {
                             return value ? '<code>' + escape_html(value) + '</code>' : '';
                         }
                     }, {
                         title: 'user',
-                        field: 'user'
+                        field: 'user',
+                        sortable: true
                     }, {
                         title: 'host',
-                        field: 'host'
+                        field: 'host',
+                        sortable: true
                     }, {
                         title: 'db',
-                        field: 'db'
+                        field: 'db',
+                        sortable: true
                     }, {
                         title: '连接状态',
-                        field: 'command'
+                        field: 'command',
+                        sortable: true
                     }, {
                         title: '连接已持续(秒)',
                         field: 'thread_time',
@@ -735,43 +828,54 @@
                         sortable: true
                     }, {
                         title: '事件类型',
-                        field: 'event_name'
+                        field: 'event_name',
+                        sortable: true
                     }, {
                         title: '扫描行数',
-                        field: 'rows_examined'
+                        field: 'rows_examined',
+                        sortable: true
                     }, {
                         title: 'OS线程号',
-                        field: 'thread_os_id'
+                        field: 'thread_os_id',
+                        sortable: true
                     }, {
                         title: '语句明细',
                         field: 'sql_text',
+                        sortable: false,
                         formatter: function (value) {
                             return truncateText(value, 40);
                         }
                     }, {
                         title: '事务当前语句',
                         field: 'trx_query',
+                        sortable: false,
                         formatter: function (value) {
                             return truncateText(value, 40);
                         }
                     }, {
                         title: '锁定的表数',
-                        field: 'trx_tables_locked'
+                        field: 'trx_tables_locked',
+                        sortable: true
                     }, {
                         title: '锁定的行数',
-                        field: 'trx_rows_locked'
+                        field: 'trx_rows_locked',
+                        sortable: true
                     }, {
                         title: '修改的行数',
-                        field: 'trx_rows_modified'
+                        field: 'trx_rows_modified',
+                        sortable: true
                     }, {
                         title: '只读事务',
-                        field: 'trx_is_read_only'
+                        field: 'trx_is_read_only',
+                        sortable: false
                     }, {
                         title: '隔离级别',
-                        field: 'trx_isolation_level'
+                        field: 'trx_isolation_level',
+                        sortable: true
                     }, {
                         title: '完整SQL',
                         field: 'sql_text',
+                        sortable: false,
                         visible: false // 默认不显示
                     }],
                     // CUSTOM-MODIFIED: 2026-10-30 —— status 判断必须放这里
@@ -790,31 +894,12 @@
                         }
                         ddTrxEmptyText = '当前没有符合条件的事务';
                         var rows = res.rows || [];
-                        var sc = res.scope || {};
-                        var minDuration = sc.min_duration || 0;
-                        var limitRows = sc.limit || 0;
-                        var scope = '<span class="text-muted">口径：' +
-                            (minDuration > 0
-                                ? ('只列已持续 ≥ ' + minDuration + ' 秒的事务；')
-                                : '列出全部事务（不限时长）；') +
-                            '包含 RUNNING 与 LOCK WAIT（被行锁阻塞）两类状态；' +
-                            '按「事务已持续时长」降序' +
-                            (limitRows ? ('，最多 ' + limitRows + ' 条') : '') + '。' +
-                            '注意：「事务已持续」= 事务开了多久，「当前语句耗时」= 这一条语句跑了多久，两者不是一回事。</span>';
-                        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 优先显示 kill 结果反馈
-                        var ddTrxHead = ddTrxPendingMsg
-                            ? ddTrxPendingMsg
-                            : ('<strong>共 ' + rows.length + ' 个事务。</strong>');
-                        ddTrxPendingMsg = '';
-                        if (res.warning) {
-                            render_tip('#trx-tip', 'warning',
-                                ddTrxHead + scope +
-                                '<br><strong>部分信息不可用：</strong>' + escape_html(res.warning));
-                        } else if (rows.length === 0) {
-                            render_tip('#trx-tip', 'info', ddTrxHead + scope);
-                        } else {
-                            render_tip('#trx-tip', 'info', ddTrxHead + scope);
-                        }
+                        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 口径快照存起来，
+                        // 提示条渲染抽到 render_trx_tip()，这样排序一变就能单独重画提示条
+                        ddTrxScope = res.scope || { min_duration: 0, limit: 0, returned: 0 };
+                        ddTrxRowsCount = rows.length;
+                        ddTrxWarning = res.warning || '';
+                        render_trx_tip();
                         return { total: rows.length, rows: rows };
                     },
                     formatNoMatches: function () {
@@ -832,6 +917,14 @@
                     onSearch: function (e) {
                         //传搜索参数给服务器
                         queryParams(e)
+                    },
+                    // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 排序变化时提示条跟着变
+                    // （bootstrap-table 的 sort 事件回调入参 = (name, order, table)，
+                    //   见 bootstrap-table.min.js 的 trigger 实现与 EVENTS["sort.bs.table"]="onSort"）
+                    onSort: function (name, order) {
+                        ddTrxSortField = name;
+                        ddTrxSortOrder = order;
+                        render_trx_tip();
                     }
                 });
             }
