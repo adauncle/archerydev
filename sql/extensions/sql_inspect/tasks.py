@@ -21,6 +21,7 @@
 
 import logging
 import time
+from datetime import timedelta
 
 from django.conf import settings
 from django.utils import timezone
@@ -474,6 +475,46 @@ def scheduled_run(schedule_id):
 # 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
 
 
+## 定时水位采集的并发锁键
+##
+## Phase 3 改动 (2026-10-30): 采样频率提到 1 分钟一档后, **必须加锁**。
+##   最坏情况: 目标 MySQL 挂住 (read_timeout=30s) × 19 个实例 = 570 秒 > 60 秒,
+##   下一轮就会**重入** → 同一时刻产生重复采样, 增量算法会被污染。
+METRICS_LOCK_KEY = "sql_inspect:metrics:collect_lock"
+METRICS_LOCK_TTL = 300  # 5 分钟, 覆盖最坏情况的采集时长
+
+
+def _metric_retention_days():
+    """水位快照保留天数 (Phase 3)。"""
+    try:
+        return max(1, int(getattr(settings, "CUSTOM_SQL_INSPECT_METRIC_RETENTION_DAYS", 30)))
+    except (TypeError, ValueError):
+        return 30
+
+
+def purge_old_metrics(days=None):
+    """删除过期的水位快照 (Phase 3)。
+
+    1 分钟一档 × 19 个实例 = 27,360 行/天, 不清理的话一年上千万行。
+    挂在采集任务里顺带做 —— 删 0 行是常态, 不需要单独开一个调度器。
+
+    Returns:
+        int —— 删掉的行数
+    """
+    from .models import InspectMetric
+
+    days = days or _metric_retention_days()
+    cutoff = timezone.now() - timedelta(days=days)
+    try:
+        deleted, _ = InspectMetric.objects.filter(collected_at__lt=cutoff).delete()
+    except Exception:  # noqa: BLE001
+        logger.warning("清理过期水位快照失败", exc_info=True)
+        return 0
+    if deleted:
+        logger.info("清理过期水位快照 %s 条 (保留 %s 天)", deleted, days)
+    return deleted
+
+
 def collect_all_metrics():
     """定时采集资源水位 (django-q2 入口)。
 
@@ -482,12 +523,28 @@ def collect_all_metrics():
       - 或被某个启用的定时巡检引用着
     → 不会去碰用户没管的实例, 也不碰 RaccoonX 都没配过的。
 
+    ## CUSTOM-MODIFIED: RaccoonX 接入 Archery Phase 3 @ 2026-10-30 @ mavis
+    ## 关联 changelog: docs/changelogs/2026-10-30_sql-inspect-highfreq-delta-view.md
+
     Returns:
         dict: {"total": n, "ok": n, "fail": n}
     """
     from .models import InspectSchedule, InspectTask
     from .services.metrics_collector import save_metrics
 
+    # ---- 并发锁: 上一轮还没跑完就跳过本轮 (1 分钟一档时必须) ----
+    cache = _cache()
+    if not cache.add(METRICS_LOCK_KEY, 1, timeout=METRICS_LOCK_TTL):
+        logger.info("上一轮水位采集还在跑, 跳过本轮")
+        return {"total": 0, "ok": 0, "fail": 0, "skipped": True}
+
+    try:
+        return _collect_all_metrics_inner(save_metrics, InspectSchedule, InspectTask)
+    finally:
+        cache.delete(METRICS_LOCK_KEY)
+
+
+def _collect_all_metrics_inner(save_metrics, InspectSchedule, InspectTask):
     instance_ids = set(
         InspectTask.objects.values_list("instance_id", flat=True).distinct()
     )
@@ -517,4 +574,11 @@ def collect_all_metrics():
             stat["ok"] += 1
 
     logger.info("定时水位采集完成: %s", stat)
+
+    # ---- 顺带清理过期快照 (Phase 3) ----
+    try:
+        purge_old_metrics()
+    except Exception:  # noqa: BLE001
+        logger.warning("清理过期水位快照异常 (不影响采集结果)", exc_info=True)
+
     return stat

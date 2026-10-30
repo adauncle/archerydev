@@ -179,3 +179,146 @@ def build_overview_charts(overview):
         "risk": build_risk_chart(score_points),
         "groups": groups,
     }
+
+
+# ===========================================================================
+# Phase 3: 增量视图的图表
+#
+# ## CUSTOM-MODIFIED: RaccoonX 接入 Archery Phase 3 @ 2026-10-30 @ mavis
+# ## 关联 changelog: docs/changelogs/2026-10-30_sql-inspect-highfreq-delta-view.md
+#
+# 每张图**只用同一个单位**, 不混单位 —— 混了的话小的那条线会被压成直线。
+# ===========================================================================
+
+DELTA_CHARTS = (
+    {
+        "key": "throughput",
+        "title": "吞吐增量",
+        "desc": "每个时间桶内的平均速率 —— 这里的尖峰就是负载高峰, "
+                "定时巡检错过的正是这种尖峰",
+        "kind": "line",
+        "series": (
+            {"key": "r_queries", "label": "平均QPS", "scale": 60.0, "unit": "次/分"},
+            # ⚠️ 提问数与执行语句数在多数库上**完全相等** → 两条实线会整条重合,
+            #    后画的那条把先画的盖死, 用户以为其中一条是空的。
+            #    → 第二条用虚线, 重合时也能看出是两条。
+            {"key": "r_questions", "label": "平均提问数", "scale": 60.0,
+             "unit": "次/分", "style": "dashed"},
+        ),
+    },
+    {
+        "key": "anomaly",
+        "title": "新增异常次数",
+        "desc": "每个时间桶内新出现的慢查询与锁等待 (数量级接近, 堆叠看总量)",
+        "kind": "bar",
+        "stack": "anomaly",
+        "series": (
+            {"key": "d_slow_queries", "label": "新增慢查询"},
+            {"key": "d_lock_waits", "label": "新增锁等待"},
+            {"key": "d_innodb_lock_waits", "label": "新增InnoDB锁等待"},
+            {"key": "d_table_locks_waited", "label": "新增表锁等待"},
+        ),
+    },
+    {
+        "key": "conn",
+        "title": "连接峰值",
+        "desc": "每个时间桶内的连接数峰值 —— 回答\"这段时间有没有把连接打满\"",
+        "kind": "line",
+        "series": (
+            {"key": "x_threads_connected", "label": "连接数峰值"},
+            {"key": "x_threads_running", "label": "运行中连接峰值", "style": "dashed"},
+            # ⚠️ max_used_connections 故意**不画在这张图上**:
+            #    它是 MySQL 自启动以来的历史最大值, 生产上可能几百,
+            #    跟区间峰值(几十)画同一根轴 → 把真正想看的尖峰压成贴底直线。
+            #    它改放在 KPI 卡里当参照值 (见 trend.html)。
+        ),
+    },
+    {
+        "key": "usage",
+        "title": "占用率峰值",
+        "desc": "每个时间桶内的使用率峰值 —— 定时巡检最容易漏掉的就是这两个",
+        "kind": "line",
+        "series": (
+            {"key": "x_connection_usage_pct", "label": "连接使用率峰值", "unit": "%"},
+            {"key": "x_buffer_pool_used_pct", "label": "缓冲池占用率峰值", "unit": "%",
+             "style": "dashed"},
+        ),
+    },
+)
+
+
+def build_delta_chart(spec, points):
+    """按 spec 构建一张增量图。"""
+    if not points:
+        return ""
+
+    x = [p.get("t") for p in points]
+    is_bar = spec.get("kind") == "bar"
+    title = spec.get("title", "")
+
+    if is_bar:
+        chart = Bar(init_opts=opts.InitOpts(width="100%", height="320px", bg_color="white"))
+    else:
+        chart = Line(init_opts=opts.InitOpts(width="100%", height="320px", bg_color="white"))
+
+    chart.set_global_opts(
+        title_opts=opts.TitleOpts(title=title),
+        legend_opts=opts.LegendOpts(selected_mode="multiple"),
+        tooltip_opts=opts.TooltipOpts(trigger="axis"),
+        xaxis_opts=opts.AxisOpts(axislabel_opts=opts.LabelOpts(rotate=30)),
+        yaxis_opts=opts.AxisOpts(name="", min_=0),
+    )
+    chart.add_xaxis(x)
+
+    stack = spec.get("stack")
+    for s in spec.get("series") or []:
+        key = s.get("key")
+        scale = s.get("scale", 1) or 1
+        values = []
+        for p in points:
+            value = p.get(key)
+            values.append(None if value is None else value * scale)
+        name = s.get("label", key)
+        unit = s.get("unit")
+        if unit:
+            name = "%s(%s)" % (name, unit)
+        # 线型: 两条数值几乎相同的序列用虚线区分, 否则后画的会把先画的整条盖死
+        style = s.get("style")
+        line_opts = opts.LineStyleOpts(type_=style) if style else None
+        if is_bar:
+            chart.add_yaxis(
+                name, values,
+                stack=stack or name,
+                category_gap="40%",
+                label_opts=opts.LabelOpts(is_show=False),
+            )
+        else:
+            chart.add_yaxis(
+                name, values, is_smooth=True,
+                label_opts=opts.LabelOpts(is_show=False),
+                **({"linestyle_opts": line_opts} if line_opts else {}),
+            )
+    return chart.render_embed()
+
+
+def build_delta_charts(delta):
+    """一次性构建全部增量图。
+
+    Args:
+        delta: services/trend.py::get_delta_trend 的返回
+
+    Returns:
+        list: [{"key", "title", "desc", "html"}, ...]
+    """
+    points = delta.get("points") or []
+    out = []
+    for spec in DELTA_CHARTS:
+        html = build_delta_chart(spec, points)
+        if html:
+            out.append({
+                "key": spec.get("key"),
+                "title": spec.get("title"),
+                "desc": spec.get("desc"),
+                "html": html,
+            })
+    return out

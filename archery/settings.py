@@ -565,10 +565,24 @@ CUSTOM_SQL_INSPECT_RX_ADMIN_PWD_FILE = env("CUSTOM_SQL_INSPECT_RX_ADMIN_PWD_FILE
 
 ## CUSTOM-MODIFIED: Phase 2 定时指标采集频率 @ 2026-10-29 @ mavis
 ## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
-## 默认每 10 分钟采一次资源水位。趋势线靠连续采样点连起来 ——
-## 只靠"巡检结束顺手采一条"的话, 没巡检的那段时间就是空的。
+##
+## CUSTOM-MODIFIED: Phase 3 频率提到 1 分钟 @ 2026-10-30 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-30_sql-inspect-highfreq-delta-view.md
+##
+## 采样越密, 越不容易漏掉负载尖峰 (巡检是抽样, 10 分钟一档会漏掉短促尖峰)。
+## 成本实测 ~26ms/次 → 1 分钟一档 = 0.04% 开销。
 ## ⚠️ env() 第二个位置参数是 **cast 不是 default** —— 必须写 env("X", default=...)。
-CUSTOM_SQL_INSPECT_METRICS_CRON = env("CUSTOM_SQL_INSPECT_METRICS_CRON", default="*/10 * * * *")
+CUSTOM_SQL_INSPECT_METRICS_CRON = env("CUSTOM_SQL_INSPECT_METRICS_CRON", default="*/1 * * * *")
+
+## CUSTOM-MODIFIED: Phase 3 水位快照保留天数 @ 2026-10-30 @ mavis
+## 关联 changelog: docs/changelogs/2026-10-30_sql-inspect-highfreq-delta-view.md
+##
+## 1 分钟一档 × 19 个实例 = 27,360 行/天。不清理的话一年上千万行。
+## 清理由 tasks.py::collect_all_metrics 顺带做 (删过期数据走 idx_inspect_metric_time 索引)。
+## ⚠️ 超过保留期的历史**看不了** —— 将来要长期趋势得另做聚合归档。
+CUSTOM_SQL_INSPECT_METRIC_RETENTION_DAYS = env(
+    "CUSTOM_SQL_INSPECT_METRIC_RETENTION_DAYS", default=30
+)
 
 ## CUSTOM-MODIFIED: Phase 2 pyecharts 走本地 static @ 2026-10-29 @ mavis
 ## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md

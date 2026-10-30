@@ -558,9 +558,13 @@ def api_download_report(request, task_id):
 # 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
 
 ## 可选的天数
-TREND_DAY_CHOICES = (7, 30, 90, 180, 365)
+TREND_DAY_CHOICES = (1, 7, 30, 90, 180, 365)
 ## 默认天数
 TREND_DEFAULT_DAYS = 30
+## 趋势页的两种看法 (Phase 3)
+#   cumulative —— 累计水位 (Phase 2 原有)
+#   delta     —— 增量/峰值/增长 (Phase 3 新增)
+TREND_MODES = ("cumulative", "delta")
 
 
 def _parse_days(raw):
@@ -569,6 +573,18 @@ def _parse_days(raw):
     except (TypeError, ValueError):
         return TREND_DEFAULT_DAYS
     return days if days in TREND_DAY_CHOICES else TREND_DEFAULT_DAYS
+
+
+def _bucket_label(minutes):
+    """桶大小(分钟) → 可读标签。"""
+    minutes = int(minutes or 0)
+    if not minutes:
+        return "-"
+    if minutes % 1440 == 0:
+        return "%d 天" % (minutes // 1440)
+    if minutes % 60 == 0:
+        return "%d 小时" % (minutes // 60)
+    return "%d 分钟" % minutes
 
 
 def _require_config_admin(request):
@@ -585,16 +601,24 @@ def _require_config_admin(request):
 def trend(request):
     """趋势分析页。
 
-    两块内容:
+    三块内容:
       1. 健康分 / 风险数趋势 —— 来自 ext_inspect_task (巡检时已落库)
       2. MySQL 资源水位趋势 —— 来自 ext_inspect_metric (Phase 2 新采)
+      3. **增量视图** (mode=delta, Phase 3) —— 把累计快照还原成
+         "这段时间新增/峰值/增长", 让定时巡检漏掉的负载尖峰能被看见
+
+    ## CUSTOM-MODIFIED: RaccoonX 接入 Archery Phase 3 @ 2026-10-30 @ mavis
+    ## 关联 changelog: docs/changelogs/2026-10-30_sql-inspect-highfreq-delta-view.md
     """
-    from .services.charts import build_overview_charts
-    from .services.trend import METRIC_FIELDS, get_instance_overview
+    from .services.charts import build_delta_charts, build_overview_charts
+    from .services.trend import METRIC_FIELDS, get_delta_trend, get_instance_overview
 
     instances = visible_instances(request.user)
     instance_id = (request.GET.get("instance") or "").strip()
     days = _parse_days(request.GET.get("days"))
+    mode = (request.GET.get("mode") or "cumulative").strip()
+    if mode not in TREND_MODES:
+        mode = "cumulative"
 
     instance = None
     if instance_id:
@@ -604,23 +628,33 @@ def trend(request):
 
     overview = {}
     charts = {"score": "", "risk": "", "groups": {}}
+    metric_groups = []
+    delta = {}
+    delta_charts = []
+    delta_summary = {}
+
     if instance is not None:
-        overview = get_instance_overview(instance, days)
-        charts = build_overview_charts(overview)
+        if mode == "delta":
+            delta = get_delta_trend(instance, days)
+            delta_charts = build_delta_charts(delta)
+            delta_summary = delta.get("summary") or {}
+        else:
+            overview = get_instance_overview(instance, days)
+            charts = build_overview_charts(overview)
 
-    # 按分组整理指标定义, 并把对应的图表 HTML 合并进去。
-    # ⚠️ 必须在 view 里合并 —— Django 的 {% if %} 标签**不支持带参数的过滤器**
-    #    (写成 {% if charts.groups|get_item:group %} 会直接 KeyError → 500)。
-    groups = {}
-    for item in METRIC_FIELDS:
-        groups.setdefault(item["group"], []).append(item)
+    if mode == "cumulative":
+        # 按分组整理指标定义, 并把对应的图表 HTML 合并进去。
+        # ⚠️ 必须在 view 里合并 —— Django 的 {% if %} 标签**不支持带参数的过滤器**
+        #    (写成 {% if charts.groups|get_item:group %} 会直接 KeyError → 500)。
+        groups = {}
+        for item in METRIC_FIELDS:
+            groups.setdefault(item["group"], []).append(item)
 
-    group_rows = []
-    for group_name, items in groups.items():
-        html = (charts.get("groups") or {}).get(group_name, "")
-        if not html:
-            continue
-        group_rows.append({"name": group_name, "items": items, "html": html})
+        for group_name, items in groups.items():
+            html = (charts.get("groups") or {}).get(group_name, "")
+            if not html:
+                continue
+            metric_groups.append({"name": group_name, "items": items, "html": html})
 
     context = {
         "instances": instances,
@@ -628,11 +662,21 @@ def trend(request):
         "selected_instance": instance_id,
         "days": days,
         "day_choices": TREND_DAY_CHOICES,
+        "mode": mode,
+        "modes": TREND_MODES,
         "overview": overview,
         "charts": charts,
-        "metric_groups": group_rows,
+        "metric_groups": metric_groups,
         "score_count": overview.get("score_count", 0),
         "metric_count": overview.get("metric_count", 0),
+        # ---- 增量视图 ----
+        "delta": delta,
+        "delta_charts": delta_charts,
+        "delta_summary": delta_summary,
+        "delta_bucket_minutes": delta.get("bucket_minutes", 0),
+        "delta_bucket_label": _bucket_label(delta.get("bucket_minutes", 0)),
+        "delta_samples": delta.get("samples", 0),
+        "delta_count": delta.get("count", 0),
     }
     return render(request, "sql_inspect/trend.html", context)
 

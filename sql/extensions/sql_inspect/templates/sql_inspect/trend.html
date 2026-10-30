@@ -36,6 +36,14 @@
     font-size: 13px; cursor: pointer; font-weight: 500; }
   .sqlins-btn:hover { opacity: .88; }
   .sqlins-btn.ghost { background: #fff; color: #409EFF; border: 1px solid #409EFF; }
+
+  /* Phase 3: 累计 / 增量 两个看法的 Tab */
+  .sqlins-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .sqlins-tab { padding: 8px 20px; border-radius: 6px; font-size: 13px; text-decoration: none;
+    background: #fff; color: #606266; border: 1px solid #dcdfe6; }
+  .sqlins-tab:hover { color: #409EFF; border-color: #409EFF; }
+  .sqlins-tab.on { background: #409EFF; color: #fff; border-color: #409EFF; font-weight: 600; }
+  .sqlins-tab .sub { font-weight: 400; opacity: .8; font-size: 12px; margin-left: 4px; }
 </style>
 
 <div class="sqlins-page">
@@ -56,10 +64,11 @@
       {% endfor %}
     </select>
     <input type="hidden" name="days" value="{{ days }}">
+    <input type="hidden" name="mode" value="{{ mode }}">
     <div class="sqlins-days">
       {% for d in day_choices %}
         <a class="sqlins-day {% if days == d %}on{% endif %}"
-           href="?instance={{ selected_instance }}&days={{ d }}">{{ d }} 天</a>
+           href="?instance={{ selected_instance }}&days={{ d }}&mode={{ mode }}">{{ d }} 天</a>
       {% endfor %}
     </div>
     {% if instance %}
@@ -67,77 +76,175 @@
     {% endif %}
   </form>
 
+  <!-- 两种看法的 Tab -->
+  <div class="sqlins-tabs">
+    <a class="sqlins-tab {% if mode == 'cumulative' %}on{% endif %}"
+       href="?instance={{ selected_instance }}&days={{ days }}&mode=cumulative">
+      累计水位<span class="sub">看当前值</span>
+    </a>
+    <a class="sqlins-tab {% if mode == 'delta' %}on{% endif %}"
+       href="?instance={{ selected_instance }}&days={{ days }}&mode=delta">
+      增量 / 峰值<span class="sub">看这段时间发生了什么</span>
+    </a>
+  </div>
+
   {% if instance %}
-    <div class="sqlins-kpi">
-      <div class="sqlins-kpi-item">
-        <div class="label">巡检记录数</div>
-        <div class="value">{{ score_count }}</div>
-      </div>
-      <div class="sqlins-kpi-item">
-        <div class="label">水位采集次数</div>
-        <div class="value">{{ metric_count }}</div>
-      </div>
-      <div class="sqlins-kpi-item">
-        <div class="label">最近健康分</div>
-        <div class="value">
-          {% if overview.latest_score %}{{ overview.latest_score.score }}{% else %}-{% endif %}
-        </div>
-      </div>
-      <div class="sqlins-kpi-item">
-        <div class="label">最近风险(高/中)</div>
-        <div class="value">
-          {% if overview.latest_score %}
-            {{ overview.latest_score.high }} / {{ overview.latest_score.medium }}
-          {% else %}-{% endif %}
-        </div>
-      </div>
-    </div>
 
-    {% if metric_count == 0 %}
-      <div class="sqlins-warn">
-        还没有水位采集数据 —— 趋势线要靠采集点连起来。
-        点上面的「立即采集一次水位」可以马上采一条; 之后每次巡检结束也会自动采一条。
+    {% if mode == 'delta' %}
+      {# ================= Phase 3: 增量视图 ================= #}
+      {% if delta_count == 0 %}
+        <div class="sqlins-warn">
+          还没有足够的水位采样点算出增量 —— 增量需要**至少两次**采样。
+          点上面的「立即采集一次水位」可以马上补一条; 之后定时采集会持续补。
+        </div>
+      {% else %}
+        <div class="sqlins-kpi">
+          <div class="sqlins-kpi-item">
+            <div class="label">参与计算的采样点</div>
+            <div class="value">{{ delta_samples }}</div>
+          </div>
+          <div class="sqlins-kpi-item">
+            <div class="label">时间桶数(每桶 {{ delta_bucket_label }})</div>
+            <div class="value">{{ delta_count }}</div>
+          </div>
+          <div class="sqlins-kpi-item">
+            <div class="label">平均QPS</div>
+            <div class="value">
+              {% if delta_summary.r_queries is not None %}{{ delta_summary.r_queries|floatformat:3 }}{% else %}-{% endif %}
+            </div>
+          </div>
+          <div class="sqlins-kpi-item">
+            <div class="label">新增慢查询</div>
+            <div class="value">{{ delta_summary.d_slow_queries|default:0 }}</div>
+          </div>
+          <div class="sqlins-kpi-item">
+            <div class="label">新增语句数</div>
+            <div class="value">{{ delta_summary.d_queries|default:0 }}</div>
+          </div>
+          <div class="sqlins-kpi-item">
+            <div class="label">连接使用率峰值</div>
+            <div class="value">
+              {% if delta_summary.x_connection_usage_pct is not None %}{{ delta_summary.x_connection_usage_pct|floatformat:2 }}%{% else %}-{% endif %}
+            </div>
+          </div>
+          <div class="sqlins-kpi-item">
+            <div class="label">历史最大连接数(自启动)</div>
+            <div class="value">
+              {% if delta_summary.l_max_used_connections is not None %}{{ delta_summary.l_max_used_connections }}{% else %}-{% endif %}
+            </div>
+          </div>
+          <div class="sqlins-kpi-item">
+            <div class="label">库大小增长</div>
+            <div class="value">
+              {% if delta_summary.g_db_size_mb is not None %}{{ delta_summary.g_db_size_mb|floatformat:2 }} MB{% else %}-{% endif %}
+            </div>
+          </div>
+        </div>
+
+        {% for c in delta_charts %}
+          <div class="sqlins-card">
+            <h2>{{ c.title }}</h2>
+            <div class="desc">{{ c.desc }}</div>
+            {{ c.html|safe }}
+          </div>
+        {% endfor %}
+
+        <div class="sqlins-card">
+          <h2>增量口径说明</h2>
+          <div class="sqlins-legend">
+            <b>增量怎么来的</b>: 相邻两次水位采样的<b>差值</b>, 再按时间桶汇总。
+            不是 MySQL 原生的时间段统计 —— 采样点越密, 越接近真实曲线。<br>
+            <b>覆盖范围</b>: 从<b>开始采样之后</b>。想查更早的历史,
+            需要 MySQL 侧开着慢日志(见「巡检缺口」), 这一层目前做不到。<br>
+            <b>三类指标分别怎么算</b>:
+            累计计数器(语句数/慢查询数/扫描数)取<b>差值</b>;
+            瞬时量(连接数/使用率/延迟)取<b>区间峰值</b>;
+            规模量(库大小/表数量)取<b>首尾差</b>。<br>
+            <b>历史最大连接数</b>: 这是 MySQL <b>自启动以来</b>的历史最大值,
+            不是这段时间的峰值 —— 所以只当参照值放在卡片里, <b>不画成曲线</b>
+            (量级差太多, 画在一起会把真正想看的尖峰压成贴底直线)。<br>
+            <b>为什么峰值比平均值重要</b>: 定时巡检最容易漏掉的就是**瞬时打满** ——
+            平均值看着正常, 峰值已经撞顶了。<br>
+            <b>采样中断</b>: 采样点之间若有中断(MySQL 重启 / 采集失败),
+            该段的差值会被跳过, 增量会**偏小**, 属保守估计。
+          </div>
+        </div>
+      {% endif %}
+
+    {% else %}
+      {# ================= Phase 2: 累计水位 ================= #}
+      <div class="sqlins-kpi">
+        <div class="sqlins-kpi-item">
+          <div class="label">巡检记录数</div>
+          <div class="value">{{ score_count }}</div>
+        </div>
+        <div class="sqlins-kpi-item">
+          <div class="label">水位采集次数</div>
+          <div class="value">{{ metric_count }}</div>
+        </div>
+        <div class="sqlins-kpi-item">
+          <div class="label">最近健康分</div>
+          <div class="value">
+            {% if overview.latest_score %}{{ overview.latest_score.score }}{% else %}-{% endif %}
+          </div>
+        </div>
+        <div class="sqlins-kpi-item">
+          <div class="label">最近风险(高/中)</div>
+          <div class="value">
+            {% if overview.latest_score %}
+              {{ overview.latest_score.high }} / {{ overview.latest_score.medium }}
+            {% else %}-{% endif %}
+          </div>
+        </div>
+      </div>
+
+      {% if metric_count == 0 %}
+        <div class="sqlins-warn">
+          还没有水位采集数据 —— 趋势线要靠采集点连起来。
+          点上面的「立即采集一次水位」可以马上采一条; 之后每次巡检结束也会自动采一条。
+        </div>
+      {% endif %}
+
+      {% if charts.score %}
+        <div class="sqlins-card">
+          <h2>健康分</h2>
+          <div class="desc">每次巡检自算的健康分(满分 100), 越低问题越多</div>
+          {{ charts.score|safe }}
+        </div>
+      {% endif %}
+
+      {% if charts.risk %}
+        <div class="sqlins-card">
+          <h2>风险条目</h2>
+          <div class="desc">每次巡检命中的高/中/低风险与提示条目数</div>
+          {{ charts.risk|safe }}
+        </div>
+      {% endif %}
+
+      {% for g in metric_groups %}
+        <div class="sqlins-card">
+          <h2>{{ g.name }}指标</h2>
+          <div class="desc">
+            {% for m in g.items %}<b>{{ m.label }}</b>{% if m.unit %} ({{ m.unit }}){% endif %}{% if not forloop.last %} · {% endif %}{% endfor %}
+          </div>
+          {{ g.html|safe }}
+        </div>
+      {% endfor %}
+
+      <div class="sqlins-card">
+        <h2>口径说明</h2>
+        <div class="sqlins-legend">
+          <b>能采集到的(数据库视角)</b>: 当前/运行中/峰值连接数与连接使用率 · 语句平均延迟与执行数 ·
+          表扫描次数 · 文件IO次数与延迟 · 慢查询数 · 表锁等待次数 · MySQL进程内存与缓冲池占用率 ·
+          库大小与表数量 · 锁等待与 InnoDB 锁等待。<br>
+          <b>采集不到的(操作系统视角)</b>: OS 的 CPU 使用率、内存总量与使用率、磁盘使用率 ——
+          这些只能通过登录主机采集, 不在本功能范围内。<br>
+          <b>缺失说明</b>: 某个指标没有数据, 说明该版本没有对应的系统视图(已自动降级跳过),
+          可在采集记录里看到具体原因。
+        </div>
       </div>
     {% endif %}
 
-    {% if charts.score %}
-      <div class="sqlins-card">
-        <h2>健康分</h2>
-        <div class="desc">每次巡检自算的健康分(满分 100), 越低问题越多</div>
-        {{ charts.score|safe }}
-      </div>
-    {% endif %}
-
-    {% if charts.risk %}
-      <div class="sqlins-card">
-        <h2>风险条目</h2>
-        <div class="desc">每次巡检命中的高/中/低风险与提示条目数</div>
-        {{ charts.risk|safe }}
-      </div>
-    {% endif %}
-
-    {% for g in metric_groups %}
-      <div class="sqlins-card">
-        <h2>{{ g.name }}指标</h2>
-        <div class="desc">
-          {% for m in g.items %}<b>{{ m.label }}</b>{% if m.unit %} ({{ m.unit }}){% endif %}{% if not forloop.last %} · {% endif %}{% endfor %}
-        </div>
-        {{ g.html|safe }}
-      </div>
-    {% endfor %}
-
-    <div class="sqlins-card">
-      <h2>口径说明</h2>
-      <div class="sqlins-legend">
-        <b>能采集到的(数据库视角)</b>: 当前/运行中/峰值连接数与连接使用率 · 语句平均延迟与执行数 ·
-        表扫描次数 · 文件IO次数与延迟 · 慢查询数 · 表锁等待次数 · MySQL进程内存与缓冲池占用率 ·
-        库大小与表数量 · 锁等待与 InnoDB 锁等待。<br>
-        <b>采集不到的(操作系统视角)</b>: OS 的 CPU 使用率、内存总量与使用率、磁盘使用率 ——
-        这些只能通过登录主机采集, 不在本功能范围内。<br>
-        <b>缺失说明</b>: 某个指标没有数据, 说明该版本没有对应的系统视图(已自动降级跳过),
-        可在采集记录里看到具体原因。
-      </div>
-    </div>
   {% else %}
     <div class="sqlins-card">
       <div class="sqlins-empty">

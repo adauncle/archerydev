@@ -235,8 +235,14 @@ def describe_schedule(schedule):
 METRICS_COLLECT_FUNC = "sql.extensions.sql_inspect.tasks.collect_all_metrics"
 ## django-q2 任务名 (全局唯一, 不带实例 id)
 METRICS_Q_NAME = "sql_inspect_metrics"
-## 默认采集频率 (每 10 分钟)
-METRICS_DEFAULT_CRON = "*/10 * * * *"
+## 默认采集频率
+##
+## Phase 3 改动 (2026-10-30): */10 → */1
+##   起因: 产品负责人指出"定时巡检错过了某个负载区间, 巡检就没作用了"。
+##   巡检是**抽样**, 采样越密, 越不容易漏掉负载尖峰。
+##   成本实测: 一次采集 ~26ms (134 dev, 140 张表) → 1 分钟一档 = 0.04% 开销。
+##   ⚠️ 必须配套保留期清理 (tasks.py::collect_all_metrics 里做), 否则表会膨胀。
+METRICS_DEFAULT_CRON = "*/1 * * * *"
 
 
 def metrics_cron():
