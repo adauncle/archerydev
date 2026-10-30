@@ -657,6 +657,72 @@ def test_notify_sends_group_for_batch_source(env, monkeypatch):
     assert "健康分: 72" in sent[0]
 
 
+# ===========================================================================
+# 2026-10-29 修复: 取实例所属资源组 (M2M, 不是 FK)
+#
+# ⚠️ 原实现用 getattr(instance,'group_id') —— Instance 上根本没有这个属性,
+#    恒返回 None → 批量/定时巡检的钉钉群通知**一直发不出去**,
+#    而且日志打的是"资源组没配 webhook" —— 极具误导性。
+# ===========================================================================
+
+def test_resource_group_of_finds_m2m_group(env):
+    """实例所属资源组要走 M2M 反查。"""
+    grp = si_notify._resource_group_of(env["inst_a"])
+    assert grp is not None, "应该能查到实例所属的资源组"
+    assert grp.group_id == env["group"].group_id
+
+
+def test_resource_group_of_prefers_group_with_webhook(env):
+    """一个实例属于多个组时, 取**配了钉钉 webhook 的那个**。"""
+    env["group"].ding_webhook = ""
+    env["group"].save()
+    grp_with_hook = ResourceGroup.objects.create(
+        group_name="si_p15_group_hook", group_parent_id=0, is_deleted=0,
+        ding_webhook="https://oapi.dingtalk.com/robot/send?access_token=xxx",
+    )
+    env["inst_a"].resource_group.add(grp_with_hook)
+
+    grp = si_notify._resource_group_of(env["inst_a"])
+    assert grp is not None
+    assert grp.group_id == grp_with_hook.group_id, "应该优先取配了 webhook 的组"
+    assert grp.ding_webhook
+
+
+def test_resource_group_of_none_when_no_group(env):
+    """实例不属于任何组时返回 None (而不是抛异常)。"""
+    env["inst_a"].resource_group.clear()
+    assert si_notify._resource_group_of(env["inst_a"]) is None
+
+
+def test_notify_group_message_reaches_ding_when_webhook_set(env, monkeypatch):
+    """端到端: 组配了 webhook → 群通知真的发出去 (之前恒跳过)。"""
+    import sys
+    import types
+
+    env["group"].ding_webhook = "https://oapi.dingtalk.com/robot/send?access_token=xxx"
+    env["group"].save()
+
+    calls = []
+
+    class _FakeMsgSender:
+        @staticmethod
+        def send_ding(webhook, content):
+            calls.append((webhook, content))
+            return True
+
+    monkeypatch.setitem(
+        sys.modules, "common.utils.sendmsg",
+        types.SimpleNamespace(MsgSender=_FakeMsgSender),
+    )
+    task = InspectTask.objects.create(
+        instance=env["inst_a"], status="success", created_by=env["su"],
+        inspector_token="archery-n-hook", source="batch", health_score=72,
+    )
+    si_notify.notify_inspect_done(task)
+    assert calls, "配了 webhook 就该真的发出群通知"
+    assert calls[0][0] == env["group"].ding_webhook
+
+
 def test_notify_person_only_when_high_risk(env, monkeypatch):
     person = []
     monkeypatch.setattr(si_notify, "_send_group", lambda msg, task: True)

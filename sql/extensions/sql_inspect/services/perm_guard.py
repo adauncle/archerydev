@@ -9,7 +9,15 @@
 **上游 Archery 根本没有 InstancePermission 这个模型** (sql/models.py 里没有)。
 Archery 真实的实例可见性模型是**资源组间接关联**:
 
-    ResourceGroup.users  ←→  ResourceGroup.instance  ←→  Instance
+    Users.resource_group  ←M2M→  ResourceGroup  ←M2M→  Instance.resource_group
+
+⚠️ **两段都是 ManyToManyField, 不是 FK** (sql/models.py:73 / sql/models.py:250):
+  - `Instance` 上**没有 `group_id` 属性** → `getattr(instance, "group_id", None)`
+    恒为 None → 任何"按实例反查资源组"的代码都会静默拿到空结果
+    (2026-10-29 在批量体检上踩过, 见 changelog
+     docs/changelogs/2026-10-29_sql-inspect-batch-group-m2m-fix.md)
+  - 反向访问器: `group.instance_set` (实例侧) / `group.users_set` (用户侧)
+  - 反向**查询名**: `ResourceGroup.objects.filter(instance=...)` / `filter(users=...)`
 
 入口: `sql.utils.resource_group.user_instances(user)`
   - 用户属于 `sql.query_all_instances` 权限组 → 全部实例

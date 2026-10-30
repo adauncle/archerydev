@@ -18,6 +18,10 @@
       {% endif %}
     </div>
     <div class="sqlins-modal-body">
+      {# ⚠️ 必须渲染 csrf_token: Django 只有在响应里用了 token 才会下发 csrftoken cookie。
+         本页原本不渲染 → 浏览器只能靠"登录页带下来的那个 cookie"兜底, 批次提交会 403。
+         渲染它 = 每个访问本页的人都会拿到/刷新 cookie, 提交不再依赖登录态的副作用。 #}
+      {% csrf_token %}
       <label for="sqlins-b-group">资源组</label>
       <select id="sqlins-b-group" onchange="sqlinsBatchPreview();">
         <option value="">请选择资源组</option>

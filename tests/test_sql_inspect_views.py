@@ -83,7 +83,7 @@ def env():
         suggested_sql="CREATE INDEX `idx_t_c` ON `db_a`.`t` (`c`);",
         rows_examined=1500000, rows_sent=100,
     )
-    return dict(inst_a=inst_a, inst_b=inst_b, su=su, rd=rd,
+    return dict(inst_a=inst_a, inst_b=inst_b, su=su, rd=rd, rg=rg,
                 task_a=task_a, task_b=task_b, finding=finding, advice=advice)
 
 
@@ -202,6 +202,77 @@ def test_dba_group_sees_all(env):
     r = c.get(reverse("sql_inspect:task_list"))
     body = r.content.decode("utf-8")
     assert "si_inst_a" in body and "si_inst_b" in body
+
+
+# ===========================================================================
+# 批量体检弹窗 · 资源组下拉 (2026-10-29 修复)
+#
+# ⚠️ 这组测试是补上 Phase 1.5 的覆盖缺口:
+#    之前**没有任何测试断言 task_list 的 resource_groups 上下文**,
+#    只测了 api_batch_start (走 group.instance_set, 另一条能工作的代码路径),
+#    于是"下拉恒空"这个 bug 一直没人发现。
+#
+# ⚠️ 全部用**真实模型对象** —— Instance.resource_group 是 M2M,
+#    手搓假对象会把 bug 一起 mock 掉。
+# ===========================================================================
+
+def test_task_list_dropdown_has_resource_group(env):
+    """superuser 的批量体检下拉里必须有资源组 (曾恒空)。"""
+    c = Client(raise_request_exception=False)
+    c.force_login(env["su"])
+    r = c.get(reverse("sql_inspect:task_list"))
+    assert r.status_code == 200
+    body = r.content.decode("utf-8")
+    # option 文案: "<组名> (<N> 个实例)"
+    assert "si_rd_group (1 个实例)" in body, "批量体检下拉里应有 si_rd_group"
+    assert '<option value="%s"' % env["rg"].group_id in body
+
+
+def test_task_list_dropdown_only_visible_instances_groups(env):
+    """只列"当前用户可见实例所属的资源组" —— 别人的组不该出现在下拉里。"""
+    # inst_b 所在组, 但 rd 不在这个组 → rd 看不到 inst_b
+    rg_b = ResourceGroup.objects.create(
+        group_name="si_b_only_group", group_parent_id=0, is_deleted=0,
+    )
+    rg_b.instance_set.add(env["inst_b"])
+
+    _grant(env["rd"], "view_inspecttask")
+    c = Client(raise_request_exception=False)
+    c.force_login(env["rd"])
+    r = c.get(reverse("sql_inspect:task_list"))
+    body = r.content.decode("utf-8")
+    assert "si_rd_group" in body, "rd 自己在的组应该出现"
+    assert "si_b_only_group" not in body, "rd 看不到的组不该出现在下拉里"
+
+    # superuser 看全量 → 该组应该出现
+    c2 = Client(raise_request_exception=False)
+    c2.force_login(env["su"])
+    body2 = c2.get(reverse("sql_inspect:task_list")).content.decode("utf-8")
+    assert "si_b_only_group" in body2, "superuser 看全量, 该组应该出现"
+
+
+def test_task_list_dropdown_instance_in_multiple_groups(env):
+    """一个实例属于多个组时, 每个组下都要列出它 (M2M 语义)。"""
+    rg2 = ResourceGroup.objects.create(
+        group_name="si_multi_group", group_parent_id=0, is_deleted=0,
+    )
+    rg2.instance_set.add(env["inst_a"])
+
+    c = Client(raise_request_exception=False)
+    c.force_login(env["su"])
+    body = c.get(reverse("sql_inspect:task_list")).content.decode("utf-8")
+    assert "si_rd_group (1 个实例)" in body
+    assert "si_multi_group (1 个实例)" in body
+
+
+def test_task_list_dropdown_skips_deleted_group(env):
+    """is_deleted=1 的组不该出现在下拉里。"""
+    env["rg"].is_deleted = 1
+    env["rg"].save()
+    c = Client(raise_request_exception=False)
+    c.force_login(env["su"])
+    body = c.get(reverse("sql_inspect:task_list")).content.decode("utf-8")
+    assert "si_rd_group" not in body, "已删除的组不该出现在下拉里"
 
 
 # ===========================================================================

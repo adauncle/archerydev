@@ -101,22 +101,30 @@ def task_list(request):
 
     # Phase 1.5 B2: 批量体检要用 —— 只把"当前用户可见实例所属的资源组"给出去,
     # 避免出现"勾了组但组里的实例自己看不到"的困惑。
+    #
+    # ⚠️ 上游 Instance 与 ResourceGroup 是 **ManyToManyField** (sql/models.py:250),
+    #    Instance 上**没有 group_id 属性** —— 用 getattr(i,'group_id') 永远拿到 None,
+    #    会让资源组下拉恒空 (2026-10-29 修, 见 changelog
+    #    docs/changelogs/2026-10-29_sql-inspect-batch-group-m2m-fix.md)。
+    #    一个实例可以属于多个资源组, 所以要反着建 map, 不能取"第一个组"。
     from sql.models import ResourceGroup
 
-    visible = list(instances)
-    group_ids = {i.group_id for i in visible if getattr(i, "group_id", None)}
+    visible = list(instances.prefetch_related("resource_group"))
+    group_map = {}
+    for inst in visible:
+        for grp in inst.resource_group.all():
+            group_map.setdefault(grp.group_id, []).append(
+                {"id": inst.id, "name": inst.instance_name}
+            )
     resource_groups = []
-    if group_ids:
+    if group_map:
         for group in ResourceGroup.objects.filter(
-            group_id__in=group_ids, is_deleted=0,
+            group_id__in=list(group_map.keys()), is_deleted=0,
         ).order_by("group_name"):
             resource_groups.append({
                 "group_id": group.group_id,
                 "group_name": group.group_name,
-                "instances": [
-                    {"id": i.id, "name": i.instance_name}
-                    for i in visible if i.group_id == group.group_id
-                ],
+                "instances": group_map[group.group_id],
             })
 
     context = {

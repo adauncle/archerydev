@@ -44,14 +44,26 @@ def _base_url():
 
 
 def _resource_group_of(instance):
-    """取实例所属资源组 (拿它的 ding_webhook)。"""
-    try:
-        from sql.models import ResourceGroup
+    """取实例所属资源组 (拿它的 ding_webhook)。
 
-        group_id = getattr(instance, "group_id", None)
-        if not group_id:
-            return None
-        return ResourceGroup.objects.filter(group_id=group_id).first()
+    ⚠️ 上游 Instance 与 ResourceGroup 是 **ManyToManyField** (sql/models.py:250),
+       Instance 上**没有 group_id 属性** —— 原来用 getattr(instance,'group_id')
+       恒返回 None, 导致批量/定时巡检的钉钉群通知一直发不出去,
+       而且日志打的是"资源组没配 webhook" —— 极具误导性。
+       (2026-10-29 修, 见 changelog
+        docs/changelogs/2026-10-29_sql-inspect-batch-group-m2m-fix.md)
+
+    一个实例可以属于多个资源组 → 取**第一个配了钉钉 webhook 的组**;
+    都没配 webhook 就退回第一个组, 由调用方按"没 webhook"处理。
+    """
+    try:
+        groups = list(
+            instance.resource_group.filter(is_deleted=0).order_by("group_id")
+        )
+        for grp in groups:
+            if grp.ding_webhook:
+                return grp
+        return groups[0] if groups else None
     except Exception:  # noqa: BLE001
         logger.warning("取资源组失败 instance=%s", getattr(instance, "id", "?"),
                        exc_info=True)
