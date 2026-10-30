@@ -450,6 +450,16 @@ systemctl restart archery-v114-gunicorn
    想只看长事务，用工具条上的「最短持续」下拉切 ≥3 / ≥10 / ≥60 / ≥300 秒。
 2. **多了一列「当前语句耗时(秒)」**，它不是事务时长而是当前这一条语句的耗时，两者标题已区分开。
 3. **LOCK WAIT 行标红**，出现在列表里就说明有事务被行锁堵住了 —— 这是旧版完全看不到的一类。
-4. **AI 实例仍需补权限**：`GRANT PROCESS ON *.* TO 'archery'@'172.20.2.110';`
-   （另需 performance_schema 的 SELECT 权限才能取到语句明细）
+4. **AI 实例权限现状**（2026-10-30 15:05 复核）：
+   - `GRANT PROCESS` **已由产品负责人授权并生效** → `INNODB_TRX` / `PROCESSLIST` 可读，
+     「事务信息」tab 现在返回 `status=0`（此前是 `status=1` + 缺权限提示）
+   - **但 `performance_schema` 的 SELECT 还没给**（`events_statements_current` / `threads` / `data_locks` 仍 1142）
+     → 事务列表能出来，但**语句明细那几列是空的**，且「锁信息」tab 仍是 `status=1`
+   - 补齐方式（在 AI 实例 172.20.2.118 上执行）：
+     ```sql
+     GRANT SELECT ON performance_schema.* TO 'archery'@'172.20.2.110';
+     ```
+     补完后「事务信息」的语句明细 / 事件类型 / 扫描行数 / 当前语句耗时 / OS线程号
+     与「锁信息」的持有锁子表才能正常显示。
+
 
