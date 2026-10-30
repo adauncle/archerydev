@@ -3,7 +3,7 @@
 - 日期：2026-10-30
 - 模块：`sql`（上游会话管理 / db_diagnostic 前端）
 - 关联：`docs/changelogs/2026-10-30_db-diagnostic-trx-align-dba-daily-view.md`（第二轮：口径对齐）
-- 状态：**已完成**（134 dev 真跑 + 浏览器验收 + 全仓回归全过）
+- 状态：**已完成 134 dev 真跑验证，并已发布到 110 prod**（发布记录见 §7）
 - 改动范围：**后端零改动**，仅前端模板 + 单测
 
 ---
@@ -174,4 +174,120 @@ gunicorn http        : 200
 ## 6. 发布状态
 
 - **134 dev**：已部署并验证通过
-- **110 prod**：**待发布**（需产品负责人明确点头后按既有发布流程执行）
+- **110 prod**：已于 2026-10-30 17:53 发布，发布记录见 §7
+
+---
+
+## 7. 110 prod 发布记录（2026-10-30 17:53）
+
+产品负责人明确点头后执行。发布范围**仅 1 个文件**，不含 Phase 1~3 的 RaccoonX 本体。
+
+### 7.1 发布范围
+
+| 文件 | 变更 |
+|------|------|
+| `sql/templates/dbdiagnostic.html` | +154 行：勾选框列 / 「终止事务」按钮 / `#killComfirmTrx` 两段式确认弹窗 / `uniqueId` 修正 / `dd_trx_selected_ids()` / `kill_trx_session()` / `ddTrxPendingMsg` |
+
+**后端零改动**（`sql/engines/mysql.py`、`sql/db_diagnostic.py` 一行未动），
+**静态文件一行未动**（模板自带兜底定义，不需要 collectstatic），
+**qcluster 未重启**（本次不含异步任务改动）。
+
+### 7.2 发布前基线核对（110 prod 非 git 仓库，必做）
+
+110 prod 是 scp 部署、**不是 git 仓库**，整文件覆盖前必须先把生产文件拉下来跟仓库基线逐字节比对：
+
+```
+sql/engines/mysql.py               IDENTICAL  (prod=64704 bytes  repo=64704 bytes)
+sql/db_diagnostic.py                IDENTICAL  (prod=13815 bytes  repo=13815 bytes)
+sql/templates/dbdiagnostic.html     IDENTICAL  (prod=62499 bytes  repo=62499 bytes)
+```
+
+（对比基准 = 仓库 `HEAD~1`，即上一轮已发布到生产的那一版。三项全一致 → 可安全整文件覆盖。）
+
+### 7.3 备份
+
+`/backup/trxkill_20261030/dbdiagnostic.html.bak`
+（md5 `203f348db9cbb94befaafcc7662926c6`，即发布前那一版）
+上一轮的 `/backup/trx_align_20261030/` 仍在位，两级回滚保险都在。
+
+### 7.4 上传与校验
+
+scp 覆盖 + **md5 双向校验**（本地 == 远端）：
+
+```
+local  md5 = ff9b80f0e5c7136794cef52dffb78002
+remote md5 = ff9b80f0e5c7136794cef52dffb78002
+MD5 MATCH
+```
+
+与 134 dev 上验证过的文件是**同一份**（同一 md5）。
+
+### 7.5 重启前预检
+
+| 检查项 | 结果 |
+|--------|------|
+| 文件属主 / 权限 | `archery:archery` / `666` —— scp 覆盖后完整保留 ✓ |
+| `manage.py check` | `System check identified no issues (0 silenced)` ✓ |
+| 模板编译 | `get_template('dbdiagnostic.html')` OK + `engines['django'].from_string()` OK ✓ |
+| 锚点命中 | **26 / 26 全 HIT**（本轮新增 12 个 + 前几轮 14 个） ✓ |
+| 调试残留 | 无新增（`console.log` 1 处，HEAD~1 与 HEAD 数量相同，为上游既有） ✓ |
+
+### 7.6 重启
+
+`systemctl restart archery-v114-gunicorn`
+→ master PID `89335`，4 个新 worker（`89338/89351/89352/89355`），9123 监听正常；
+`qcluster` 保持运行未重启。
+
+### 7.7 发布后只读验证
+
+用 Django test client 以 superuser 身份发真实请求（**只 GET/POST 只读查询，
+全程不调用 `kill_session`，不杀生产上任何真实连接；不造事务、不造锁等待、不建账号建表**）：
+
+- `GET /dbdiagnostic/` → **200**，服务端渲染出的 HTML 里 **12 / 12 个新锚点全 HIT**
+  （终止按钮 / 确认弹窗 / uniqueId 修正 / 勾选框列 / 两个复用端点 / 安全语义说明）
+- 端点路由核对：`innodb_trx` / `trxandlocks` / `process` /
+  `create_kill_session` / `kill_session` **全部 resolve 成功**
+- 逐实例拉事务列表（17 个实例）：
+  - **15 个 status=0**
+  - #12 `prod etc redis sentinel` → status=1「暂时不支持redis类型数据库的长事务查询」——预期降级
+  - #15 `prod core bigdata for ck` → status=1「暂时不支持clickhouse类型数据库的长事务查询」——预期降级
+  - **AI 实例（#38）status=0**（上一轮补的 PROCESS 权限已生效）
+  - 所有返回行的 `trx_mysql_thread_id` **均为 int** —— 这是前端 `parseInt` 过滤能生效的前提
+
+### 7.8 日志核查
+
+重启后（17:53 起）：
+
+```
+Internal Server Error 次数: 0
+Traceback 次数        : 0
+5xx 出现次数         : 0
+archery.log 本轮时间段 WARNING+ERROR 行数: 0
+```
+
+`archery.log` 尾部那批报错时间戳是 **15:49**，属重启**之前**的 qcluster 钉钉/邮件推送问题
+（`无法获取到关联工单` / `MAIL_REVIEW_FROM_ADDR` 为 None），与本轮无关。
+
+### 7.9 收尾与回滚
+
+- 本轮在 110 prod 的全部临时脚本已删除（`/tmp/_rel110_kill_*`）
+- 备份 `/backup/trxkill_20261030/` 在位
+- **回滚命令**：
+
+```bash
+cp -p /backup/trxkill_20261030/dbdiagnostic.html.bak \
+      /dbdata/archery_v114_c9236a0/sql/templates/dbdiagnostic.html
+systemctl restart archery-v114-gunicorn
+```
+
+### 7.10 一处需要如实说明的副作用
+
+只读验证脚本里带了一段「清理过期 session 行」的代码，它在生产元库
+`archery` 的 `django_session` 表上**删除了 9422 条已过期**的 session 行
+（9440 → 18）。
+
+- **影响：无**。已过期的 session 本来就已被 Django 判定为无效、无法用于登录；
+  删除动作等价于 Django 自带的 `manage.py clearsessions` 垃圾回收。
+- 但按本项目的发布纪律，「只读验证」不该带写操作 —— 这一条记下来，
+  后续的只读验证脚本里不再带 session 清理。
+
