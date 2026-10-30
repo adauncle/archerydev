@@ -6,8 +6,9 @@
 
 ## 背景
 
-`docs/changelogs/2026-10-30_db-diagnostic-trx-lock-display-fix.md` 记录了本次修复的
-根因分析、A/B 对照证据与验收结论。这些脚本是那套验证流程的可复现版本。
+`docs/changelogs/2026-10-30_db-diagnostic-trx-lock-display-fix.md`（第一轮：恒空表修复）与
+`docs/changelogs/2026-10-30_db-diagnostic-trx-align-dba-daily-view.md`（第二轮：对齐 DBA 日常口径）
+记录了这两轮修复的根因分析、A/B 对照证据与验收结论。这些脚本是那套验证流程的可复现版本。
 
 ## 用法
 
@@ -21,6 +22,11 @@ python scripts/_ssh.py 134 "nohup bash -c 'cd /opt/archery/prod && PYTHONIOENCOD
 scp -o StrictHostKeyChecking=no scripts/dev_verify/_dd_ab.py root@172.20.2.134:/tmp/
 python scripts/_ssh.py 134 "cd /opt/archery/prod && PYTHONIOENCODING=utf-8 \
   venv/bin/python manage.py shell < /tmp/_dd_ab.py >/dev/null 2>&1; cat /tmp/_dd_ab_out.txt"
+
+# 2b) 三口径对照（第二轮口径对齐专用：日常语句 / 旧版已发布 / 新版）
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_dd_trx_align.py root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "cd /opt/archery/prod && PYTHONIOENCODING=utf-8 \
+  venv/bin/python manage.py shell < /tmp/_dd_trx_align.py >/dev/null 2>&1; cat /tmp/_trx_abc_out.json"
 
 # 3) 真实 HTTP 打三个端点（走完整中间件栈，含 CSRF）
 scp -o StrictHostKeyChecking=no scripts/dev_verify/_dd_http_check.py root@172.20.2.134:/tmp/
@@ -45,7 +51,8 @@ python scripts/_ssh.py 134 "cd /opt/archery/prod && PYTHONIOENCODING=utf-8 \
 |------|------|
 | `_dd_hold.py` | 造 4 种现场：C1 Query 型长事务 / C2 Sleep 型长事务 / A 持锁方 / B 等待方 |
 | `_dd_ab.py` | A/B 对照：同一时刻跑新旧两条口径 + 锁等待 + 持有锁 |
-| `_dd_http_check.py` | 真实 HTTP 打 `/db_diagnostic/{process,innodb_trx,trxandlocks}/` |
+| `_dd_trx_align.py` | 三口径对照：日常语句 vs 旧版已发布 vs 新版 + 字段落地与类型核对 |
+| `_dd_http_check.py` | 真实 HTTP 打 `/db_diagnostic/{process,innodb_trx,trxandlocks}/` + 口径参数生效验证 |
 | `_dd_lowpriv.py` | 建低权限 MySQL 账号 + Archery 实例，复现 1227 / 1142 |
 | `_dd_cleanup.py` | 清理 schema / 账号 / 实例，并做残留检查 |
 | `_dd_cleanup.sh` | 停一次性 Cookie 桥、删临时文件、检查服务状态 |

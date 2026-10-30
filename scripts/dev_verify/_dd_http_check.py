@@ -109,12 +109,33 @@ for path in (
         w("  held_locks = %s" % len(j["held_locks"]))
     if "stats" in j:
         w("  stats      = %s" % j["stats"])
+    if "scope" in j:
+        w("  scope      = %s" % j["scope"])
     if j.get("warning"):
         w("  warning    = %s" % str(j["warning"])[:220])
     for r in (j.get("rows") or [])[:6]:
         w("    - %s" % {k: str(v)[:70] for k, v in r.items()})
     for r in (j.get("held_locks") or [])[:8]:
         w("    H %s" % {k: str(v)[:70] for k, v in r.items()})
+
+# ---- 口径参数生效验证（min_duration / limit）----
+w("")
+w("=" * 78)
+w("口径参数生效验证")
+w("=" * 78)
+for label, payload in (
+    ("min_duration=60", {"instance_name": "archery", "min_duration": "60"}),
+    ("min_duration=0&limit=2", {"instance_name": "archery", "min_duration": "0", "limit": "2"}),
+    ("min_duration=abc(非法)", {"instance_name": "archery", "min_duration": "abc"}),
+):
+    try:
+        st, body = post("/db_diagnostic/innodb_trx/", payload)
+        j = json.loads(body)
+    except Exception as e:
+        w("%s -> REQUEST ERROR %r" % (label, e))
+        continue
+    w("%-24s http=%s status=%s rows=%s scope=%s"
+      % (label, st, j.get("status"), len(j.get("rows") or []), j.get("scope")))
 
 OUT.close()
 print("HTTP CHECK DONE")

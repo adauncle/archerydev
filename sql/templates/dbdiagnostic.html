@@ -5,6 +5,19 @@
     <div id="process-toolbar" class="btn-group right" style="display:none;">
         <button id="kill_process" class="btn btn-default" type="button">终止会话</button>
     </div>
+    <!-- CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 事务信息 tab 的口径筛选
+         默认「全部」（不限时长，与 DBA 日常查事务的口径一致），
+         事务数量极多的实例上可以一键切成「只看长事务」。 -->
+    <div id="trx-toolbar" class="btn-group right" style="display:none;">
+        <span class="text-muted" style="margin-right:6px;">最短持续</span>
+        <select id="trx_min_duration" class="form-control selectpicker" title="事务最短已持续秒数">
+            <option value="0">全部</option>
+            <option value="3">≥ 3 秒</option>
+            <option value="10">≥ 10 秒</option>
+            <option value="60">≥ 60 秒</option>
+            <option value="300">≥ 300 秒</option>
+        </select>
+    </div>
     <!-- Nav tabs -->
     <ul id="nav-tabs" class="nav nav-tabs" role="tablist">
         <li id="process_tab" class="active">
@@ -161,6 +174,7 @@
         function get_process_list() {
             $("#command-div").show();
             $("#process-toolbar").show();
+            $("#trx-toolbar").hide();
             if ($("#instance_name").val()) {
                 //初始化table
                 $('#process-list').bootstrapTable('destroy').bootstrapTable({
@@ -350,6 +364,7 @@
         function get_space_list() {
             $("#command-div").hide();
             $("#process-toolbar").hide();
+            $("#trx-toolbar").hide();
             if ($("#instance_name").val()) {
                 //初始化table
                 $('#tablespace-list').bootstrapTable('destroy').bootstrapTable({
@@ -414,7 +429,7 @@
         // 查询失败时不能还写「当前没有长事务」—— 红色错误条下面挂一句「没有数据」
         // 等于自相矛盾，正是本次要消除的「查不了 vs 真没有」混淆。
         // 这两个变量由各自的 responseHandler 在每次响应时重置。
-        var ddTrxEmptyText = '当前没有符合条件的长事务';
+        var ddTrxEmptyText = '当前没有符合条件的事务';
         var ddLockEmptyText = '当前没有锁等待（没有事务被阻塞）';
 
         // CUSTOM-MODIFIED: 2026-10-30 —— 兜底定义 truncateText / formatSqlText
@@ -480,6 +495,16 @@
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;');
+        }
+
+        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 安全渲染 SQL 文本
+        //
+        // detailFormatter 拿到的是原始行对象，不经过 bootstrap-table 的 escape，
+        // 所以这里必须自己转义 —— 一条含 <script> 的 SQL 不能在 DBA 浏览器里执行。
+        function render_sql_detail(text) {
+            if (text === null || text === undefined) { return ''; }
+            var safe = escape_html(String(text));
+            return safe.replace(/\r\n/g, '<br>').replace(/\n/g, '<br>');
         }
 
         // CUSTOM-MODIFIED: 2026-10-30 —— 渲染「当前已持有的锁」子表
@@ -548,6 +573,7 @@
         function get_trx_list() {
             $("#command-div").hide();
             $("#process-toolbar").hide();
+            $("#trx-toolbar").show();
             render_tip('#trx-tip', 'info', '');
             if ($("#instance_name").val()) {
                 //初始化table
@@ -577,46 +603,72 @@
                     cardView: false,                    //是否显示详细视图
                     detailView: true,                  //是否显示父子表
                     //格式化详情
+                    // CUSTOM-MODIFIED: 2026-10-30 —— detailFormatter 拿到的是【原始行对象】，
+                    // 不经过 bootstrap-table 的 escape 转义，所以 SQL 文本必须自己转义，
+                    // 否则一条含 <script> 的 SQL 就能在 DBA 浏览器里执行。
                     detailFormatter: function (index, row) {
                         var html = [];
-                        $.each(row, function (key, value) {
-                            if (key === 'info') {
-                                html.push('<span>' + formatSqlText(value) + '</span>');
-                            }
-                        });
+                        if (row.trx_query) {
+                            html.push('<div><strong>事务当前语句：</strong>' + render_sql_detail(row.trx_query) + '</div>');
+                        }
+                        if (row.sql_text) {
+                            html.push('<div><strong>语句明细（当前 / 最近一条）：</strong>' + render_sql_detail(row.sql_text) + '</div>');
+                        }
+                        if (!html.length) {
+                            html.push('<span class="text-muted">（该事务没有可显示的语句）</span>');
+                        }
                         return html.join('');
                     },
                     locale: 'zh-CN',                    //本地化
-                    toolbar: "#toolbar",               //指明自定义的toolbar
+                    toolbar: "#trx-toolbar",               //指明自定义的toolbar
                     queryParamsType: 'limit',
                     //请求服务数据时所传参数
                     queryParams: function (params) {
                         return {
-                            instance_name: $("#instance_name").val()
+                            instance_name: $("#instance_name").val(),
+                            min_duration: $("#trx_min_duration").val() || 0
                         }
                     },
                     columns: [{
-                        title: '事务开始时间 (trx_started)',
-                        field: 'trx_started',
-                        sortable: true
-                    }, {
-                        title: '事务已持续(秒) (trx_duration)',
+                        title: '事务已持续(秒)',
                         field: 'trx_duration',
                         sortable: true
                     }, {
-                        title: '事务状态 (trx_state)',
+                        title: '事务状态',
                         field: 'trx_state',
+                        sortable: true,
+                        // LOCK WAIT = 被行锁阻塞。救火第一批要抓的就是它，必须一眼看见
+                        formatter: function (value) {
+                            if (value === 'LOCK WAIT') {
+                                return '<span class="label label-danger">LOCK WAIT（被阻塞）</span>';
+                            }
+                            return value;
+                        }
+                    }, {
+                        title: '操作状态',
+                        field: 'trx_operation_state'
+                    }, {
+                        title: '事务权重',
+                        field: 'trx_weight'
+                    }, {
+                        title: '并发票数',
+                        field: 'trx_concurrency_tickets'
+                    }, {
+                        title: '事务开始时间',
+                        field: 'trx_started',
                         sortable: true
                     }, {
-                        title: '连接状态 (command)',
-                        field: 'command'
+                        title: '线程ID',
+                        field: 'trx_mysql_thread_id'
                     }, {
-                        title: '连接已持续(秒) (thread_time)',
-                        field: 'thread_time',
-                        sortable: true
+                        title: 'kill 命令',
+                        field: 'kill_cmd',
+                        formatter: function (value) {
+                            return value ? '<code>' + escape_html(value) + '</code>' : '';
+                        }
                     }, {
                         title: 'user',
-                        field: 'user',
+                        field: 'user'
                     }, {
                         title: 'host',
                         field: 'host'
@@ -624,20 +676,46 @@
                         title: 'db',
                         field: 'db'
                     }, {
-                        title: '线程ID (trx_mysql_thread_id)',
-                        field: 'trx_mysql_thread_id',
+                        title: '连接状态',
+                        field: 'command'
                     }, {
-                        title: '操作状态 (trx_operation_state)',
-                        field: 'trx_operation_state'
+                        title: '连接已持续(秒)',
+                        field: 'thread_time',
+                        sortable: true
+                    }, {
+                        title: '当前语句耗时(秒)',
+                        field: 'timer_wait_sec',
+                        sortable: true
+                    }, {
+                        title: '事件类型',
+                        field: 'event_name'
+                    }, {
+                        title: '扫描行数',
+                        field: 'rows_examined'
+                    }, {
+                        title: 'OS线程号',
+                        field: 'thread_os_id'
+                    }, {
+                        title: '语句明细',
+                        field: 'sql_text',
+                        formatter: function (value) {
+                            return truncateText(value, 40);
+                        }
+                    }, {
+                        title: '事务当前语句',
+                        field: 'trx_query',
+                        formatter: function (value) {
+                            return truncateText(value, 40);
+                        }
                     }, {
                         title: '锁定的表数',
-                        field: 'trx_tables_locked',
+                        field: 'trx_tables_locked'
                     }, {
                         title: '锁定的行数',
-                        field: 'trx_rows_locked',
+                        field: 'trx_rows_locked'
                     }, {
                         title: '修改的行数',
-                        field: 'trx_rows_modified',
+                        field: 'trx_rows_modified'
                     }, {
                         title: '只读事务',
                         field: 'trx_is_read_only'
@@ -645,14 +723,8 @@
                         title: '隔离级别',
                         field: 'trx_isolation_level'
                     }, {
-                        title: 'info',
-                        field: 'info',
-                        formatter: function (value, row, index) {
-                            return truncateText(value, 20);
-                        }
-                    }, {
-                        title: '完整INFO',
-                        field: 'info',
+                        title: '完整SQL',
+                        field: 'sql_text',
                         visible: false // 默认不显示
                     }],
                     // CUSTOM-MODIFIED: 2026-10-30 —— status 判断必须放这里
@@ -669,18 +741,27 @@
                                 '<br><span class="text-muted">这不是「没有数据」，而是没查到。请按提示补权限或检查实例连通性。</span>');
                             return { total: 0, rows: [] };
                         }
-                        ddTrxEmptyText = '当前没有符合条件的长事务';
+                        ddTrxEmptyText = '当前没有符合条件的事务';
                         var rows = res.rows || [];
-                        var scope = '<span class="text-muted">口径：事务状态 RUNNING 且已持续超过 3 秒；' +
-                            '连接状态包含「执行中 Query」与「空闲 Sleep」两类。</span>';
+                        var sc = res.scope || {};
+                        var minDuration = sc.min_duration || 0;
+                        var limitRows = sc.limit || 0;
+                        var scope = '<span class="text-muted">口径：' +
+                            (minDuration > 0
+                                ? ('只列已持续 ≥ ' + minDuration + ' 秒的事务；')
+                                : '列出全部事务（不限时长）；') +
+                            '包含 RUNNING 与 LOCK WAIT（被行锁阻塞）两类状态；' +
+                            '按「事务已持续时长」降序' +
+                            (limitRows ? ('，最多 ' + limitRows + ' 条') : '') + '。' +
+                            '注意：「事务已持续」= 事务开了多久，「当前语句耗时」= 这一条语句跑了多久，两者不是一回事。</span>';
                         if (res.warning) {
                             render_tip('#trx-tip', 'warning',
-                                '<strong>共 ' + rows.length + ' 个长事务。</strong>' + scope +
+                                '<strong>共 ' + rows.length + ' 个事务。</strong>' + scope +
                                 '<br><strong>部分信息不可用：</strong>' + escape_html(res.warning));
                         } else if (rows.length === 0) {
-                            render_tip('#trx-tip', 'info', '<strong>当前没有长事务。</strong>' + scope);
+                            render_tip('#trx-tip', 'info', '<strong>当前没有事务。</strong>' + scope);
                         } else {
-                            render_tip('#trx-tip', 'info', '<strong>共 ' + rows.length + ' 个长事务。</strong>' + scope);
+                            render_tip('#trx-tip', 'info', '<strong>共 ' + rows.length + ' 个事务。</strong>' + scope);
                         }
                         return { total: rows.length, rows: rows };
                     },
@@ -703,6 +784,13 @@
                 });
             }
         }
+
+        // CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 口径筛选下拉
+        $(document).on('change', '#trx_min_duration', function () {
+            if ($("#nav-tabs").find("li.active").attr("id") === 'trx_tab') {
+                get_trx_list();
+            }
+        });
 
         // get_trxandlocks_list函数表格的格式化信息
         // 0.数据库类型； 1.字段映射，2.详细信息的处理函数
@@ -822,6 +910,7 @@
         function get_trxandlocks_list() {
             $("#command-div").hide();
             $("#process-toolbar").hide();
+            $("#trx-toolbar").hide();
             render_tip('#trxandlocks-tip', 'info', '');
             $('#held-locks-block').hide();
             if ($("#instance_name").val()) {

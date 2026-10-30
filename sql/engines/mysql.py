@@ -73,6 +73,38 @@ class MysqlForkType(Enum):
     PERCONA = "percona"
 
 
+## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增
+# INNODB_TRX 在所有 InnoDB 版本上都存在的列（探测失败时的兜底最小列集）
+MINIMAL_TRX_COLUMNS = (
+    "trx_id",
+    "trx_mysql_thread_id",
+    "trx_started",
+    "trx_state",
+    "trx_query",
+    "trx_tables_locked",
+    "trx_rows_locked",
+    "trx_rows_modified",
+    "trx_is_read_only",
+    "trx_isolation_level",
+)
+
+
+## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增
+def _to_float(value):
+    """把 DB 返回的 Decimal / 字符串安全转成 float（转不了返回 None）
+
+    为什么必须转：MySQL 的 TIMER_WAIT/1e12 返回 DECIMAL，
+    ExtendJSONEncoder 会把 Decimal 序列化成【字符串】，
+    前端拿字符串排序就变成字典序 —— 140 秒会排到 9 秒前面。
+    """
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class MysqlEngine(EngineBase):
     name = "MySQL"
     info = "MySQL engine"
@@ -85,6 +117,8 @@ class MysqlEngine(EngineBase):
         super().__init__(instance=instance)
         self.config = SysConfig()
         self.inc_engine = GoInceptionEngine()
+        # CUSTOM-MODIFIED: 2026-10-30 —— INNODB_TRX 列清单探测缓存（实例级）
+        self._trx_cols_cache = None
 
     def get_connection(self, db_name=None):
         # https://stackoverflow.com/questions/19256155/python-mysqldb-returning-x01-for-bit-values
@@ -1180,7 +1214,8 @@ class MysqlEngine(EngineBase):
 
         return self.query("information_schema", sql)
 
-    ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 长事务恒空表修复
+    ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 「事务信息」tab 口径重写（对齐 DBA 日常事务查询）
+    #
     # 上游原实现有三个缺陷，导致生产上「事务信息」tab 永远显示「没有找到数据」：
     #   1) 过滤条件 p.COMMAND = 'Sleep' 把「正在执行语句」的长事务整体排除 ——
     #      而 DBA 最该看的恰恰是这批（一条跑了几分钟的慢 SQL 正卡着行锁，别人全在等它）；
@@ -1191,33 +1226,67 @@ class MysqlEngine(EngineBase):
     #      账号缺 performance_schema 的 SELECT 权限时整条 SQL 报 1142，
     #      主查询本来能出的数据也一起没了（权限问题伪装成「没数据」）。
     #
-    # 修法：按「事务已持续秒数」过滤、去掉 COMMAND 限制、info 拆成独立查询单独降级。
-    #
-    # 口径（2026-10-30 起）：
-    #   - 事务状态 = RUNNING
-    #   - 事务已持续秒数 trx_duration > thread_time
-    #   - 不区分连接当前是「执行中(Query)」还是「空闲(Sleep)」—— 两种都算长事务
-    def get_long_transaction(self, thread_time=3):
-        """获取长事务
+    # 2026-10-30 第二轮（对齐 DBA 日常排查事务的字段口径）追加修正：
+    #   A. 不再过滤 trx_state
+    #      —— 「LOCK WAIT」（被行锁阻塞）的事务必须能看见，DBA 救火第一批要抓的就是它们。
+    #         134 dev 实测：四现场里有 1 条 LOCK WAIT，被上一版 trx_state='RUNNING' 挡掉了。
+    #   B. 不再强制 3 秒阈值，默认全量（min_duration=0）
+    #      —— tab 叫「事务信息」不是「长事务」，阈值仍可按需传。
+    #   C. JOIN 一律 LEFT JOIN（134 dev 实测 8.0 上与 INNER JOIN 行数完全一致，
+    #      但 Daemon 线程实测没有 events_statements_current 行，LEFT JOIN 跨版本零风险）。
+    #   D. performance_schema 的部分（timer_wait / sql_text / event_name / rows_examined /
+    #      thread_os_id）仍然单独查询、单独降级，绝不能进主查询的 JOIN
+    #      —— 无 performance_schema 权限时 JOIN 本身报 1142，整张表一起报废（根因 F）。
+    #   E. INNODB_TRX 的列在 5.6/5.7/8.0 之间增删过（trx_weight 是 8.0 才有，
+    #      trx_operation_state 是 5.7.5 才有），不靠版本号猜，运行时探测实际列。
+    def get_long_transaction(self, thread_time=0, limit=500):
+        """获取当前实例的事务列表（默认全量，按「事务已持续时长」降序）
 
-        返回列:
-            trx_started / trx_duration / trx_state / trx_operation_state /
-            trx_mysql_thread_id / trx_tables_locked / trx_rows_locked / trx_rows_modified /
-            trx_is_read_only / trx_isolation_level / user / host / db /
-            command / thread_time / info
+        参数:
+            thread_time: 事务最短已持续秒数，0 = 不限（全量）
+            limit:      最多返回多少行（防止瞬时事务极多的实例把页面撑爆）
+
+        返回列（information_schema 主查询，权限要求低）:
+            trx_id / trx_mysql_thread_id / trx_started / trx_duration / trx_state /
+            trx_operation_state / trx_wait_started / trx_query / trx_weight /
+            trx_concurrency_tickets / trx_tables_locked / trx_rows_locked /
+            trx_rows_modified / trx_is_read_only / trx_isolation_level /
+            kill_cmd / user / host / db / command / thread_time
+
+        返回列（performance_schema 补充查询，读不到时为空并给 warning）:
+            thread_os_id / event_name / rows_examined / rows_affected /
+            timer_wait_raw / timer_wait_sec / sql_text
         """
+        min_duration = max(0, int(thread_time or 0))
+        max_rows = max(1, int(limit or 500))
+
+        avail = self._innodb_trx_columns()
+        optional_cols = []
+        for col in (
+            "trx_operation_state",
+            "trx_wait_started",
+            "trx_weight",
+            "trx_concurrency_tickets",
+        ):
+            if col in avail:
+                optional_cols.append("trx.{}".format(col))
+        optional_sql = "".join(c + ",\n            " for c in optional_cols)
+
         core_sql = """
         SELECT
+            trx.trx_id,
+            trx.trx_mysql_thread_id,
             trx.trx_started,
             TIMESTAMPDIFF(SECOND, trx.trx_started, NOW()) AS trx_duration,
             trx.trx_state,
-            trx.trx_operation_state,
-            trx.trx_mysql_thread_id,
+            {optional}
+            trx.trx_query,
             trx.trx_tables_locked,
             trx.trx_rows_locked,
             trx.trx_rows_modified,
             trx.trx_is_read_only,
             trx.trx_isolation_level,
+            CONCAT('kill ', trx.trx_mysql_thread_id, ' ;') AS kill_cmd,
             p.user,
             p.host,
             p.db,
@@ -1226,10 +1295,12 @@ class MysqlEngine(EngineBase):
         FROM information_schema.INNODB_TRX trx
         LEFT JOIN information_schema.PROCESSLIST p
             ON trx.trx_mysql_thread_id = p.id
-        WHERE trx.trx_state = 'RUNNING'
-          AND TIMESTAMPDIFF(SECOND, trx.trx_started, NOW()) > {}
-        ORDER BY trx_duration DESC;""".format(
-            int(thread_time)
+        WHERE TIMESTAMPDIFF(SECOND, trx.trx_started, NOW()) >= {min_duration}
+        ORDER BY trx_duration DESC
+        LIMIT {limit};""".format(
+            optional=optional_sql,
+            min_duration=min_duration,
+            limit=max_rows,
         )
 
         core_result = self.query("information_schema", core_sql)
@@ -1238,30 +1309,85 @@ class MysqlEngine(EngineBase):
             return core_result
 
         rows = core_result.to_dict()
-        info_map, info_warning = self._get_thread_sql_texts(
+        detail_map, detail_warning = self._get_thread_statement_details(
             [r.get("trx_mysql_thread_id") for r in rows]
         )
         for r in rows:
             tid = r.get("trx_mysql_thread_id")
-            r["info"] = info_map.get(tid, "") if tid is not None else ""
+            detail = {}
+            if tid is not None:
+                try:
+                    detail = detail_map.get(int(tid)) or {}
+                except (TypeError, ValueError):
+                    detail = {}
+            r["thread_os_id"] = detail.get("thread_os_id")
+            r["event_name"] = detail.get("event_name")
+            r["rows_examined"] = detail.get("rows_examined")
+            r["rows_affected"] = detail.get("rows_affected")
+            r["timer_wait_raw"] = detail.get("timer_wait_raw")
+            # Decimal 不能直接进 json.dumps（会被序列化成字符串，前端排序会按字典序排错）
+            r["timer_wait_sec"] = _to_float(detail.get("timer_wait_sec"))
+            r["sql_text"] = detail.get("sql_text") or ""
+            # 兼容旧列名：info 一直等于「当前 / 最近一条语句」
+            r["info"] = r["sql_text"]
 
+        extra_cols = [
+            "thread_os_id",
+            "event_name",
+            "rows_examined",
+            "rows_affected",
+            "timer_wait_raw",
+            "timer_wait_sec",
+            "sql_text",
+        ]
         result = ResultSet(
             full_sql=core_sql,
             rows=rows,
-            column_list=list(core_result.column_list) + ["info"],
-            column_type=list(core_result.column_type) + ["VARCHAR"],
+            column_list=list(core_result.column_list) + extra_cols,
+            column_type=list(core_result.column_type) + ["BIGINT"] * len(extra_cols),
         )
-        if info_warning:
-            result.warning = info_warning
+        if detail_warning:
+            result.warning = detail_warning
         return result
 
+    ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增
+    # INNODB_TRX 的列在 5.6 / 5.7 / 8.0 之间增删过（trx_weight 是 8.0 才有，
+    # trx_operation_state 是 5.7.5 才有，trx_wait_started 是 8.0 才有）。
+    # 凭版本号判断早晚会踩坑 —— 这里运行时探测真实存在的列，按需拼 SELECT 列表。
+    # 探测失败时退回「所有版本都有的最小列集」：宁可少列，也不能让整条查询报 1054。
+    def _innodb_trx_columns(self):
+        """返回当前实例 INNODB_TRX 真实存在的列名集合（小写）"""
+        if getattr(self, "_trx_cols_cache", None) is not None:
+            return self._trx_cols_cache
+        sql = (
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'INNODB_TRX'"
+        )
+        res = self.query("information_schema", sql)
+        cols = set()
+        if not res.error:
+            for row in res.to_dict():
+                name = row.get("COLUMN_NAME") if isinstance(row, dict) else None
+                if name:
+                    cols.add(str(name).lower())
+        if not cols:
+            cols = set(MINIMAL_TRX_COLUMNS)
+        self._trx_cols_cache = cols
+        return cols
+
     ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增方法
-    def _get_thread_sql_texts(self, thread_ids):
-        """取指定线程最近执行的 SQL 文本（performance_schema）
+    def _get_thread_statement_details(self, thread_ids):
+        """取指定线程「当前 / 最近一条语句」的明细（performance_schema）
 
         独立于主查询单独执行：账号没有 performance_schema 的 SELECT 权限时，
-        这里单独降级（返回空 + warning），而不是让整张长事务表都查不出来。
-        返回: (info_map, warning)
+        这里单独降级（返回空 + warning），而不是让整张事务表都查不出来。
+        （把 performance_schema 放进主查询的 JOIN，权限不足时是整条 SQL 报 1142，
+          不是「JOIN 出来是 NULL」，主表数据会一起陪葬。）
+
+        返回: (detail_map, warning)
+              detail_map = {thread_id: {thread_os_id, event_name, rows_examined,
+                                       rows_affected, timer_wait_raw,
+                                       timer_wait_sec, sql_text}}
         """
         clean_ids = []
         for tid in thread_ids or []:
@@ -1276,25 +1402,36 @@ class MysqlEngine(EngineBase):
 
         ids = ",".join(str(i) for i in clean_ids)
         sql = """
-        SELECT t2.PROCESSLIST_ID AS pid,
-               IFNULL(GROUP_CONCAT(t1.sql_text ORDER BY t1.TIMER_START DESC SEPARATOR ';'), '') AS info
-        FROM performance_schema.events_statements_history t1
-        INNER JOIN performance_schema.threads t2
-            ON t1.thread_id = t2.thread_id
-        WHERE t2.PROCESSLIST_ID IN ({})
-        GROUP BY t2.PROCESSLIST_ID;""".format(
-            ids
-        )
+        SELECT
+            t.PROCESSLIST_ID AS pid,
+            t.THREAD_OS_ID AS thread_os_id,
+            esc.EVENT_NAME AS event_name,
+            esc.ROWS_EXAMINED AS rows_examined,
+            esc.ROWS_AFFECTED AS rows_affected,
+            esc.TIMER_WAIT AS timer_wait_raw,
+            esc.TIMER_WAIT / 1000000000000 AS timer_wait_sec,
+            esc.SQL_TEXT AS sql_text
+        FROM performance_schema.threads t
+        LEFT JOIN performance_schema.events_statements_current esc
+            ON esc.thread_id = t.thread_id
+        WHERE t.PROCESSLIST_ID IN ({})""".format(ids)
+
         res = self.query("performance_schema", sql)
         if res.error:
             return {}, (
-                "SQL 文本明细不可用：读取 performance_schema 失败"
+                "语句明细不可用：读取 performance_schema 失败"
                 "（该实例账号可能缺少 performance_schema 的 SELECT 权限）：{}".format(res.error)
             )
-        info_map = {}
-        for r in res.to_dict():
-            info_map[r.get("pid")] = r.get("info", "")
-        return info_map, ""
+        detail_map = {}
+        for row in res.to_dict():
+            pid = row.get("pid")
+            if pid is None:
+                continue
+            try:
+                detail_map[int(pid)] = row
+            except (TypeError, ValueError):
+                continue
+        return detail_map, ""
 
     ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增方法
     # 上游锁信息 tab 只查「锁等待」(data_lock_waits 的 INNER JOIN)，没有等待时必然 0 行，

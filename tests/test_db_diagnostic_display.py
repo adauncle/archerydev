@@ -1,24 +1,35 @@
-"""会话管理「事务信息 / 锁信息」两个 tab 展示逻辑修复 —— 单测。
+"""会话管理「事务信息 / 锁信息」两个 tab 展示逻辑 —— 单测。
 
 ## CUSTOM-MODIFIED: 2026-10-30 @ mavis
-## 关联 changelog: docs/changelogs/2026-10-30_db-diagnostic-trx-lock-display-fix.md
+## 关联 changelog:
+##   docs/changelogs/2026-10-30_db-diagnostic-trx-lock-display-fix.md（第一轮：恒空表修复）
+##   docs/changelogs/2026-10-30_db-diagnostic-trx-align-dba-daily-view.md（第二轮：对齐 DBA 日常口径）
 
 覆盖:
 1. 引擎层 get_long_transaction()
    - 不再用 p.COMMAND='Sleep' 过滤（正在执行语句的长事务不该被漏掉）
    - 过滤口径改成「事务已持续秒数」TIMESTAMPDIFF，不再用连接空闲秒数 p.time
    - JOIN 改成 LEFT JOIN（后台事务没有对应连接时不被丢掉）
-   - info 拆成独立查询：主表数据不因 performance_schema 无权限而丢失，降级成 warning
-2. 引擎层 held_locks()
+   - 语句明细拆成独立查询：主表数据不因 performance_schema 无权限而丢失，降级成 warning
+   - 【第二轮】不再过滤 trx_state（LOCK WAIT 的被阻塞事务必须看得见）
+   - 【第二轮】默认不限时长（min_duration=0），按事务已持续时长降序，LIMIT 兜底
+   - 【第二轮】补齐 DBA 日常口径字段：trx_weight / trx_concurrency_tickets /
+     trx_query / kill_cmd / event_name / rows_examined / thread_os_id / timer_wait
+   - 【第二轮】TIMER_WAIT 皮秒→秒换算，且必须是 float（Decimal 会变字符串，前端排序会错）
+2. 引擎层 _innodb_trx_columns()
+   - 运行时探测 INNODB_TRX 实际列（不靠版本号猜），探测失败退回最小列集
+3. 引擎层 held_locks()
    - 8.0 走 performance_schema.data_locks / 5.7 走 information_schema.INNODB_LOCKS
-3. 视图层
+4. 视图层
    - _friendly_error()：1227 → GRANT PROCESS 提示；1142 → 提示补权限
    - trxandlocks()：返回 held_locks + stats
-   - innodb_trx()：透传 warning
-4. 模板层
+   - innodb_trx()：透传 warning + 回传实际口径 scope + 支持 min_duration/limit
+5. 模板层
    - 空态选项用 formatNoMatches（本仓库 bootstrap-table 版本没有 noMatchesFormatter）
    - status 判断在 responseHandler 里（onLoadSuccess 收到的是处理后的数据）
    - 事务表不再引用已废弃的 trx_idle_time 字段
+   - 【第二轮】新列齐了、LOCK WAIT 标红、口径文案来自服务端 scope
+   - 【第二轮】详情里的 SQL 文本必须自己转义（detailFormatter 拿的是原始行对象）
 """
 
 import io
@@ -42,33 +53,65 @@ pytestmark = pytest.mark.django_db
 # ===========================================================================
 
 TRX_COLUMN_LIST = [
-    "trx_started", "trx_duration", "trx_state", "trx_operation_state",
-    "trx_mysql_thread_id", "trx_tables_locked", "trx_rows_locked",
+    "trx_id", "trx_mysql_thread_id", "trx_started", "trx_duration", "trx_state",
+    "trx_operation_state", "trx_wait_started", "trx_query", "trx_weight",
+    "trx_concurrency_tickets", "trx_tables_locked", "trx_rows_locked",
     "trx_rows_modified", "trx_is_read_only", "trx_isolation_level",
-    "user", "host", "db", "command", "thread_time",
+    "kill_cmd", "user", "host", "db", "command", "thread_time",
+]
+
+TRX_OPTIONAL_COLUMNS = [
+    "trx_operation_state", "trx_wait_started", "trx_weight",
+    "trx_concurrency_tickets",
 ]
 
 
-def _core_result_set():
-    """一条长事务：正在执行语句（command=Query）"""
+def _probe_result_set(columns=None):
+    """INNODB_TRX 列清单探测的结果"""
+    cols = list(TRX_COLUMN_LIST) if columns is None else list(columns)
+    rs = ResultSet()
+    rs.column_list = ["COLUMN_NAME"]
+    rs.column_type = ["VARCHAR"]
+    rs.rows = [(c,) for c in cols]
+    return rs
+
+
+def _core_result_set(trx_state="RUNNING"):
+    """一条事务：正在执行语句（command=Query）"""
     rs = ResultSet()
     rs.column_list = list(TRX_COLUMN_LIST)
-    rs.column_type = ["DATETIME"] * len(TRX_COLUMN_LIST)
+    rs.column_type = ["BIGINT"] * len(TRX_COLUMN_LIST)
     rs.rows = [
         (
-            "2026-10-30 10:00:00", 120, "RUNNING", "UPDATE", 45385501,
-            1, 2, 3, 0, "REPEATABLE-READ", "app_rw", "10.0.0.9", "app_db",
+            35633234, 45385501, "2026-10-30 10:00:00", 120, trx_state,
+            None, None, "UPDATE app_db SET cnt = cnt + 1 WHERE id = 7",
+            2, 0, 1, 2, 3, 0, "REPEATABLE-READ",
+            "kill 45385501 ;", "app_rw", "10.0.0.9", "app_db",
             "Query", 5,
         )
     ]
     return rs
 
 
-def _info_result_set():
+def _detail_result_set():
+    """performance_schema 侧的语句明细
+
+    timer_wait_sec 故意用字符串模拟 Decimal 被序列化的样子 ——
+    引擎必须转成 float，否则前端按字符串排序会把 140 秒排到 9 秒前面。
+    """
     rs = ResultSet()
-    rs.column_list = ["pid", "info"]
-    rs.column_type = ["BIGINT", "VARCHAR"]
-    rs.rows = [(45385501, "UPDATE app_db SET cnt = cnt + 1 WHERE id = 7")]
+    rs.column_list = [
+        "pid", "thread_os_id", "event_name", "rows_examined", "rows_affected",
+        "timer_wait_raw", "timer_wait_sec", "sql_text",
+    ]
+    rs.column_type = ["BIGINT"] * len(rs.column_list)
+    rs.rows = [
+        (
+            45385501, 7412, "statement/sql/update", 128, 1,
+            140936970243000, "140.936970243",
+            "UPDATE app_db SET cnt = cnt + 1 WHERE id = 7",
+        )
+    ]
     return rs
 
 
@@ -98,86 +141,239 @@ def _mk_superuser(username="dd_admin"):
 # ===========================================================================
 
 class TestGetLongTransaction:
-    def test_sql_does_not_filter_by_command_sleep(self):
-        """回归锁点：上游的 p.COMMAND='Sleep' 把「正在执行语句」的长事务全排除了"""
+    """引擎层口径锁点
+
+    注意：get_long_transaction() 现在会发三条 SQL ——
+      1) INNODB_TRX 列清单探测（information_schema.COLUMNS）
+      2) 主查询（只碰 information_schema）
+      3) 语句明细补充查询（performance_schema，失败只降级）
+    """
+
+    def _run(self, side_effect, **kwargs):
         engine = _mk_engine()
         with patch.object(MysqlEngine, "query") as q:
-            q.side_effect = [_core_result_set(), _info_result_set()]
-            engine.get_long_transaction()
-        core_sql = q.call_args_list[0].args[1]
+            q.side_effect = side_effect
+            result = engine.get_long_transaction(**kwargs)
+        return engine, q, result
+
+    def _core_sql(self, q):
+        return q.call_args_list[1].args[1]
+
+    def test_sql_does_not_filter_by_command_sleep(self):
+        """回归锁点：上游的 p.COMMAND='Sleep' 把「正在执行语句」的长事务全排除了"""
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        core_sql = self._core_sql(q)
         assert "COMMAND = 'Sleep'" not in core_sql
         assert "p.COMMAND" not in core_sql
 
     def test_sql_filters_by_transaction_duration_not_connection_idle(self):
         """回归锁点：p.time 是「连接处于当前状态的秒数」，不是「事务已持续多久」"""
-        engine = _mk_engine()
-        with patch.object(MysqlEngine, "query") as q:
-            q.side_effect = [_core_result_set(), _info_result_set()]
-            engine.get_long_transaction()
-        core_sql = q.call_args_list[0].args[1]
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        core_sql = self._core_sql(q)
         assert "TIMESTAMPDIFF(SECOND, trx.trx_started, NOW())" in core_sql
         assert "p.time >" not in core_sql
 
     def test_sql_uses_left_join_processlist(self):
         """后台事务没有对应 processlist 行时不该被丢掉"""
-        engine = _mk_engine()
-        with patch.object(MysqlEngine, "query") as q:
-            q.side_effect = [_core_result_set(), _info_result_set()]
-            engine.get_long_transaction()
-        core_sql = q.call_args_list[0].args[1]
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        core_sql = self._core_sql(q)
         assert "LEFT JOIN information_schema.PROCESSLIST" in core_sql
         assert "INNER JOIN information_schema.PROCESSLIST" not in core_sql
 
-    def test_info_is_merged_from_separate_query(self):
-        """info 拆成独立查询后仍要能挂回主表"""
-        engine = _mk_engine()
-        with patch.object(MysqlEngine, "query") as q:
-            q.side_effect = [_core_result_set(), _info_result_set()]
-            result = engine.get_long_transaction()
-        row = result.to_dict()[0]
-        assert row["info"] == "UPDATE app_db SET cnt = cnt + 1 WHERE id = 7"
-        assert row["command"] == "Query"
-        assert row["trx_duration"] == 120
+    # ---------------- 第二轮：对齐 DBA 日常口径 ----------------
 
-    def test_info_query_failure_degrades_without_losing_rows(self):
+    def test_does_not_filter_trx_state(self):
+        """回归锁点：上一版 WHERE trx_state='RUNNING' 把 LOCK WAIT（被阻塞）挡掉了
+
+        被锁阻塞的事务恰恰是救火第一批要看的对象，藏起来等于让 DBA 去猜。
+        """
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        core_sql = self._core_sql(q)
+        assert "trx_state = 'RUNNING'" not in core_sql
+        assert "trx_state =" not in core_sql
+
+    def test_lock_wait_row_is_returned(self):
+        """LOCK WAIT 的事务必须在结果里"""
+        _, _, result = self._run(
+            [_probe_result_set(), _core_result_set("LOCK WAIT"), _detail_result_set()]
+        )
+        rows = result.to_dict()
+        assert rows[0]["trx_state"] == "LOCK WAIT"
+
+    def test_default_has_no_duration_threshold(self):
+        """默认全量（不限时长），与 DBA 日常查事务的口径一致"""
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        core_sql = self._core_sql(q)
+        assert ">= 0" in core_sql
+
+    def test_min_duration_param_is_applied(self):
+        _, q, _ = self._run(
+            [_probe_result_set(), _core_result_set(), _detail_result_set()],
+            thread_time=10,
+        )
+        assert ">= 10" in self._core_sql(q)
+
+    def test_limit_is_applied(self):
+        """事务数量极多的实例要有上限兜底"""
+        _, q, _ = self._run(
+            [_probe_result_set(), _core_result_set(), _detail_result_set()], limit=100
+        )
+        assert "LIMIT 100" in self._core_sql(q)
+
+    def test_core_query_has_dba_daily_columns(self):
+        """DBA 日常语句里要用的字段一个都不能少"""
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        core_sql = self._core_sql(q)
+        for frag in (
+            "trx.trx_weight",
+            "trx.trx_concurrency_tickets",
+            "trx.trx_operation_state",
+            "trx.trx_query",
+            "CONCAT('kill ', trx.trx_mysql_thread_id, ' ;') AS kill_cmd",
+        ):
+            assert frag in core_sql, frag
+
+    def test_performance_schema_never_in_core_query(self):
+        """回归锁点：performance_schema 进主查询的 JOIN，无权限时整表报废
+
+        无 performance_schema 权限时，JOIN 本身就会报 1142（不是返回 NULL），
+        主查询本来能出的数据会一起陪葬 —— 必须拆成独立查询。
+        """
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        core_sql = self._core_sql(q)
+        assert "performance_schema" not in core_sql.lower()
+
+    def test_detail_query_is_separate_and_uses_events_statements_current(self):
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        detail_sql = q.call_args_list[2].args[1]
+        assert "performance_schema.events_statements_current" in detail_sql
+        assert "performance_schema.threads" in detail_sql
+        assert "THREAD_OS_ID" in detail_sql
+        assert "EVENT_NAME" in detail_sql
+        assert "ROWS_EXAMINED" in detail_sql
+
+    def test_timer_wait_is_converted_from_picoseconds(self):
+        """TIMER_WAIT 单位是皮秒（1e12 = 1 秒），不换算会显示成 1.4e14"""
+        _, q, _ = self._run([_probe_result_set(), _core_result_set(), _detail_result_set()])
+        detail_sql = q.call_args_list[2].args[1]
+        assert "1000000000000" in detail_sql
+
+    def test_timer_wait_is_float_not_string(self):
+        """Decimal 会被 JSON 序列化成字符串，前端按字符串排序会错"""
+        _, _, result = self._run(
+            [_probe_result_set(), _core_result_set(), _detail_result_set()]
+        )
+        row = result.to_dict()[0]
+        assert isinstance(row["timer_wait_sec"], float)
+        assert row["timer_wait_sec"] == pytest.approx(140.936970243)
+
+    def test_detail_is_merged_into_rows(self):
+        _, _, result = self._run(
+            [_probe_result_set(), _core_result_set(), _detail_result_set()]
+        )
+        row = result.to_dict()[0]
+        assert row["sql_text"] == "UPDATE app_db SET cnt = cnt + 1 WHERE id = 7"
+        assert row["event_name"] == "statement/sql/update"
+        assert row["rows_examined"] == 128
+        assert row["thread_os_id"] == 7412
+        assert row["timer_wait_raw"] == 140936970243000
+
+    def test_info_alias_is_kept(self):
+        """兼容旧列名：info == sql_text（上一版的模板/外部消费方还用 info）"""
+        _, _, result = self._run(
+            [_probe_result_set(), _core_result_set(), _detail_result_set()]
+        )
+        row = result.to_dict()[0]
+        assert row["info"] == row["sql_text"]
+
+    def test_detail_query_failure_degrades_without_losing_rows(self):
         """performance_schema 无权限时，主表数据必须还在，只降级成 warning"""
-        engine = _mk_engine()
         failed = ResultSet()
-        failed.error = "(1142, \"SELECT command denied to user 'u'@'h' for table 'events_statements_history'\")"
-        with patch.object(MysqlEngine, "query") as q:
-            q.side_effect = [_core_result_set(), failed]
-            result = engine.get_long_transaction()
+        failed.error = (
+            "(1142, \"SELECT command denied to user 'u'@'h' for table "
+            "'events_statements_current'\")"
+        )
+        _, _, result = self._run([_probe_result_set(), _core_result_set(), failed])
         assert not result.error
         rows = result.to_dict()
         assert len(rows) == 1
-        assert rows[0]["info"] == ""
+        assert rows[0]["sql_text"] == ""
+        assert rows[0]["timer_wait_sec"] is None
         assert result.warning
         assert "performance_schema" in result.warning
 
     def test_core_query_failure_is_passed_through(self):
         """主查询失败（典型 1227 缺 PROCESS）→ 原样透出，交给视图层友好化"""
-        engine = _mk_engine()
         failed = ResultSet()
         failed.error = "(1227, \"Access denied; you need PROCESS privilege\")"
-        with patch.object(MysqlEngine, "query") as q:
-            q.side_effect = [failed]
-            result = engine.get_long_transaction()
+        engine, q, result = self._run([_probe_result_set(), failed])
         assert result.error
         assert "PROCESS" in result.error
 
-    def test_no_long_transaction_no_extra_query(self):
-        """没有长事务时不该再去查 performance_schema"""
-        engine = _mk_engine()
+    def test_no_transaction_no_extra_detail_query(self):
+        """没有事务时不该再去查 performance_schema"""
         empty = ResultSet()
         empty.column_list = list(TRX_COLUMN_LIST)
-        empty.column_type = ["DATETIME"] * len(TRX_COLUMN_LIST)
+        empty.column_type = ["BIGINT"] * len(TRX_COLUMN_LIST)
         empty.rows = []
-        with patch.object(MysqlEngine, "query") as q:
-            q.side_effect = [empty]
-            result = engine.get_long_transaction()
-        assert q.call_count == 1
+        engine, q, result = self._run([_probe_result_set(), empty])
+        assert q.call_count == 2
         assert result.to_dict() == []
         assert not result.warning
+
+
+# ===========================================================================
+# 1b. 引擎层 —— INNODB_TRX 列清单探测
+# ===========================================================================
+
+class TestInnodbTrxColumnProbe:
+    """版本差异不靠猜，运行时探测实际列"""
+
+    def test_probe_result_is_used_to_build_select_list(self):
+        engine = _mk_engine()
+        probe = _probe_result_set(
+            ["trx_id", "trx_mysql_thread_id", "trx_started", "trx_state",
+             "trx_query", "trx_tables_locked", "trx_rows_locked",
+             "trx_rows_modified", "trx_is_read_only", "trx_isolation_level"]
+        )
+        with patch.object(MysqlEngine, "query") as q:
+            q.side_effect = [probe, _core_result_set(), _detail_result_set()]
+            engine.get_long_transaction()
+        core_sql = q.call_args_list[1].args[1]
+        # 探测没返回这些列 → 主查询里就不能出现，否则 1054 Unknown column
+        assert "trx.trx_weight" not in core_sql
+        assert "trx.trx_operation_state" not in core_sql
+
+    def test_probe_failure_falls_back_to_minimal_columns(self):
+        """探测失败 → 退回最小列集，宁可少列也不能让整条查询报 1054"""
+        engine = _mk_engine()
+        failed = ResultSet()
+        failed.error = "(1142, \"SELECT command denied\")"
+        with patch.object(MysqlEngine, "query") as q:
+            q.side_effect = [failed, _core_result_set(), _detail_result_set()]
+            engine.get_long_transaction()
+        core_sql = q.call_args_list[1].args[1]
+        assert "trx.trx_weight" not in core_sql
+        assert "trx.trx_state" in core_sql
+
+    def test_probe_is_cached_per_engine(self):
+        """同一个引擎实例不重复探测"""
+        engine = _mk_engine()
+        with patch.object(MysqlEngine, "query") as q:
+            q.side_effect = [
+                _probe_result_set(),
+                _core_result_set(),
+                _detail_result_set(),
+                _core_result_set(),
+                _detail_result_set(),
+            ]
+            engine.get_long_transaction()
+            engine.get_long_transaction()
+        probe_calls = [
+            c for c in q.call_args_list
+            if "information_schema.COLUMNS" in c.args[1]
+        ]
+        assert len(probe_calls) == 1
 
 
 # ===========================================================================
@@ -353,7 +549,7 @@ class TestInnodbTrxView:
         rs.warning = "SQL 文本明细不可用：读取 performance_schema 失败"
 
         fake_engine = type("E", (), {})()
-        fake_engine.get_long_transaction = lambda: rs
+        fake_engine.get_long_transaction = lambda **kw: rs
 
         with patch("sql.db_diagnostic.get_engine", return_value=fake_engine):
             with patch("sql.db_diagnostic.user_instances") as ui:
@@ -369,6 +565,96 @@ class TestInnodbTrxView:
         assert body["rows"][0]["command"] == "Query"
         assert body["warning"]
 
+    def test_view_returns_effective_scope(self):
+        """提示条要按服务端真实口径渲染，所以口径必须回传"""
+        instance = _mk_instance("dd_trx_inst_scope")
+        superuser = _mk_superuser("dd_trx_admin_scope")
+        client = Client()
+        client.force_login(superuser)
+
+        rs = _core_result_set()
+        fake_engine = type("E", (), {})()
+        fake_engine.get_long_transaction = lambda **kw: rs
+
+        with patch("sql.db_diagnostic.get_engine", return_value=fake_engine):
+            with patch("sql.db_diagnostic.user_instances") as ui:
+                ui.return_value.get.return_value = instance
+                resp = client.post(
+                    "/db_diagnostic/innodb_trx/",
+                    {
+                        "instance_name": instance.instance_name,
+                        "min_duration": "10",
+                        "limit": "50",
+                    },
+                )
+
+        body = resp.json()
+        assert body["scope"]["min_duration"] == 10
+        assert body["scope"]["limit"] == 50
+        assert body["scope"]["returned"] == 1
+
+    def test_view_passes_min_duration_and_limit_to_engine(self):
+        instance = _mk_instance("dd_trx_inst_param")
+        superuser = _mk_superuser("dd_trx_admin_param")
+        client = Client()
+        client.force_login(superuser)
+
+        captured = {}
+
+        def fake(**kw):
+            captured.update(kw)
+            return _core_result_set()
+
+        fake_engine = type("E", (), {})()
+        fake_engine.get_long_transaction = fake
+
+        with patch("sql.db_diagnostic.get_engine", return_value=fake_engine):
+            with patch("sql.db_diagnostic.user_instances") as ui:
+                ui.return_value.get.return_value = instance
+                client.post(
+                    "/db_diagnostic/innodb_trx/",
+                    {
+                        "instance_name": instance.instance_name,
+                        "min_duration": "10",
+                        "limit": "50",
+                    },
+                )
+
+        assert captured["thread_time"] == 10
+        assert captured["limit"] == 50
+
+    def test_view_tolerates_invalid_numeric_params(self):
+        """前端传了非法数字不能 500"""
+        instance = _mk_instance("dd_trx_inst_bad")
+        superuser = _mk_superuser("dd_trx_admin_bad")
+        client = Client()
+        client.force_login(superuser)
+
+        captured = {}
+
+        def fake(**kw):
+            captured.update(kw)
+            return _core_result_set()
+
+        fake_engine = type("E", (), {})()
+        fake_engine.get_long_transaction = fake
+
+        with patch("sql.db_diagnostic.get_engine", return_value=fake_engine):
+            with patch("sql.db_diagnostic.user_instances") as ui:
+                ui.return_value.get.return_value = instance
+                resp = client.post(
+                    "/db_diagnostic/innodb_trx/",
+                    {
+                        "instance_name": instance.instance_name,
+                        "min_duration": "abc",
+                        "limit": "",
+                    },
+                )
+
+        assert resp.status_code == 200
+        assert captured["thread_time"] == 0
+        assert captured["limit"] == 500
+
     def test_view_reports_permission_error_friendlyly(self):
         instance = _mk_instance("dd_trx_inst2")
         superuser = _mk_superuser("dd_trx_admin2")
@@ -379,7 +665,7 @@ class TestInnodbTrxView:
         failed.error = "(1227, \"Access denied; you need PROCESS privilege\")"
 
         fake_engine = type("E", (), {})()
-        fake_engine.get_long_transaction = lambda: failed
+        fake_engine.get_long_transaction = lambda **kw: failed
 
         with patch("sql.db_diagnostic.get_engine", return_value=fake_engine):
             with patch("sql.db_diagnostic.user_instances") as ui:
@@ -501,6 +787,55 @@ class TestTemplate:
         text = _template_text()
         body = _extract_function(text, "render_held_locks")
         assert "data: held" in body
+
+    # ---------------- 第二轮：对齐 DBA 日常口径 ----------------
+
+    def test_trx_table_has_dba_daily_columns(self):
+        """DBA 日常语句里用到的字段，表格里一个都不能少"""
+        text = _template_text()
+        body = _extract_function(text, "get_trx_list")
+        for field in (
+            "trx_weight",
+            "trx_concurrency_tickets",
+            "trx_operation_state",
+            "trx_query",
+            "kill_cmd",
+            "event_name",
+            "rows_examined",
+            "thread_os_id",
+            "timer_wait_sec",
+            "sql_text",
+        ):
+            assert "field: '%s'" % field in body, field
+
+    def test_lock_wait_row_is_highlighted(self):
+        """LOCK WAIT（被阻塞）要一眼看见，救火第一批就是它"""
+        text = _template_text()
+        body = _extract_function(text, "get_trx_list")
+        assert "LOCK WAIT" in body
+        assert "label-danger" in body
+
+    def test_scope_text_comes_from_server_response(self):
+        """提示条口径不能写死，要按服务端回传的真实口径渲染"""
+        text = _template_text()
+        body = _extract_function(text, "get_trx_list")
+        assert "res.scope" in body
+
+    def test_min_duration_filter_is_wired(self):
+        text = _template_text()
+        body = _extract_function(text, "get_trx_list")
+        assert "min_duration" in body
+        assert 'id="trx_min_duration"' in text
+        assert 'toolbar: "#trx-toolbar"' in body
+
+    def test_sql_detail_is_escaped_in_detail_formatter(self):
+        """回归锁点：detailFormatter 拿到的是原始行对象，不经过 bootstrap-table 的 escape
+
+        不自己转义的话，一条含 <script> 的 SQL 就能在 DBA 浏览器里执行。
+        """
+        text = _template_text()
+        assert "function render_sql_detail" in text
+        assert "escape_html(String(text))" in text
 
     def test_error_state_empty_text_differs_from_real_empty(self):
         """回归锁点：红色「查询失败」下面不能还写「当前没有长事务」"""

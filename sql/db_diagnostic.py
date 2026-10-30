@@ -49,6 +49,21 @@ def _friendly_error(msg):
 
 
 ## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增
+def _int_param(value, default=0):
+    """把 POST 传进来的字符串安全转成 int（非法值回落到默认值）
+
+    上游视图直接 int(request.POST[...])，遇到空串/非数字会 500；
+    这里所有来自前端的数值参数都走这个函数。
+    """
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 新增
 def _safe_held_locks(query_engine):
     """取「当前已持有的锁」，失败只降级不阻断主流程
 
@@ -263,10 +278,15 @@ def trxandlocks(request):
     )
 
 
-# 问题诊断--长事务
+# 问题诊断--事务信息
+## CUSTOM-MODIFIED: 2026-10-30 @ mavis —— 口径对齐 DBA 日常事务查询
+# 支持 min_duration（事务最短已持续秒数，0=全部）与 limit（最多返回行数），
+# 并把实际生效的口径回传给前端，提示条按真实口径渲染而不是写死一句话。
 @permission_required("sql.trx_view", raise_exception=True)
 def innodb_trx(request):
     instance_name = request.POST.get("instance_name")
+    min_duration = max(0, _int_param(request.POST.get("min_duration"), 0))
+    limit = max(1, _int_param(request.POST.get("limit"), 500))
 
     try:
         instance = user_instances(request.user).get(instance_name=instance_name)
@@ -276,8 +296,12 @@ def innodb_trx(request):
 
     query_engine = get_engine(instance=instance)
     try:
-        query_result = query_engine.get_long_transaction()
-    except AttributeError:
+        query_result = query_engine.get_long_transaction(
+            thread_time=min_duration, limit=limit
+        )
+    except (AttributeError, TypeError):
+        # AttributeError: 该引擎没有这个方法（上游用这个判断「不支持此数据库类型」）
+        # TypeError: 有同名方法但不接受新参数（其它数据库类型的旧签名）
         result = {
             "status": 1,
             "msg": "暂时不支持{}类型数据库的长事务查询".format(instance.db_type),
@@ -287,9 +311,19 @@ def innodb_trx(request):
 
     if not query_result.error:
         trx = query_result.to_dict()
-        result = {"status": 0, "msg": "ok", "rows": trx}
+        result = {
+            "status": 0,
+            "msg": "ok",
+            "rows": trx,
+            # 把实际生效的口径回传给前端，提示条按真实口径渲染
+            "scope": {
+                "min_duration": min_duration,
+                "limit": limit,
+                "returned": len(trx),
+            },
+        }
         # CUSTOM-MODIFIED: 2026-10-30 —— 透传引擎层降级 warning
-        # （SQL 文本明细读不到时不让整张长事务表查不出来）
+        # （语句明细读不到时不让整张事务表查不出来）
         warning = getattr(query_result, "warning", None)
         if warning:
             result["warning"] = warning
