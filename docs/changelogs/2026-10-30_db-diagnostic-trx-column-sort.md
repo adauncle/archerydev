@@ -258,4 +258,107 @@ gunicorn http        : 200
 ## 6. 发布状态
 
 - **134 dev**：已部署并验证通过
-- **110 prod**：**待发布**（需产品负责人明确点头后按既有发布流程执行）
+- **110 prod**：已于 2026-10-30 22:11 发布，发布记录见 §7
+
+---
+
+## 7. 110 prod 发布记录（2026-10-30 22:11）
+
+产品负责人明确点头后执行。发布范围**仅 1 个文件**，不含 Phase 1~3 的 RaccoonX 本体。
+
+### 7.1 发布范围
+
+| 文件 | 变更 |
+|------|------|
+| `sql/templates/dbdiagnostic.html` | +136 / -43 行：表格级 `sortable: true` + `sortName` / `sortOrder` / `sortEmptyLast`；逐列显式 `sortable`；提示条改为跟随实际排序渲染 |
+
+**后端零改动**（`sql/engines/mysql.py`、`sql/db_diagnostic.py` 一行未动），
+**静态文件一行未动**（不需要 collectstatic），
+**qcluster 未重启**（本次不含异步任务改动）。
+
+### 7.2 发布前基线核对（110 prod 非 git 仓库，必做）
+
+```
+sql/engines/mysql.py               IDENTICAL  (prod=64704 bytes  repo=64704 bytes)
+sql/db_diagnostic.py                IDENTICAL  (prod=13815 bytes  repo=13815 bytes)
+sql/templates/dbdiagnostic.html     IDENTICAL  (prod=70115 bytes  repo=70115 bytes)
+```
+
+（对比基准 = 仓库 `HEAD~1`，即上一轮已发布到生产的那一版。三项全一致 → 可安全整文件覆盖。）
+
+### 7.3 备份
+
+`/backup/trxsort_20261030/dbdiagnostic.html.bak`
+（md5 `ff9b80f0`，即发布前那一版）
+上一轮的 `/backup/trxkill_20261030/`、`/backup/trx_align_20261030/` 仍在位，三级回滚保险都在。
+
+### 7.4 上传与校验
+
+```
+local  md5 = 01894e235b91674a49b31d46a97717fb
+remote md5 = 01894e235b91674a49b31d46a97717fb
+MD5 MATCH
+```
+
+与 134 dev 上验证过的文件是**同一份**（同一 md5）。
+
+### 7.5 重启前预检
+
+| 检查项 | 结果 |
+|--------|------|
+| 文件属主 / 权限 | `archery:archery` / `666` —— scp 覆盖后完整保留 ✓ |
+| `manage.py check` | `System check identified no issues (0 silenced)` ✓ |
+| 模板编译 | `get_template('dbdiagnostic.html')` OK + `engines['django'].from_string()` OK ✓ |
+| 锚点命中 | **38 / 38 全 HIT**（本轮新增 13 个 + 前几轮 25 个） ✓ |
+| 根因残留 | 表级 `sortable: false` 已清除；提示条写死的排序文案已清除 ✓ |
+| JS 语法 | 生产机没有 node → 对**同一 md5 的本地文件**跑 `node --check` → **语法 OK** ✓ |
+
+> 预检第一版把「提示条写死排序文案」判成残留，排查后确认是**注释里引用了旧文案**
+> （改动说明），活代码里没有 —— 预检脚本改成「去掉整行注释后再查」后转绿。
+> 与单测那边遇到的是同一类误报。
+
+### 7.6 重启
+
+`systemctl restart archery-v114-gunicorn`
+→ master PID `4828`，4 个新 worker（`4836/4837/4838/4841`），9123 监听正常；
+`qcluster` 保持运行未重启；`/login/` 200。
+
+### 7.7 发布后只读验证
+
+用 Django test client 以 superuser 身份发真实请求（**全程只读**，
+不调用 `kill_session`，不造事务、不造锁等待、不建账号建表）：
+
+- `GET /dbdiagnostic/` → **200**，服务端渲染出的 HTML 里 **23 / 23 个锚点全 HIT**
+  （排序相关的 12 个 + 上一轮批量终止的 5 个 + 更早几轮的 6 个）
+- **根因残留复查**：表级 `sortable: false` 与写死的排序文案，在渲染结果里都已清除 ✓
+- 端点路由核对：5 个端点全部 resolve 成功
+- 逐实例拉事务列表（**用 POST** —— 视图读的是 `request.POST`，用 GET 会拿到
+  误导性的 status=1）：
+  - **15 / 17 status=0**
+  - #12 redis、#15 clickhouse → status=1「暂时不支持…类型数据库的长事务查询」—— 预期降级
+  - **所有实例的 `trx_duration` / `timer_wait_sec` / `trx_mysql_thread_id` 类型都是
+    int / float，不是字符串** → 前端排序会走数值比较而不是字典序 ✓
+
+### 7.8 日志核查
+
+重启后（22:11 起）：
+
+```
+Internal Server Error 次数: 0
+Traceback 次数        : 0
+5xx 出现次数         : 0
+archery.log 本轮时间段 WARNING+ERROR 行数: 0
+```
+
+### 7.9 收尾与回滚
+
+- 本轮在 110 prod 的全部临时脚本已删除（`/tmp/_rel110_sort_*`）
+- 备份 `/backup/trxsort_20261030/` 在位
+- **回滚命令**：
+
+```bash
+cp -p /backup/trxsort_20261030/dbdiagnostic.html.bak \
+      /dbdata/archery_v114_c9236a0/sql/templates/dbdiagnostic.html
+systemctl restart archery-v114-gunicorn
+```
+
