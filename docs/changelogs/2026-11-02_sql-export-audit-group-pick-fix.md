@@ -251,7 +251,7 @@ restart gunicorn，跑一遍真实 HTTP；再换回修复后的版本，跑同�
 
 ### 7.5 生产发布
 
-- [ ] **等产品负责人明确点头后再发 110 prod**（红线）
+- [x] **产品负责人 2026-11-02 明确点头** —— 代码已发布到 110 prod，详见 §11
 - [x] 配置层已改（产品负责人当轮拍板授权）
 
 ## 8. 已知限制
@@ -290,3 +290,115 @@ restart gunicorn，跑一遍真实 HTTP；再换回修复后的版本，跑同�
 - 模板：`sql/templates/sqlexportsubmit_v0.html`、`sql/templates/sqlexportworkflow_detail.html`
 - 单测：`tests/test_sql_export_group_pick.py`
 - 演练脚本（134 dev，一次性）：`scripts/dev_verify/_b53_setup.py`、`_b53_http_ab.py`、`_b53_full_flow.py`
+
+## 11. 110 prod 发布记录（2026-11-02）
+
+> 授权：产品负责人 2026-11-02 当轮明确点头「现在就发布这次修复到 110 prod」
+> 部署根目录：`/dbdata/archery_v114_c9236a0`（非 git 仓库，scp 落地）
+> 服务：`archery-v114-gunicorn`（9123）/ `archery-v114-qcluster`
+> 环境：Django 4.2.30 / Python 3.9.10 / MySQL 5.7.44
+
+### 11.1 发布前基线核对（防覆盖别人的改动）
+
+用 `git show HEAD~1:<file>` 取仓库「修复前」版本的 blob，与 110 prod 现网文件**逐字节**比 md5：
+
+| 文件 | 现网 md5（发布前） | == 仓库 HEAD~1 |
+|---|---|---|
+| `sql/utils/sql_export.py` | `9590cb5dea99fd66417a8af3072b7f3d` | ✅ |
+| `sql/views.py` | `dc7299ec1aace83b334c6c913db11097` | ✅ |
+| `sql/urls.py` | `ea3b89e9558bbc756503868d2fc6d362` | ✅ |
+| `sql/templates/sqlexportsubmit_v0.html` | `067531cafaaf0e7bcf9bf6bf63e30c34` | ✅ |
+| `sql/templates/sqlexportworkflow_detail.html` | `38bbbd98c9590d7b910f7c71878f4679` | ✅ |
+
+结论：现网与仓库同源、无第三方改动 → 修复可直接落地，无需适配。
+（`core.autocrlf=false`，raw md5 与归一化 md5 相同，不存在行尾差异干扰。）
+
+### 11.2 发布流程与结果
+
+| 阶段 | 内容 | 结果 |
+|---|---|---|
+| A | 暂存区 md5 校验（5/5 对得上） | ✅ |
+| B | **用 110 prod 自己的 Python 3.9.10** 跑 `py_compile`（3 个 .py） | ✅ 语法兼容 3.9 |
+| C | 基线 `manage.py check`（旧代码，确认环境本身干净） | ✅ 0 issues |
+| D | 备份 5 个文件 → `_bak_bug53_pre_push_20261102/`（逐个 `cmp` 校验） | ✅ |
+| E | 原子替换（`cp` → `chown archery:archery` → `chmod 664` → `mv`），落盘后回读 md5 | ✅ 5/5 |
+| F | 修复后 `manage.py check` | ✅ 0 issues |
+| G | Django 层只读验证（真实生产数据） | ✅ `VERIFY_ALL_PASS` |
+| H | 重启 gunicorn + qcluster | ✅ 均 active |
+| I | HTTP 只读复查 | ✅ `/login/` 200，其余 302 |
+| J | 发布后异常日志复查 | ✅ 无 Traceback / 无 500 |
+
+### 11.3 首次发布触发自动回滚（记录，第二次才成功）
+
+第一次执行时在 **Phase G** 失败 → 脚本**自动回滚**，现网恢复到发布前 md5（已复核），服务重启正常。
+
+失败原因**不是代码问题，是我写的验证脚本两处写法错误**：
+
+1. `reverse("sqlexportsubmit_groups")` → `NoReverseMatch`
+   - 真实原因：`archery/urls.py` 是 `path("", include(("sql.urls","sql"), namespace="sql"))` 挂载的；
+     而新路由 `path("sqlexportsubmit_groups/", views.sqlexportsubmit_groups)` **没有写 `name=`** →
+     Django 4.x 的 `path()` 不写 `name=` 就**不可 reverse**（同文件 `sqlexportsubmit_v0/` 同样没写）
+   - 判定改用 `resolve("/sqlexportsubmit_groups/")` —— 它直接给出 URL → 视图函数的映射，
+     **与命名空间和 name= 都无关**，是路由是否注册到正确视图的权威判据
+2. `from django.contrib.auth.models import User` → `AttributeError: Manager isn't available;
+   'auth.User' has been swapped for 'sql.Users'`
+   - 本项目 `AUTH_USER_MODEL` 指向 `sql.Users`（`class Users(AbstractUser)`），验证脚本改用 `sql.models.Users`
+
+修正后**先在 134 dev（已有修复版）上跑一遍验证脚本**确认 `VERIFY_ALL_PASS`，
+才第二次上生产 —— 这是「不在生产上试错」的正确做法。
+
+> **通用教训**：
+> ① 发布脚本必须自带**自动回滚**（本次 Phase F/G 失败即刻还原 md5 并重启服务，证明有效）；
+> ② 验证脚本本身要先在 dev 环境跑通再上生产；
+> ③ 判断「路由是否生效」用 `resolve()`，不要用 `reverse()` ——
+>    `reverse()` 失败可能只是 `name=` 没写，不代表路由不存在；
+>    反过来 HTTP 层也可能不可区分（110 prod 有中间件把未登录请求统一 302，
+>    连不存在的路径也返回 302 —— 见 §11.4）。
+
+### 11.4 生产真实数据上的验证结果（核心证据）
+
+Phase G 在 **9 个生产实例**上真实跑了候选/解析逻辑，**全程只读，不建单不写库**：
+
+| 实例 | 候选数 | 行为 |
+|---|---|---|
+| **ETC-本地查询** | **3** | **「关联了多个资源组(prod core for etc 本地查询、prod 业务部、prod bigdata 查询)，请在提交页选择」** ← 正是原 bug 现场 |
+| **prod core bigdata for ck** | **2** | 同样要求显式选择（原本会静默取 group_id 最小的） |
+| prod core for history 查询 | 1 | 自动用 group_id=13（prod 业务部）—— 单候选无歧义 |
+| prod for bigdata 回写 | 1 | 自动用 group_id=20（prod bigdata 查询） |
+| prod etc redis sentinel | 0 | 「都没配置「数据导出」审批流, 请联系 DBA 配置」 |
+| AI | 0 | 同上 |
+| 物流-供应链-查询 / 物流-好慧运-查询 | 1 | 自动用 group_id=19（prod core for 物流 查询） |
+| ETC-归档 | 1 | 自动用 group_id=21（prod core for etc 本地查询） |
+
+- `candidate_scan_no_exception` = 9/9，无异常
+- `multi_candidate_detected` = 4（4 个实例是多候选 → 都会走「必须显式选」的新逻辑）
+- 提交页渲染：`submit_v0_status` 200，5 个关键标记（`group_name` / `group_id` /
+  `div-group-picker` / `div-group-warning` / `export-group-candidates`）全部存在
+- API 实际返回：`{"status":0,"data":{"instance_name":"物流-供应链-查询","candidates":[{...,"audit_flow":"研发组长"}]}}`
+- 非法实例名被拒：`{"status":1,"msg":"实例 __not_exist_instance__ 不存在"}`
+
+### 11.5 备份与回滚
+
+备份目录：`/dbdata/archery_v114_c9236a0/_bak_bug53_pre_push_20261102/`
+（沿用既有 `_bak_bugNN_pre_push_YYYYMMDD` 惯例）
+
+回滚命令（**仅在需要时人工执行**，已随发布脚本打印留档）：
+```bash
+cd /dbdata/archery_v114_c9236a0
+cp -p _bak_bug53_pre_push_20261102/sql/utils/sql_export.py        sql/utils/sql_export.py
+cp -p _bak_bug53_pre_push_20261102/sql/views.py                    sql/views.py
+cp -p _bak_bug53_pre_push_20261102/sql/urls.py                     sql/urls.py
+cp -p _bak_bug53_pre_push_20261102/sql/templates/sqlexportsubmit_v0.html        sql/templates/sqlexportsubmit_v0.html
+cp -p _bak_bug53_pre_push_20261102/sql/templates/sqlexportworkflow_detail.html sql/templates/sqlexportworkflow_detail.html
+chown archery:archery sql/utils/sql_export.py sql/views.py sql/urls.py sql/templates/sqlexportsubmit_v0.html sql/templates/sqlexportworkflow_detail.html
+chmod 664 sql/utils/sql_export.py sql/views.py sql/urls.py sql/templates/sqlexportsubmit_v0.html sql/templates/sqlexportworkflow_detail.html
+systemctl restart archery-v114-gunicorn archery-v114-qcluster
+```
+
+### 11.6 发布边界（严格遵守）
+
+- 本次**只发布这 5 个文件** + 重启 2 个服务，**没有**碰 Phase 1~3 的任何内容
+- 生产**没有**建测试工单、没有造实例、没有改任何业务数据 —— 验证全程只读
+- 只改了 §5.1 那一条配置（`workflow_type=4 AND group_id=13` 的 `audit_auth_groups`），
+  它**只影响之后新建的工单**，存量工单不动
+

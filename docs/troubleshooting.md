@@ -53,6 +53,9 @@
 | A/B 对照时只换 `sql/views.py` 结果 500 | 同上 §7.2（**views.py + urls.py 必须一起换**：新 urls.py 引用了新 views.py 才有的视图）|
 | 新建实例凭空多出不属于它的资源组关联 | 同上 §9（134 dev `sql_instance_resource_group` 有孤儿行，实例复用被删掉的 id 会"复活"旧关联）|
 | 提交页「资源组」下拉不出现 / 审批流程文案不跟着变 | 同上 §7.4（前端 jQuery 联动；服务端校验已用真实 HTTP 验死，不依赖前端）|
+| 发布到 110 prod 后 `reverse()` 报 NoReverseMatch，怀疑路由没生效 | 同上 §11.3（**用 `resolve()` 判路由**，不是 `reverse()`；`path()` 不写 `name=` 就不可 reverse，但路由是好的）|
+| 验证脚本 `from django.contrib.auth.models import User` 报 `has been swapped for 'sql.Users'` | 同上 §11.3（本项目 `AUTH_USER_MODEL` → `sql.Users`，用 `from sql.models import Users`）|
+| 生产发布中途失败，担心现网半新半旧 | 同上 §11.3（发布脚本自带**自动回滚**：校验不过即刻还原备份 md5 并重启服务）|
 
 ### Archery 老工单兼容
 
