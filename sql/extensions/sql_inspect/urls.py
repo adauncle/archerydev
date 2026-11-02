@@ -75,6 +75,7 @@ urlpatterns = [
     # Phase 2 AJAX 端点
     path("api/collect_metrics/", views.api_collect_metrics, name="api_collect_metrics"),
     path("api/baseline_update/", views.api_baseline_update, name="api_baseline_update"),
+    path("api/baseline_import/", views.api_baseline_import, name="api_baseline_import"),
     path("api/query_chapters/", views.api_query_chapters, name="api_query_chapters"),
     path("api/query_items/", views.api_query_items, name="api_query_items"),
     path("api/query_toggle/", views.api_query_toggle, name="api_query_toggle"),

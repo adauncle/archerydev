@@ -710,8 +710,13 @@ def api_collect_metrics(request):
 
 @permission_required("sql_inspect.view_inspecttask", raise_exception=True)
 def baseline_list(request):
-    """巡检基线配置页 (代理 RaccoonX 的 /api/inspection/baselines)。"""
-    from .services.baseline_client import list_baselines
+    """巡检基线配置页 (代理 RaccoonX 的 /api/inspection/baselines)。
+
+    ## CUSTOM-MODIFIED: 放开运算符 + 引擎内置基线纳管 @ 2026-11-02 @ mavis
+    ## 关联 changelog: docs/changelogs/2026-11-02_sql-inspect-baseline-operator-and-engine-import.md
+    """
+    from .services.baseline_client import OPERATORS, list_baselines
+    from .services.baseline_seed import ENGINE_BASELINE_SEEDS, EXCLUDED_PARAMS
 
     db_type = (request.GET.get("db_type") or "mysql").strip() or "mysql"
     keyword = (request.GET.get("q") or "").strip()
@@ -724,6 +729,16 @@ def baseline_list(request):
     except Exception as exc:  # noqa: BLE001
         logger.warning("取基线清单失败: %s", exc)
         error = "读取基线清单失败: %s" % exc
+
+    # 引擎内置基线纳管进度 (必须在过滤前算, 否则筛选会让计数乱跳)
+    seeds = ENGINE_BASELINE_SEEDS.get(db_type) or []
+    excluded = EXCLUDED_PARAMS.get(db_type) or {}
+    existing_names = {str(it.get("param_name") or "") for it in items}
+    pending_names = [
+        s["param_name"] for s in seeds
+        if s["param_name"] not in existing_names
+        and s["param_name"] not in excluded
+    ]
 
     if keyword:
         low = keyword.lower()
@@ -744,9 +759,15 @@ def baseline_list(request):
         "keyword": keyword,
         "risk_level": risk_level,
         "risk_levels": ("HIGH", "MEDIUM", "LOW", "INFO"),
+        "operators": OPERATORS,
         "total": len(items),
         "error": error,
         "can_edit": is_inspect_admin(request.user),
+        # 引擎内置基线纳管
+        "engine_seed_total": len(seeds),
+        "engine_seed_pending": pending_names,
+        "engine_seed_pending_count": len(pending_names),
+        "engine_seed_excluded_count": len(excluded),
     }
     return render(request, "sql_inspect/baseline_list.html", context)
 
@@ -754,7 +775,11 @@ def baseline_list(request):
 @permission_required("sql_inspect.add_inspecttask", raise_exception=True)
 @require_http_methods(["POST"])
 def api_baseline_update(request):
-    """改一条基线的期望值 (代理 RaccoonX 的 PUT /api/inspection/baselines/<id>)。"""
+    """改一条基线的期望值 (代理 RaccoonX 的 PUT /api/inspection/baselines/<id>)。
+
+    ## CUSTOM-MODIFIED: 支持改运算符 @ 2026-11-02 @ mavis
+    ## 关联 changelog: docs/changelogs/2026-11-02_sql-inspect-baseline-operator-and-engine-import.md §4.1
+    """
     from .services.baseline_client import MUTABLE_FIELDS, update_baseline
 
     _require_config_admin(request)
@@ -772,6 +797,13 @@ def api_baseline_update(request):
     if not changes:
         return _err("没有要修改的字段")
 
+    # BETWEEN 必须同时给上下界 —— 上游 _compare_baseline 缺任一个就直接判 ERROR
+    if changes.get("operator") == "BETWEEN":
+        lo = changes.get("expected_value_min")
+        hi = changes.get("expected_value_max")
+        if not lo or not hi:
+            return _err("区间判定需要同时填写最小值和最大值")
+
     try:
         result = update_baseline(int(baseline_id), changes)
     except Exception as exc:  # noqa: BLE001
@@ -782,6 +814,54 @@ def api_baseline_update(request):
         return _err(result.get("message") or "修改失败")
 
     return _ok({"baseline_id": int(baseline_id)}, "基线已更新")
+
+
+@permission_required("sql_inspect.add_inspecttask", raise_exception=True)
+@require_http_methods(["POST"])
+def api_baseline_import(request):
+    """把「引擎内置基线」导入表基线 (幂等)。
+
+    ## CUSTOM-MODIFIED: 引擎内置基线纳管 @ 2026-11-02 @ mavis
+    ## 关联 changelog: docs/changelogs/2026-11-02_sql-inspect-baseline-operator-and-engine-import.md §4.2
+
+    RaccoonX 内部有两套基线, 页面原本只管得着「表基线」那一套;
+    引擎内置(硬编码)那一套只能出现在报告的「配置差距」章节里, DBA 碰不着。
+
+    本端点把内置那套物化进表基线 —— 数据仍写在 RaccoonX 的 inspection.db,
+    Archery 侧不建表, 也不改动 RaccoonX 上游任何文件。
+    """
+    from .services.baseline_seed import import_engine_baselines
+
+    _require_config_admin(request)
+
+    db_type = (request.POST.get("db_type") or "mysql").strip() or "mysql"
+
+    try:
+        result = import_engine_baselines(db_type)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("导入引擎内置基线失败 db_type=%s: %s", db_type, exc)
+        return _err("导入失败: %s" % exc)
+
+    created = result.get("created") or []
+    skipped = result.get("skipped") or []
+    normalized = result.get("normalized") or []
+    failed = result.get("failed") or []
+
+    if failed:
+        msg = "导入完成: 新增 %d 条, 跳过 %d 条, 运算符归一 %d 条, 失败 %d 条" % (
+            len(created), len(skipped), len(normalized), len(failed),
+        )
+        return _err(msg, code=1)
+
+    msg = "导入完成: 新增 %d 条, 跳过 %d 条 (已存在), 运算符归一 %d 条" % (
+        len(created), len(skipped), len(normalized),
+    )
+    return _ok({
+        "created": created,
+        "skipped": skipped,
+        "normalized": normalized,
+        "failed": failed,
+    }, msg)
 
 
 @permission_required("sql_inspect.view_inspecttask", raise_exception=True)

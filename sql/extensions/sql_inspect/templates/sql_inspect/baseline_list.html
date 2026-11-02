@@ -5,6 +5,8 @@
 {% block content %}
 <style>
   /* 巡检基线配置页 (Phase 2 P0-1) */
+  /* ## CUSTOM-MODIFIED: 运算符下拉 + BETWEEN 区间 + 引擎基线导入 @ 2026-11-02 @ mavis */
+  /* ## 关联 changelog: docs/changelogs/2026-11-02_sql-inspect-baseline-operator-and-engine-import.md */
   .sqlins-page { padding-bottom: 30px; }
   .sqlins-sub { color: #909399; font-size: 13px; margin-bottom: 20px; line-height: 1.8; }
   .sqlins-bar { background: #fff; border-radius: 8px; padding: 14px 20px; margin-bottom: 16px;
@@ -16,6 +18,7 @@
     font-size: 13px; cursor: pointer; font-weight: 500; }
   .sqlins-btn:hover { opacity: .88; }
   .sqlins-btn.ghost { background: #fff; color: #409EFF; border: 1px solid #409EFF; }
+  .sqlins-btn[disabled] { background: #c0c4cc; cursor: not-allowed; opacity: 1; }
   .sqlins-tbl-wrap { overflow-x: auto; overflow-y: hidden; }
   .sqlins-card { background: #fff; border-radius: 8px; padding: 0; overflow: hidden;
     box-shadow: 0 1px 4px rgba(0,0,0,.06); }
@@ -27,10 +30,15 @@
   table.sqlins-tbl td.sqlins-name { font-weight: 600; color: #303133; font-family: Menlo, Consolas, monospace; }
   table.sqlins-tbl td.sqlins-desc { color: #606266; max-width: 420px; }
   table.sqlins-tbl td.sqlins-desc small { display: block; color: #909399; margin-top: 3px; }
-  .sqlins-op { display: inline-block; min-width: 46px; text-align: center; padding: 2px 8px;
-    border-radius: 3px; background: #f4f4f5; color: #606266; font-family: Menlo, Consolas, monospace; font-size: 12px; }
+  /* 运算符下拉: 宽度收窄, 等宽字体, 和原来的只读标签观感一致 */
+  select.sqlins-op { min-width: 78px; padding: 5px 6px; border: 1px solid #dcdfe6; border-radius: 4px;
+    font-family: Menlo, Consolas, monospace; font-size: 12px; color: #606266; background: #fff; }
+  select.sqlins-op:focus { border-color: #409EFF; outline: none; }
   .sqlins-val { width: 130px; padding: 6px 9px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 13px; }
   .sqlins-val:focus { border-color: #409EFF; outline: none; }
+  .sqlins-range { display: flex; gap: 6px; align-items: center; }
+  .sqlins-range .sqlins-val { width: 88px; }
+  .sqlins-sep { color: #909399; font-size: 12px; }
   .sqlins-lv { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 11px;
     font-weight: 600; color: #fff; white-space: nowrap; }
   .sqlins-lv.HIGH { background: #F56C6C; }
@@ -43,8 +51,11 @@
   .sqlins-empty { padding: 60px 20px; text-align: center; color: #909399; font-size: 14px; }
   .sqlins-warn { background: #fdf6ec; border: 1px solid #f5dab1; color: #E6A23C;
     padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
+  .sqlins-info { background: #f4f4f5; border: 1px solid #e9e9eb; color: #606266;
+    padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
   .sqlins-err { background: #fef0f0; border: 1px solid #fbc4c4; color: #F56C6C;
     padding: 10px 14px; border-radius: 6px; font-size: 12px; margin-bottom: 14px; line-height: 1.8; }
+  .sqlins-ok { color: #67C23A; font-size: 12px; }
 </style>
 
 <div class="sqlins-page">
@@ -65,6 +76,12 @@
     </div>
   {% endif %}
 
+  <div class="sqlins-info">
+    <b>判定</b>列决定"当前值算不算达标"。上游只对<b>数值</b>用 &gt; &gt;= &lt; &lt;=，
+    拿非数值(如密码策略 MEDIUM)去比会直接判 <b>ERROR</b> —— 这种要选 <b>=</b>。
+    <b>区间(BETWEEN)</b> 表示"落在上下界之间才算达标"，选它需要同时填最小值和最大值。
+  </div>
+
   <form class="sqlins-bar" method="get" action="{% url 'sql_inspect:baseline_list' %}">
     <input type="text" name="q" value="{{ keyword }}" placeholder="搜参数名或说明">
     <select name="risk_level">
@@ -78,17 +95,32 @@
     <span style="color: #909399; font-size: 12px;">共 {{ total }} 条</span>
   </form>
 
+  {% if can_edit %}
+  <div class="sqlins-bar">
+    <button type="button" class="sqlins-btn" id="js-import-engine">从引擎内置基线导入</button>
+    <span style="color: #909399; font-size: 12px;">
+      引擎内置基线可纳管 {{ engine_seed_total }} 条{% if engine_seed_excluded_count %}（另有 {{ engine_seed_excluded_count }} 条废弃参数不纳入）{% endif %}，
+      {% if engine_seed_pending_count %}
+        待纳管 <b>{{ engine_seed_pending_count }}</b> 条
+      {% else %}
+        <span class="sqlins-ok">已全部纳管</span>
+      {% endif %}
+    </span>
+    <span id="js-import-msg" style="font-size: 12px; color: #909399;"></span>
+  </div>
+  {% endif %}
+
   <div class="sqlins-card">
     {% if items %}
       <div class="sqlins-tbl-wrap">
       <table class="sqlins-tbl">
         <thead>
           <tr>
-            <th style="width: 30%;">参数</th>
-            <th style="width: 10%;">判定</th>
-            <th style="width: 14%;">期望值</th>
+            <th style="width: 26%;">参数</th>
+            <th style="width: 9%;">判定</th>
+            <th style="width: 17%;">期望值</th>
             <th style="width: 10%;">风险级别</th>
-            <th style="width: 12%;">说明</th>
+            <th style="width: 28%;">说明</th>
             <th style="width: 10%;">操作</th>
           </tr>
         </thead>
@@ -96,11 +128,28 @@
           {% for item in items %}
           <tr data-bid="{{ item.id }}">
             <td class="sqlins-name">{{ item.param_name }}</td>
-            <td><span class="sqlins-op">{{ item.operator }}</span></td>
             <td>
-              <input class="sqlins-val js-expected" type="text"
-                     value="{{ item.expected_value|default_if_none:'' }}"
-                     placeholder="期望值">
+              <select class="sqlins-op js-op">
+                {% for op in operators %}
+                  <option value="{{ op }}" {% if item.operator == op %}selected{% endif %}>{{ op }}</option>
+                {% endfor %}
+              </select>
+            </td>
+            <td>
+              <div class="js-expected-wrap">
+                <input class="sqlins-val js-expected" type="text"
+                       value="{{ item.expected_value|default_if_none:'' }}"
+                       placeholder="期望值">
+              </div>
+              <div class="sqlins-range js-range-wrap" style="display:none;">
+                <input class="sqlins-val js-min" type="text"
+                       value="{{ item.expected_value_min|default_if_none:'' }}"
+                       placeholder="最小值">
+                <span class="sqlins-sep">~</span>
+                <input class="sqlins-val js-max" type="text"
+                       value="{{ item.expected_value_max|default_if_none:'' }}"
+                       placeholder="最大值">
+              </div>
             </td>
             <td>
               <select class="sqlins-val js-level">
@@ -132,20 +181,56 @@
 <script>
 (function () {
   var CSRF = '{{ csrf_token }}';
+  var IMPORT_URL = "{% url 'sql_inspect:api_baseline_import' %}";
+
+  // ── 运算符与「期望值」输入框的联动 ────────────────────────────────
+  // 选 BETWEEN 时换成「最小值 ~ 最大值」, 其余运算符用单一「期望值」。
+  function syncOp(tr) {
+    var op = tr.querySelector('.js-op').value;
+    var single = tr.querySelector('.js-expected-wrap');
+    var range = tr.querySelector('.js-range-wrap');
+    if (!single || !range) { return; }
+    if (op === 'BETWEEN') {
+      single.style.display = 'none';
+      range.style.display = 'flex';
+    } else {
+      single.style.display = '';
+      range.style.display = 'none';
+    }
+  }
+
+  document.querySelectorAll('.js-op').forEach(function (sel) {
+    sel.addEventListener('change', function () { syncOp(sel.closest('tr')); });
+  });
+  document.querySelectorAll('table.sqlins-tbl tbody tr').forEach(syncOp);
+
+  // ── 单行保存 ──────────────────────────────────────────────────────
   document.querySelectorAll('.js-save').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var tr = btn.closest('tr');
-      var expected = tr.querySelector('.js-expected').value.trim();
+      var op = tr.querySelector('.js-op').value;
       var level = tr.querySelector('.js-level').value;
       var bid = tr.getAttribute('data-bid');
-      if (!expected) { alert('期望值不能为空'); return; }
+
+      var body = 'baseline_id=' + encodeURIComponent(bid)
+        + '&operator=' + encodeURIComponent(op)
+        + '&risk_level=' + encodeURIComponent(level);
+
+      if (op === 'BETWEEN') {
+        var lo = tr.querySelector('.js-min').value.trim();
+        var hi = tr.querySelector('.js-max').value.trim();
+        if (!lo || !hi) { alert('区间判定需要同时填写最小值和最大值'); return; }
+        body += '&expected_value_min=' + encodeURIComponent(lo)
+          + '&expected_value_max=' + encodeURIComponent(hi);
+      } else {
+        var expected = tr.querySelector('.js-expected').value.trim();
+        // `!=` 的空期望值有含义 —— 上游渲染成「非空」(如 log_error 应配置日志路径)
+        if (!expected && op !== '!=') { alert('期望值不能为空'); return; }
+        body += '&expected_value=' + encodeURIComponent(expected);
+      }
 
       btn.disabled = true;
       btn.textContent = '保存中...';
-      var body = 'baseline_id=' + encodeURIComponent(bid)
-        + '&expected_value=' + encodeURIComponent(expected)
-        + '&risk_level=' + encodeURIComponent(level);
-
       fetch("{% url 'sql_inspect:api_baseline_update' %}", {
         method: 'POST',
         headers: {'X-CSRFToken': CSRF, 'Content-Type': 'application/x-www-form-urlencoded'},
@@ -167,6 +252,43 @@
       });
     });
   });
+
+  // ── 导入引擎内置基线 ──────────────────────────────────────────────
+  var importBtn = document.getElementById('js-import-engine');
+  if (importBtn) {
+    importBtn.addEventListener('click', function () {
+      if (!window.confirm('把引擎内置基线导入表基线？\n已存在的参数会跳过，不会覆盖你手工设定的值。')) { return; }
+      var msg = document.getElementById('js-import-msg');
+      importBtn.disabled = true;
+      importBtn.textContent = '导入中...';
+      msg.textContent = '';
+      msg.className = '';
+
+      fetch(IMPORT_URL, {
+        method: 'POST',
+        headers: {'X-CSRFToken': CSRF, 'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'db_type=' + encodeURIComponent("{{ db_type }}"),
+        credentials: 'same-origin'
+      }).then(function (r) { return r.json(); }).then(function (res) {
+        importBtn.disabled = false;
+        importBtn.textContent = '从引擎内置基线导入';
+        if (res && res.status === 0) {
+          msg.textContent = res.msg || '导入完成';
+          msg.className = 'sqlins-ok';
+          setTimeout(function () { window.location.reload(); }, 1200);
+        } else {
+          msg.textContent = (res && res.msg) || '导入失败';
+          msg.className = '';
+          msg.style.color = '#F56C6C';
+        }
+      }).catch(function (e) {
+        importBtn.disabled = false;
+        importBtn.textContent = '从引擎内置基线导入';
+        msg.textContent = '导入失败: ' + e;
+        msg.style.color = '#F56C6C';
+      });
+    });
+  }
 })();
 </script>
 {% endblock %}

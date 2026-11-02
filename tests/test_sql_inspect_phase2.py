@@ -27,6 +27,7 @@ from sql.extensions.sql_inspect import views as si_views
 from sql.extensions.sql_inspect.models import InspectMetric, InspectTask
 from sql.extensions.sql_inspect.services import (
     baseline_client,
+    baseline_seed,
     metrics_collector,
     query_config_client,
     rx_admin,
@@ -800,3 +801,288 @@ def test_phase2_routes_registered():
     ]
     for name in names:
         assert reverse(name), "%s 没有注册" % name
+
+
+# ===========================================================================
+# 10. 运算符可编辑 + 引擎内置基线纳管
+# ===========================================================================
+#
+# ## CUSTOM-MODIFIED: @ 2026-11-02 @ mavis
+# ## 关联 changelog: docs/changelogs/2026-11-02_sql-inspect-baseline-operator-and-engine-import.md
+
+def test_phase2_routes_registered_baseline_import():
+    """新增的基线导入端点必须注册 (少一个就是模板 reverse 500)。"""
+    assert reverse("sql_inspect:api_baseline_import")
+
+
+# ---------- 运算符白名单 ----------
+
+def test_baseline_update_sends_operator():
+    """operator 必须在白名单里 —— 之前被挡住, 导致页面改不了判定方式。"""
+    client = _FakeClient({"success": True})
+    baseline_client.update_baseline(7, {"operator": "="}, client=client)
+    method, path, body = client.calls[0]
+    assert method == "PUT"
+    assert body == {"operator": "="}
+
+
+def test_baseline_update_drops_invalid_operator():
+    """非法运算符不能透传 —— 上游 _compare_baseline 遇到不认识的运算符直接判 ERROR。"""
+    client = _FakeClient({"success": True})
+    baseline_client.update_baseline(
+        7, {"operator": "~=", "expected_value": "1"}, client=client,
+    )
+    method, path, body = client.calls[0]
+    assert body == {"expected_value": "1"}
+    assert "operator" not in body
+
+
+def test_baseline_operators_cover_upstream_set():
+    """下拉里的运算符必须覆盖上游 _compare_baseline 支持的全部 8 个。"""
+    assert set(baseline_client.OPERATORS) == {
+        "=", "!=", ">", ">=", "<", "<=", "LIKE", "BETWEEN",
+    }
+
+
+# ---------- 运算符归一 ----------
+
+def test_normalize_operator_converts_numeric_op_with_text_value():
+    """`>=` + 非数值期望值 → 归一成 '=' (否则上游必然判 ERROR)。"""
+    op, changed = baseline_seed.normalize_operator(">=", "MEDIUM")
+    assert op == "="
+    assert changed is True
+
+
+def test_normalize_operator_keeps_numeric_value():
+    """期望值是数字时不动 —— `>= 100` 本来就是对的。"""
+    op, changed = baseline_seed.normalize_operator(">=", "100")
+    assert op == ">="
+    assert changed is False
+
+
+def test_normalize_operator_keeps_non_numeric_operator():
+    """非数值运算符不受影响。"""
+    for op in ("=", "!=", "LIKE", "BETWEEN"):
+        new_op, changed = baseline_seed.normalize_operator(op, "MEDIUM")
+        assert new_op == op
+        assert changed is False
+
+
+# ---------- 引擎内置基线种子 ----------
+
+def test_engine_seed_structure():
+    """种子自身要合法: 参数名唯一 / 运算符在上游集合内 / BETWEEN 必须给上下界。"""
+    seeds = baseline_seed.ENGINE_BASELINE_SEEDS["mysql"]
+    names = [s["param_name"] for s in seeds]
+    assert len(names) == len(set(names)), "种子里有重复的参数名"
+    for s in seeds:
+        assert s["operator"] in baseline_client.OPERATORS, s["param_name"]
+        if s["operator"] == "BETWEEN":
+            assert s.get("expected_value_min"), s["param_name"]
+            assert s.get("expected_value_max"), s["param_name"]
+        else:
+            assert s.get("expected_value") not in (None, ""), s["param_name"]
+
+
+def test_engine_seed_excludes_deprecated_param():
+    """innodb_thread_concurrency 明确不导入 (8.0 已废弃, 5.7 默认 0 无判定价值)。"""
+    names = [s["param_name"] for s in baseline_seed.ENGINE_BASELINE_SEEDS["mysql"]]
+    assert "innodb_thread_concurrency" not in names
+    assert "innodb_thread_concurrency" in baseline_seed.EXCLUDED_PARAMS["mysql"]
+
+
+def test_engine_seed_count_matches_excluded():
+    """可纳管条数 = 种子条数; 被排除的条数要单独报出来 (页面上要让用户看得懂)。"""
+    seeds = baseline_seed.ENGINE_BASELINE_SEEDS["mysql"]
+    excluded = baseline_seed.EXCLUDED_PARAMS["mysql"]
+    # 上游 B 套 mysql 是 25 条, 扣掉 1 条废弃 → 可纳管 24 条
+    assert len(seeds) == 24
+    assert len(excluded) == 1
+    # 排除的参数不能混进种子里
+    assert not (set(excluded) & {s["param_name"] for s in seeds})
+
+
+# ---------- 导入 ----------
+
+class _FakeBaselineAPI:
+    """内存态模拟 RaccoonX 的基线 API (GET/POST/PUT)。"""
+
+    def __init__(self, items=None):
+        self.items = [dict(it) for it in (items or [])]
+        self.calls = []
+        self.next_id = max([it.get("id", 0) for it in self.items] or [0]) + 1
+
+    def _request(self, method, path, json_body=None, retries=2):
+        self.calls.append((method, path, json_body))
+        if method == "GET" and path == "/api/inspection/baselines":
+            return {"success": True, "data": [dict(it) for it in self.items]}
+        if method == "POST" and path == "/api/inspection/baselines":
+            name = (json_body or {}).get("param_name")
+            for it in self.items:
+                if it.get("param_name") == name:
+                    return {
+                        "success": False,
+                        "message": "UNIQUE constraint failed: "
+                                   "inspection_baseline.db_type, inspection_baseline.param_name",
+                    }
+            item = dict(json_body)
+            item["id"] = self.next_id
+            self.next_id += 1
+            self.items.append(item)
+            return {"success": True, "message": "创建成功", "data": {"id": item["id"]}}
+        if method == "PUT" and path.startswith("/api/inspection/baselines/"):
+            bid = int(path.rsplit("/", 1)[1])
+            for it in self.items:
+                if it.get("id") == bid:
+                    for k, v in (json_body or {}).items():
+                        if v is not None:      # dal 语义: None = 不更新
+                            it[k] = v
+                    return {"success": True, "message": "更新成功"}
+            return {"success": False, "message": "未找到该基线配置"}
+        return {"success": False, "message": "unexpected %s %s" % (method, path)}
+
+
+def test_import_creates_missing_skips_existing():
+    """已存在的跳过, 不存在的建 —— 已存在的值绝不能被覆盖。"""
+    api = _FakeBaselineAPI([
+        {"id": 1, "db_type": "mysql", "param_name": "sync_binlog",
+         "operator": ">=", "expected_value": "1", "risk_level": "HIGH"},
+    ])
+    result = baseline_seed.import_engine_baselines("mysql", client=api)
+
+    assert "sync_binlog" in result["skipped"]
+    assert "tmp_table_size" in result["created"]
+    # 被排除的参数不能被导入
+    assert "innodb_thread_concurrency" not in result["created"]
+    assert not result["failed"]
+
+    kept = [it for it in api.items if it["param_name"] == "sync_binlog"][0]
+    assert kept["expected_value"] == "1", "已有基线的期望值被覆盖了"
+
+
+def test_import_is_idempotent():
+    """重复导入不产生重复行。"""
+    api = _FakeBaselineAPI([])
+    first = baseline_seed.import_engine_baselines("mysql", client=api)
+    assert first["created"], "第一次导入应该建出条目"
+    count_after_first = len(api.items)
+
+    second = baseline_seed.import_engine_baselines("mysql", client=api)
+    assert second["created"] == [], "第二次导入不该再建"
+    assert len(api.items) == count_after_first
+
+
+def test_import_normalizes_operator():
+    """validate_password.policy 的 `>=` + MEDIUM 必须被归一成 `=` (否则永远 ERROR)。"""
+    api = _FakeBaselineAPI([
+        {"id": 13, "db_type": "mysql", "param_name": "validate_password.policy",
+         "operator": ">=", "expected_value": "MEDIUM", "risk_level": "HIGH"},
+    ])
+    result = baseline_seed.import_engine_baselines("mysql", client=api)
+    assert "validate_password.policy" in result["normalized"]
+    row = [it for it in api.items if it["param_name"] == "validate_password.policy"][0]
+    assert row["operator"] == "="
+    # 归一只改运算符, 期望值不动
+    assert row["expected_value"] == "MEDIUM"
+
+
+def test_import_reports_failure_without_raising():
+    """单条失败不该炸掉整个导入。"""
+    class _Boom(_FakeBaselineAPI):
+        def _request(self, method, path, json_body=None, retries=2):
+            if method == "POST":
+                return {"success": False, "message": "database is locked"}
+            return super()._request(method, path, json_body=json_body, retries=retries)
+
+    api = _Boom([])
+    result = baseline_seed.import_engine_baselines("mysql", client=api)
+    assert result["created"] == []
+    assert result["failed"]
+    assert result["failed"][0]["message"] == "database is locked"
+
+
+# ---------- 视图 ----------
+
+def test_baseline_update_between_requires_min_max():
+    """选 BETWEEN 却没填上下界 → 明确报错 (上游缺任一个就直接判 ERROR)。"""
+    user = _mk_user(superuser=True)
+    rf = RequestFactory()
+    request = rf.post("/sql/inspect/api/baseline_update/", {
+        "baseline_id": "1", "operator": "BETWEEN", "expected_value": "",
+    })
+    request.user = user
+    resp = si_views.api_baseline_update(request)
+    data = json.loads(resp.content.decode("utf-8"))
+    assert data["status"] == 1
+    assert "最小值" in data["msg"]
+
+
+def test_baseline_import_view_denies_non_admin():
+    """非 DBA 不能触发导入。"""
+    user = _mk_user()
+    rf = RequestFactory()
+    request = rf.post("/sql/inspect/api/baseline_import/", {"db_type": "mysql"})
+    request.user = user
+    with pytest.raises(PermissionDenied):
+        si_views.api_baseline_import(request)
+
+
+def test_baseline_import_view_returns_counts(monkeypatch):
+    """导入端点要把新增/跳过/归一的条数带回前端。"""
+    user = _mk_user(superuser=True)
+    rf = RequestFactory()
+    request = rf.post("/sql/inspect/api/baseline_import/", {"db_type": "mysql"})
+    request.user = user
+
+    monkeypatch.setattr(
+        "sql.extensions.sql_inspect.services.baseline_seed.import_engine_baselines",
+        lambda db_type="mysql", **kw: {
+            "created": ["a"], "skipped": ["b", "c"], "normalized": ["d"], "failed": [],
+        },
+    )
+    resp = si_views.api_baseline_import(request)
+    data = json.loads(resp.content.decode("utf-8"))
+    assert data["status"] == 0
+    assert data["data"]["created"] == ["a"]
+    assert len(data["data"]["skipped"]) == 2
+    assert data["data"]["normalized"] == ["d"]
+    assert "新增 1 条" in data["msg"]
+
+
+def test_baseline_list_page_has_operator_select(monkeypatch):
+    """页面要把运算符渲染成下拉, 而不是只读标签。"""
+    monkeypatch.setattr(
+        "sql.extensions.sql_inspect.services.baseline_client.list_baselines",
+        lambda db_type="mysql", **kw: [{
+            "id": 1, "db_type": "mysql", "param_name": "validate_password.policy",
+            "operator": ">=", "expected_value": "MEDIUM", "risk_level": "HIGH",
+            "description_zh": "密码策略", "description_en": "policy",
+        }],
+    )
+    user = _mk_user(superuser=True)
+    rf = RequestFactory()
+    request = rf.get("/sql/inspect/baseline/", {"db_type": "mysql"})
+    request.user = user
+    resp = si_views.baseline_list(request)
+    assert resp.status_code == 200
+    body = resp.content.decode("utf-8")
+    assert "js-op" in body, "页面里没有运算符下拉"
+    assert "BETWEEN" in body, "运算符下拉里没有 BETWEEN"
+    assert "js-import-engine" in body, "页面里没有导入按钮"
+
+
+def test_baseline_list_page_shows_pending_seed_count(monkeypatch):
+    """页面要告诉 DBA 还剩几条引擎内置基线没纳管。"""
+    monkeypatch.setattr(
+        "sql.extensions.sql_inspect.services.baseline_client.list_baselines",
+        lambda db_type="mysql", **kw: [],
+    )
+    user = _mk_user(superuser=True)
+    rf = RequestFactory()
+    request = rf.get("/sql/inspect/baseline/", {"db_type": "mysql"})
+    request.user = user
+    resp = si_views.baseline_list(request)
+    assert resp.status_code == 200
+    body = resp.content.decode("utf-8")
+    assert "engine_seed_pending_count" not in body  # 上下文变量不会泄漏到 HTML
+    assert "待纳管" in body, "页面没有显示待纳管条数"
