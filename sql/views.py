@@ -49,6 +49,13 @@ from sql.utils.sql_review import (
 )
 from common.utils.const import Const, WorkflowType, WorkflowAction, WorkflowStatus
 from sql.utils.resource_group import user_groups, user_instances
+## CUSTOM-MODIFIED: 数据导出工单选资源组 @ 2026-11-02 @ mavis
+## 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md
+from sql.utils.sql_export import (
+    ExportGroupError,
+    list_export_group_candidates,
+    resolve_export_group,
+)
 
 import logging
 
@@ -2004,7 +2011,6 @@ def sqlexportsubmit_v0(request):
     业务方体验: 选 instance -> 系统自动选资源组 + 自动取审批流 -> 蓝色提示框显示流程 -> 直接提交.
     """
     import base64
-    from sql.models import WorkflowAuditSetting
     user = request.user
 
     # 1. 解码 POST form 参数 (v0.9.5 DBA-bug 37 改 GET->POST 修 URL 超长 414)
@@ -2041,38 +2047,23 @@ def sqlexportsubmit_v0(request):
     pre_group_id = 0
     pre_group_name = ""
     pre_audit_flow = ""  # 审批流程可读名, 例 "研发组长->副总" (空表示未配置)
+    export_group_candidates = []
     if pre_instance_name:
         try:
             inst = Instance.objects.get(instance_name=pre_instance_name)
-            # 优先选配了 SQL_EXPORT 审批流的 group
-            all_groups = list(inst.resource_group.filter(is_deleted=0).order_by("group_id"))
-            selected_rg = None
-            for g in all_groups:
-                if WorkflowAuditSetting.objects.filter(
-                    workflow_type=WorkflowType.SQL_EXPORT, group_id=g.group_id
-                ).exists():
-                    selected_rg = g
-                    break
-            if not selected_rg and all_groups:
-                selected_rg = all_groups[0]  # 兜底: 都没配审批流就取第一个
-            if selected_rg:
-                pre_group_id = selected_rg.group_id
-                pre_group_name = selected_rg.group_name
-                # 读审批流: WorkflowAuditSetting.audit_auth_groups "6,15" -> Group names "研发组长->副总"
-                try:
-                    setting = WorkflowAuditSetting.objects.get(
-                        workflow_type=WorkflowType.SQL_EXPORT, group_id=selected_rg.group_id
-                    )
-                    auth_ids = [int(x) for x in setting.audit_auth_groups.split(",") if x.strip()]
-                    names = []
-                    for aid in auth_ids:
-                        try:
-                            names.append(Group.objects.get(id=aid).name)
-                        except Group.DoesNotExist:
-                            names.append(f"id={aid}")
-                    pre_audit_flow = "->".join(names) if names else "未配置审批流"
-                except WorkflowAuditSetting.DoesNotExist:
-                    pre_audit_flow = "未配置审批流"
+            ## CUSTOM-MODIFIED: 候选列出 + 让提交人选 (DBA-bug 53) @ 2026-11-02 @ mavis
+            ## 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md
+            ## 根因: 老逻辑是"按 group_id 升序取第一个配了导出审批流的组"。110 prod 实例
+            ##       「ETC-本地查询」关联 4 组、其中 3 组都配了 -> 永远选 group_id 最小的
+            ##       prod 业务部 -> 审批流走成「大数据组」(该组只有 1 人) = 审批绕过风险。
+            ## 改法: 候选抽到 sql/utils/sql_export.py 单一来源; 多候选时页面列出来让用户选,
+            ##       默认选名字与实例最匹配的那个; 后端同步校验合法性。
+            export_group_candidates = list_export_group_candidates(inst)
+            if export_group_candidates:
+                chosen = export_group_candidates[0]  # 默认选得分最高的(名字最匹配)
+                pre_group_id = chosen["group_id"]
+                pre_group_name = chosen["group_name"]
+                pre_audit_flow = chosen["audit_flow"]
         except Instance.DoesNotExist:
             pass
 
@@ -2085,6 +2076,7 @@ def sqlexportsubmit_v0(request):
         "pre_group_id": pre_group_id,
         "pre_group_name": pre_group_name,
         "pre_audit_flow": pre_audit_flow,  # v0.4 加
+        "export_group_candidates": export_group_candidates,  # DBA-bug 53
         "instance_list": instance_list,
     }
     return render(request, "sqlexportsubmit_v0.html", context)
@@ -2137,6 +2129,49 @@ def sqlexport_pre_check(request):
 #   业务方提交时不需要传 audit_auth_groups, 改传 group_id + group_name (走 ResourceGroup)
 #   走 get_auditor(workflow=export).create_audit() 替代手写 WorkflowAudit
 #   关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
+
+@permission_required("sql.sqlexport_submit", raise_exception=True)
+def sqlexportsubmit_groups(request):
+    """数据导出工单 —— 取某实例可用的资源组候选 (DBA-bug 53).
+
+    ## CUSTOM-MODIFIED: @ 2026-11-02 @ mavis
+    ## 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md
+    ##
+    ## 用途: 提交页切换"源实例"时, 实时拉该实例的资源组候选给用户选。
+    ##       (一个实例可能关联多个资源组, 不同资源组的审批人不同)
+    ##
+    ## 权限: 与 sqlexportsubmit_create 完全一致 —— 必须对实例有 can_read。
+    ## 只收 GET: 提交页用 GET 拉候选, 免掉 CSRF token 那一套。
+    ## 返回: {"status":0, "data":{"instance_name":..., "candidates":[...]}}
+    """
+    if request.method != "GET":
+        return JsonResponse({"status": 1, "msg": "method not allowed"}, status=405)
+
+    instance_name = (request.GET.get("instance_name") or "").strip()
+    if not instance_name:
+        return JsonResponse({"status": 1, "msg": "缺少 instance_name"})
+
+    try:
+        instance = Instance.objects.get(instance_name=instance_name)
+    except Instance.DoesNotExist:
+        return JsonResponse({"status": 1, "msg": "实例 %s 不存在" % instance_name})
+
+    # 权限: 跟提交端点同一套 (user_instances + can_read)
+    try:
+        user_instances(request.user, tag_codes=["can_read"]).get(id=instance.id)
+    except Exception:
+        return JsonResponse({"status": 1, "msg": "你所在组未关联该实例！"})
+
+    candidates = list_export_group_candidates(instance)
+    return JsonResponse({
+        "status": 0,
+        "data": {
+            "instance_name": instance.instance_name,
+            "candidates": candidates,
+        },
+    })
+
+
 @permission_required("sql.sqlexport_submit", raise_exception=True)
 def sqlexportsubmit_create(request):
     """数据导出工单提交端点 (POST).
@@ -2195,25 +2230,21 @@ def sqlexportsubmit_create(request):
     except Exception:
         return JsonResponse({"status": 1, "msg": "你所在组未关联该实例！"})
 
-    # 4. v0.4 自动从 instance 反查 group_id + group_name (优先选配了 SQL_EXPORT 审批流的 group)
-    ## 业务: 业务方不需要手选资源组, 选 instance 后系统自动从 instance.resource_group 反查
-    ##       v0.4 改进: 多 group 时**优先选配了 SQL_EXPORT 审批流的 group** (处理 instance 关联多 group 脏数据)
-    ##       兜底: 都没配审批流就取第一个, 提交后 AuditV2 会报"未配置审流"
-    from sql.models import WorkflowAuditSetting
-    all_groups = list(instance.resource_group.filter(is_deleted=0).order_by("group_id"))
-    selected_rg = None
-    for g in all_groups:
-        if WorkflowAuditSetting.objects.filter(
-            workflow_type=WorkflowType.SQL_EXPORT, group_id=g.group_id
-        ).exists():
-            selected_rg = g
-            break
-    if not selected_rg and all_groups:
-        selected_rg = all_groups[0]
-    if not selected_rg:
-        return JsonResponse({"status": 1, "msg": f"实例 {instance_name} 未关联任何资源组, 请联系 DBA 配置"})
-    group_id = selected_rg.group_id
-    group_name = selected_rg.group_name
+    # 4. 定资源组 (DBA-bug 53 @ 2026-11-02: 不再静默按 group_id 升序取第一个)
+    ## 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md
+    ## 根因: 老逻辑"按 group_id 升序取第一个配了导出审批流的组" -> 110 prod 实例
+    ##       「ETC-本地查询」(关联 4 组, 3 组配了) 永远选中 prod 业务部 -> 审批流走错组。
+    ## 改法: 走公共 resolve_export_group(); 多候选时前端必须显式选, 后端校验合法性
+    ##       (防越权: 不能把工单塞进任意资源组绕过审批)。
+    requested_group_id = (request.POST.get("group_id") or "").strip()
+    try:
+        chosen_group, _export_candidates = resolve_export_group(
+            instance, requested_group_id,
+        )
+    except ExportGroupError as exc:
+        return JsonResponse({"status": 1, "msg": str(exc)})
+    group_id = chosen_group["group_id"]
+    group_name = chosen_group["group_name"]
 
     # 5. 预检 (复用 OffLineDownLoad.pre_count_check, 跟 sqlexport_pre_check 一致)
     instance.sql_content = sql_content

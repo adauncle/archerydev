@@ -28,6 +28,158 @@ from django.utils import timezone
 logger = logging.getLogger("default")
 
 
+# ===========================================================================
+# 数据导出工单的资源组 / 审批组候选
+# ===========================================================================
+#
+## CUSTOM-MODIFIED: 审批组选组逻辑根治 @ 2026-11-02 @ mavis
+## 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md
+##
+## 背景 (110 prod 实战):
+##   之前 `sql/views.py` 里**有两份拷贝**的「选资源组」逻辑 (提交页 view + 提交端点):
+##       for g in instance.resource_group.filter(...).order_by("group_id"):
+##           if 配了 SQL_EXPORT 审批流: selected_rg = g; break
+##   —— 按 group_id 升序取【第一个】命中的。
+##
+##   实例「ETC-本地查询」(110 prod id=29) 关联 4 个资源组, 其中 3 个都配了导出审批流
+##   (13 prod 业务部 / 20 prod bigdata 查询 / 21 prod core for etc 本地查询)
+##   → 永远选中 group_id 最小的 13 → 审批流走成「大数据组」, 而该组只有 1 个人。
+##   这是**审批权限绕过风险**, 不只是页面显示错。
+##
+## 根治:
+##   1. 候选列表只有这一个来源 (本模块), 消除两份拷贝
+##   2. 候选 > 1 时**必须显式指定**, 且必须在候选集合内 (防越权)
+##   3. 提交页把候选列出来让人选, 默认选名字最匹配的那个
+
+class ExportGroupError(Exception):
+    """选不出 / 选错资源组。message 直接给业务方看。"""
+
+
+def _export_group_match_score(instance_name, group_name):
+    """实例名与资源组名的匹配得分（命中词越多分越高）。
+
+    实例名按分隔符切词，每个词在资源组名里做子写串匹配。
+
+    例: 实例名「ETC-本地查询」→ 切词 ["ETC", "本地查询"]
+        资源组名「prod core for etc 本地查询」→ 两个都命中 → 得分 2（最高，排第一）
+        资源组名「prod bigdata 查询」→ 一个都不命中 → 得分 0
+    """
+    import re
+
+    words = [
+        w for w in re.split(r"[^0-9A-Za-z一-鿿]+", instance_name or "")
+        if w
+    ]
+    if not words:
+        return 0
+    haystack = (group_name or "").lower()
+    return sum(1 for w in words if w.lower() in haystack)
+
+
+def list_export_group_candidates(instance):
+    """列出数据导出工单可用的资源组候选（配了 SQL_EXPORT 审批流的那些）。
+
+    ## CUSTOM-MODIFIED: @ 2026-11-02 @ mavis
+    ## 关联 changelog: 2026-11-02_sql-export-audit-group-pick-fix.md §5.2
+
+    Returns:
+        list[dict] —— 每个候选含:
+            group_id          资源组 id
+            group_name        资源组名
+            audit_auth_groups 原始的审批组 id 串（逗号分隔）
+            audit_flow        审批组中文名（"->" 拼接）
+            score             与实例名的匹配得分（越大越像）
+        按 score 降序、group_id 升序排列。
+    """
+    from django.contrib.auth.models import Group
+
+    from common.utils.const import WorkflowType
+    from sql.models import WorkflowAuditSetting
+
+    candidates = []
+    groups = instance.resource_group.filter(is_deleted=0).order_by("group_id")
+    for g in groups:
+        setting = WorkflowAuditSetting.objects.filter(
+            workflow_type=WorkflowType.SQL_EXPORT, group_id=g.group_id,
+        ).first()
+        if not setting:
+            continue
+        names = []
+        for aid in [x for x in (setting.audit_auth_groups or "").split(",") if x.strip()]:
+            try:
+                names.append(Group.objects.get(id=int(aid)).name)
+            except Exception:  # noqa: BLE001 —— 组被删了也要能显示出来
+                names.append("id=%s" % aid)
+        candidates.append({
+            "group_id": g.group_id,
+            "group_name": g.group_name,
+            "audit_auth_groups": setting.audit_auth_groups,
+            "audit_flow": "->".join(names) or "未配置审批流",
+            "score": _export_group_match_score(instance.instance_name, g.group_name),
+        })
+    candidates.sort(key=lambda c: (-c["score"], c["group_id"]))
+    return candidates
+
+
+def resolve_export_group(instance, requested_group_id=None):
+    """定数据导出工单落在哪个资源组。
+
+    ## CUSTOM-MODIFIED: @ 2026-11-02 @ mavis
+    ## 关联 changelog: 2026-11-02_sql-export-audit-group-pick-fix.md §5.2
+
+    规则:
+      - 候选 0 个  → 抛 ExportGroupError（该实例所属资源组都没配导出审批流）
+      - 候选 1 个  → 自动用（忽略传入值）
+      - 候选 >1 个 → **必须显式指定**; 传入值不在候选集合里 → 抛 ExportGroupError
+
+    ⚠️ 不再「静默按 group_id 升序取第一个」—— 那是 110 prod 选错审批组的根因。
+
+    Args:
+        instance: Instance 对象
+        requested_group_id: 前端传来的资源组 id（可空）
+
+    Returns:
+        tuple[dict, list[dict]] —— (选中的候选, 全部候选)
+
+    Raises:
+        ExportGroupError
+    """
+    candidates = list_export_group_candidates(instance)
+    if not candidates:
+        raise ExportGroupError(
+            "实例 %s 关联的资源组都没有配置「数据导出」审批流, 请联系 DBA 配置" % (
+                instance.instance_name,
+            )
+        )
+
+    if len(candidates) == 1:
+        return candidates[0], candidates
+
+    if requested_group_id in (None, "", "0"):
+        raise ExportGroupError(
+            "实例 %s 关联了多个资源组(%s), 请在提交页选择用哪个资源组" % (
+                instance.instance_name,
+                "、".join("%s" % c["group_name"] for c in candidates),
+            )
+        )
+
+    try:
+        wanted = int(requested_group_id)
+    except (TypeError, ValueError):
+        raise ExportGroupError("资源组 ID 不合法: %r" % (requested_group_id,))
+
+    for c in candidates:
+        if c["group_id"] == wanted:
+            return c, candidates
+
+    raise ExportGroupError(
+        "选择的资源组不在本实例的可选范围内(可选: %s)" % (
+            "、".join("%s(id=%s)" % (c["group_name"], c["group_id"]) for c in candidates),
+        )
+    )
+
+
+
 def _export_root() -> str:
     """导出文件存储根目录. 跟 offlinedownload.py DynamicStorage 分离, 简化 v0.
 

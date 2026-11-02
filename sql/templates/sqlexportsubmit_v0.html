@@ -106,18 +106,50 @@ CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 202
                         {# CUSTOM-MODIFIED: v0.4 (DBA-bug 21) 只显示审批流程, 删资源组显示 @ 2026-10-10 @ mavis #}
                         {# 关联: docs/changelogs/2026-10-10_v0.4-show-audit-flow-only.md #}
                         {# 业务: 业务方不需知道"资源组"概念, 跟 SQL 上线工单一样直接显示"对应审批流程" #}
+                        {# CUSTOM-MODIFIED: 资源组候选下拉 (DBA-bug 53) @ 2026-11-02 @ mavis #}
+                        {# 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md #}
+                        {# 根因: 老逻辑"按 group_id 升序取第一个配了导出审批流的组" —— 110 prod 实例 #}
+                        {#       「ETC-本地查询」关联 4 组、3 组都配了, 永远选 prod 业务部 -> 审批流走错组 #}
                         <p class="bg-primary" style="padding: 8px 12px; margin: 0; border-radius: 3px;">
                             &nbsp;&nbsp;对应审批流程: <b id="audit-flow-display">{{ pre_audit_flow }}</b>
                         </p>
-                        <input type="hidden" name="group_name" value="{{ pre_group_name }}"/>
-                        <input type="hidden" name="group_id" value="{{ pre_group_id }}"/>
+                        {# hidden group_id 是提交给后端做校验的 —— 必须在"候选集合"内, 防止越权塞组 #}
+                        <input type="hidden" name="group_name" id="group_name" value="{{ pre_group_name }}"/>
+                        <input type="hidden" name="group_id" id="group_id" value="{{ pre_group_id }}"/>
                         <small class="text-muted" style="display: block; margin-top: 5px;">
-                            {# v0.4 改进: view 自动从 instance 反查资源组 (优先选配了 SQL_EXPORT 审批流的 group) #}
-                            {#         然后从 WorkflowAuditSetting + Group 表读出 group names 显示在"对应审批流程" #}
                             资源组与审批流程由系统根据实例自动从"工单审核流配置"取 (跟 SQL 上线工单一样)
                         </small>
                     </div>
                 </div>
+
+                {# CUSTOM-MODIFIED: 资源组候选下拉 (DBA-bug 53) @ 2026-11-02 @ mavis #}
+                {# 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md #}
+                {# 多候选时才显示 —— 一个实例关联多个资源组时, 不同资源组的审批人不同, 必须让人选 #}
+                <div class="form-group" id="div-group-picker" style="display: none;">
+                    <label for="export_group_picker" class="col-sm-2 control-label">
+                        资源组 <span style="color:red;">*</span>
+                    </label>
+                    <div class="col-sm-9">
+                        <select id="export_group_picker" class="form-control"></select>
+                        <small class="text-muted" style="display: block; margin-top: 5px;">
+                            该实例关联了多个资源组, 不同资源组的审批人不同 —— 请确认用哪个。
+                            选错了审批人就会不对, 工单提交后只能驳回重来。
+                        </small>
+                    </div>
+                </div>
+
+                {# 候选为 0 的情况: 明确提示, 别让业务方提交后才看到报错 #}
+                <div class="form-group" id="div-group-warning" style="display: none;">
+                    <div class="col-sm-offset-2 col-sm-9">
+                        <div class="alert alert-danger" style="padding: 8px 12px; margin: 0;">
+                            <span id="group-warning-text"></span>
+                        </div>
+                    </div>
+                </div>
+
+                {# 初始候选 (服务器渲染) —— JS 靠它首屏渲染下拉, 切实例时再走 API 刷新 #}
+                {{ export_group_candidates|json_script:"export-group-candidates" }}
+
 
                 <div class="form-group">
                     <label for="sql_content" class="col-sm-2 control-label">
@@ -169,20 +201,145 @@ CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 202
     // v0.1 新建导出工单 form 提交: 用 jQuery serialize + ajax 走 POST /sqlexportsubmit_create/
     // v0.2 (DBA-bug 19) @ 2026-10-10: 改资源组联动 hidden group_id, 删 audit_auth_groups 处理
     // 关联: docs/changelogs/2026-10-10_v0.2-audit-auditor-v2-integration.md
+    //
+    // DBA-bug 53 @ 2026-11-02 (mavis): 资源组候选化
+    // 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md
+    //
+    // 根因 (两层叠加):
+    //   1) 后端两份拷贝的"选资源组"逻辑: 按 group_id 升序取【第一个】配了导出审批流的组
+    //      -> 110 prod 实例「ETC-本地查询」关联 4 组、3 组都配了 -> 永远选中 prod 业务部
+    //      -> 审批流走成「大数据组」(该组只有 1 人) = 审批权限绕过风险。
+    //   2) 本页原 JS: $('#group_name').trigger('change') —— hidden input 没有 option,
+    //      会被重置成 group_id='0'。老后端忽略这个参数所以没暴露, 新后端要校验就必须改。
+    //
+    // 改法: 候选由后端统一给 (sql/utils/sql_export.py::list_export_group_candidates),
+    //       页面列出来让人选; 后端 resolve_export_group() 同步校验合法性 (防越权)。
     $(function () {
-        // v0.2: 选资源组时联动 hidden group_id (跟 SQL workflow form 一样用 group-id attribute)
-        $('#group_name').on('change', function () {
-            var $selected = $(this).find('option:selected');
-            var groupId = $selected.attr('group-id') || '0';
-            $('#group_id').val(groupId);
+        var $picker = $('#export_group_picker');
+        var $pickerBox = $('#div-group-picker');
+        var $flowBox = $('#div-audit-flow');
+        var $flowText = $('#audit-flow-display');
+        var $warnBox = $('#div-group-warning');
+        var $warnText = $('#group-warning-text');
+        var $btn = $('#btn-submit-v0');
+
+        // 把下拉当前选中项同步到 hidden 字段 + 审批流程文案
+        function syncHidden() {
+            var opt = $picker.find('option:selected');
+            var gid = opt.length ? opt.attr('value') : '';
+            $('#group_id').val(gid || '0');
+            $('#group_name').val(opt.length ? (opt.attr('data-group-name') || '') : '');
+            var flow = opt.length ? (opt.attr('data-audit-flow') || '') : '';
+            $flowText.text(flow);
+            $flowBox.toggle(!!flow);
+        }
+
+        // 渲染候选
+        //   cands: 候选数组 (后端已按 score 降序 + group_id 升序排好)
+        //   keepGroupId: 需要保留的选中项 (切实例时传 null)
+        //   instanceName: 当前实例名 (空 = 用户还没选实例, 别弹"无审批流"告警)
+        function renderCandidates(cands, keepGroupId, instanceName) {
+            cands = cands || [];
+            $picker.empty();
+
+            if (!cands.length) {
+                $picker.hide();
+                $pickerBox.hide();
+                $flowBox.hide();
+                $flowText.text('');
+                $('#group_id').val('0');
+                $('#group_name').val('');
+                if (instanceName) {
+                    $warnText.text('实例「' + instanceName + '」关联的资源组都没有配置「数据导出」审批流, 无法提交。请联系 DBA 在"工单审核流配置"里补上。');
+                    $warnBox.show();
+                } else {
+                    $warnBox.hide();
+                }
+                $btn.prop('disabled', true);
+                return;
+            }
+
+            $warnBox.hide();
+            $.each(cands, function (_, c) {
+                $picker.append(
+                    $('<option></option>')
+                        .attr('value', c.group_id)
+                        .attr('data-group-name', c.group_name)
+                        .attr('data-audit-flow', c.audit_flow)
+                        .text(c.group_name + ' (审批流程: ' + c.audit_flow + ')')
+                );
+            });
+
+            if (cands.length > 1) {
+                // 多候选 -> 必须让人选, 默认选名字与实例最匹配的那个 (后端已按 score 排序)
+                $pickerBox.show();
+                var target = null;
+                if (keepGroupId) {
+                    for (var i = 0; i < cands.length; i++) {
+                        if (String(cands[i].group_id) === String(keepGroupId)) {
+                            target = cands[i];
+                            break;
+                        }
+                    }
+                }
+                $picker.val(String((target || cands[0]).group_id));
+            } else {
+                // 单候选 -> 不打扰用户, 直接用
+                $pickerBox.hide();
+                $picker.val(String(cands[0].group_id));
+            }
+            syncHidden();
+            $btn.prop('disabled', false);
+        }
+
+        // 首屏: 服务器渲染的初始候选
+        var initialCandidates = [];
+        try {
+            var el = document.getElementById('export-group-candidates');
+            if (el) { initialCandidates = JSON.parse(el.textContent || '[]'); }
+        } catch (e) { initialCandidates = []; }
+        var preInstance = $('#instance_name').val() || '';
+        renderCandidates(initialCandidates, null, preInstance);
+
+        // 切换实例 -> 实时拉候选
+        $('#instance_name').on('change', function () {
+            var inst = $(this).val();
+            if (!inst) { return; }
+            $picker.prop('disabled', true);
+            $.ajax({
+                type: 'GET',
+                url: '/sqlexportsubmit_groups/',
+                data: {instance_name: inst},
+                dataType: 'json',
+                success: function (resp) {
+                    $picker.prop('disabled', false);
+                    if (resp.status === 0) {
+                        renderCandidates(resp.data.candidates || [], null, inst);
+                    } else {
+                        renderCandidates([], null, null);
+                        $warnText.text(resp.msg || '取资源组候选失败, 请刷新页面重试');
+                        $warnBox.show();
+                    }
+                },
+                error: function () {
+                    $picker.prop('disabled', false);
+                    renderCandidates([], null, null);
+                    $warnText.text('取资源组候选失败 (网络错误), 请刷新页面重试');
+                    $warnBox.show();
+                }
+            });
         });
-        $('#group_name').trigger('change');  // 初始化同步 (兼容预填)
+
+        // 下拉切换 -> 同步 hidden + 审批流程文案
+        $picker.on('change', function () {
+            syncHidden();
+        });
 
         $('#form-sqlexportsubmit-v0').on('submit', function (e) {
             e.preventDefault();
-            var $btn = $('#btn-submit-v0');
+            var $submitBtn = $(this).find('#btn-submit-v0');
             var $msg = $('#submit-msg');
-            $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> 提交中...');
+            $submitBtn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> 提交中...');
             $msg.text('').removeClass('text-danger text-success');
 
             // v0.2 简化: form 直接 serialize, 不再有 audit_auth_groups 字段
@@ -199,7 +356,7 @@ CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 202
             });
             // max_rows: 空字符串 → 10000
             if (!data.max_rows) data.max_rows = '10000';
-            // group_id: 空字符串 → 0 (后端会反查)
+            // group_id: 空字符串 → 0 (后端会反查/报错)
             if (!data.group_id) data.group_id = '0';
 
             $.ajax({
@@ -218,7 +375,7 @@ CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 202
                         }, 800);
                     } else {
                         $msg.text('提交失败: ' + resp.msg).addClass('text-danger');
-                        $btn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i> 提交工单');
+                        $submitBtn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i> 提交工单');
                     }
                 },
                 error: function (xhr) {
@@ -226,7 +383,7 @@ CUSTOM-MODIFIED: v0.1 (DBA-bug 18) 新建数据导出工单页 (v0 风格) @ 202
                     try { err = JSON.parse(xhr.responseText).msg || xhr.responseText; }
                     catch (e) { err = xhr.responseText || err; }
                     $msg.text('提交失败: ' + err).addClass('text-danger');
-                    $btn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i> 提交工单');
+                    $submitBtn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i> 提交工单');
                 }
             });
         });

@@ -70,6 +70,19 @@ CUSTOM-MODIFIED: v0 数据导出工单 (DBA-bug 17) 详情页 @ 2026-10-09 @ mav
                     </td>
                 </tr>
                 <tr>
+                    <th>资源组</th>
+                    <td>
+                        {# CUSTOM-MODIFIED: DBA-bug 53 @ 2026-11-02 @ mavis #}
+                        {# 关联: docs/changelogs/2026-11-02_sql-export-audit-group-pick-fix.md #}
+                        {# 工单落在哪个资源组 -> 决定走哪条审批流。排查"审批组送错组"时先看这行 #}
+                        {% if export.group_name %}
+                            {{ export.group_name }}
+                        {% else %}
+                            <span class="text-muted">未记录</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                <tr>
                     <th>创建时间</th>
                     <td>{{ export.create_time }}</td>
                 </tr>

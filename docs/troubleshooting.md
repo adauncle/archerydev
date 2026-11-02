@@ -42,6 +42,18 @@
 | 钉钉 OA 框架启用但 `ConfigurableAuditor` 报 fallback | memory "Archery 审批流 优先级陷阱"（policy 不命中 / 异常路径）|
 | 110 prod 推 v0.2.0/v0.3.0 前必做 | changelog 结尾"## 110 PROD 推 v0.2.0/v0.3.0 前必做" 段 |
 
+### 数据导出工单（SQL_EXPORT）相关
+
+| 现象 | 看哪里 |
+|------|--------|
+| 导出工单的「审批组」送错组（如本该研发组长却变成大数据组）| changelog `2026-11-02_sql-export-audit-group-pick-fix.md` §2（根因：后端按 group_id 升序取**第一个**配了导出审批流的组）|
+| 同一个实例的导出工单，有时落这个组有时落那个组 | 同上 §2.3（分水岭 = 某个组被补上 type=4 配置后变成了最小候选）|
+| 导出工单提交报「审批类型 数据导出 未配置审流」| 同上 §3（该实例所属资源组都没配 type=4；候选为 0 是明确失败，不是静默走错）|
+| 详情页看不出工单落在哪个资源组 | 同上 §5.2（已加「资源组」行 —— 排查审批组问题先看这行）|
+| A/B 对照时只换 `sql/views.py` 结果 500 | 同上 §7.2（**views.py + urls.py 必须一起换**：新 urls.py 引用了新 views.py 才有的视图）|
+| 新建实例凭空多出不属于它的资源组关联 | 同上 §9（134 dev `sql_instance_resource_group` 有孤儿行，实例复用被删掉的 id 会"复活"旧关联）|
+| 提交页「资源组」下拉不出现 / 审批流程文案不跟着变 | 同上 §7.4（前端 jQuery 联动；服务端校验已用真实 HTTP 验死，不依赖前端）|
+
 ### Archery 老工单兼容
 
 | 现象 | 看哪里 |
@@ -129,6 +141,7 @@
 | 2026-08-11 | `2026-08-11_gh-ost-approval-gating.md` | 已合 `664058c` |
 | 2026-08-11 | `2026-08-11_approval-flow-3level-fix.md` | 已合 `d5f88d1` |
 | 2026-11-02 | `2026-11-02_sql-inspect-baseline-operator-and-engine-import.md` | 已合 `94e7f7a` |
+| 2026-11-02 | `2026-11-02_sql-export-audit-group-pick-fix.md` | 待发 110 prod |
 
 ## 维护规则
 
