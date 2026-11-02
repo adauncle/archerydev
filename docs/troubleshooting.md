@@ -86,6 +86,17 @@
 | `submit` API 报 `KeyError 'is_offline_export'` | 补 `is_offline_export=0` |
 | `is_auto_review` 返 False 但 generate 出错 | memory "Archery 审批流优先级陷阱" |
 
+### 巡检基线 / RaccoonX 相关
+
+| 现象 | 看哪里 |
+|------|--------|
+| 巡检基线页「判定」列改不了运算符 | changelog `2026-11-02_sql-inspect-baseline-operator-and-engine-import.md`（根因：Archery 侧 `MUTABLE_FIELDS` 白名单漏了 `operator`）|
+| 基线当前值与期望值明明一样却报 ERROR | 同上 §3.2（上游 `_compare_baseline` 对 `> >= < <=` 只走数值比较，非数值期望值必 ERROR）|
+| 报告「配置差距」章节里的参数在基线页找不到 | 同上 §2.3（RaccoonX 有两套基线；点「从引擎内置基线导入」纳管）|
+| 改了基线期望值，报告「配置差距」章节没反应 | 同上 §2.3（硬编码那套不读表，页面碰不着）|
+| 报告 docx 的表解析出来列错位 | 同上 §6.2（按 `<w:tr>`/`<w:tc>` 切，别按 `<w:t>` 文本流切 —— 表头会重复导致错位）|
+| 基线 BETWEEN 判定报 ERROR | 同上 §7.5（上游 `if expected_value_min and expected_value_max:` —— 数值 0 是 falsy）|
+
 ### Windows / PowerShell 工具链
 
 | 现象 | 看哪里 |
@@ -117,6 +128,7 @@
 | 2026-08-10 | `2026-08-10_gh-ost-v030-beta-e2e-drill.md` | 已合 `cd2ce88` |
 | 2026-08-11 | `2026-08-11_gh-ost-approval-gating.md` | 已合 `664058c` |
 | 2026-08-11 | `2026-08-11_approval-flow-3level-fix.md` | 已合 `d5f88d1` |
+| 2026-11-02 | `2026-11-02_sql-inspect-baseline-operator-and-engine-import.md` | 已合 `94e7f7a` |
 
 ## 维护规则
 
