@@ -46,7 +46,7 @@ runner.py 的 `--skip-port-validation` (DBA-bug 46) 兜住; 探测只保留做�
 
 import logging
 from contextlib import contextmanager
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import pymysql
 from django.conf import settings
@@ -217,11 +217,78 @@ def _connect_server(instance):
     )
 
 
+# ===========================================================================
+def _row_get(row, *names):
+    """从一行结果里按候选列名依次取值。
+
+    MySQL 8.0 用 ``Replica_*`` / ``Source_*`` 列名, 5.7 用 ``Slave_*`` / ``Master_*``,
+    两套都要认 (110 prod 是 5.7, 134 dev 是 8.0)。
+    """
+    for name in names:
+        if name in row and row[name] is not None:
+            return row[name]
+    return None
+
+
+def _as_running(value) -> bool:
+    """复制线程状态列的取值是 'Yes' / 'No' 字符串。"""
+    return str(value or "").strip().lower() == "yes"
+
+
+def _collect_replica_channels(cur) -> Tuple[List[Dict], str]:
+    """采集**所有**复制通道的状态 (只读)。
+
+    8.0 一个实例可以有多个通道 (``group_replication_applier`` 等), 5.7 是单通道,
+    所以必须 ``fetchall()`` 全量遍历 —— 只看第一行会漏掉 InnoDB Cluster 那种
+    真正在跑的 group replication 通道。
+
+    Returns:
+        (channels, error)
+        channels: [{"channel": str, "io_running": bool, "sql_running": bool, "source_host": str}]
+        error: 两条 SHOW 都失败时的错误信息 (一般是权限不足)
+    """
+    errors = []
+    for stmt in ("SHOW REPLICA STATUS", "SHOW SLAVE STATUS"):
+        try:
+            cur.execute(stmt)
+            rows = cur.fetchall() or []
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+            continue
+        channels = []
+        for row in rows:
+            channels.append(
+                {
+                    "channel": str(_row_get(row, "Channel_Name", "Connection_name") or ""),
+                    "io_running": _as_running(
+                        _row_get(row, "Replica_IO_Running", "Slave_IO_Running")
+                    ),
+                    "sql_running": _as_running(
+                        _row_get(row, "Replica_SQL_Running", "Slave_SQL_Running")
+                    ),
+                    "source_host": str(_row_get(row, "Source_Host", "Master_Host") or ""),
+                }
+            )
+        return channels, ""
+    return [], " | ".join(errors)
+
+
 def detect_target_identity(instance) -> dict:
     """探测实例落点的真实身份 (只读, 不写任何数据)。
 
     ## CUSTOM-MODIFIED: DBA-bug 54 @ 2026-11-10 @ mavis
     ## 关联: docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md
+    ##
+    ## CUSTOM-MODIFIED: DBA-bug 57 采集复制线程状态 @ 2026-11-10 @ mavis
+    ## 关联: docs/changelogs/2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md
+    ##
+    ## DBA-bug 57: 「配了复制关系」和「复制线程真的在跑」是两件事。
+    ## 生产实测 (172.20.2.9 InnoDB Cluster):
+    ##     cluster1 (172.20.2.205) @@read_only=0  <- 写入节点, 但残留着一条
+    ##         2025-03-30 就断了的异步复制通道 (Slave_IO_Running=No / Slave_SQL_Running=No)
+    ## 老代码只看「有没有复制通道」-> 把写入节点当成副本 -> 预检报
+    ## 「目标实例落点是只读副本」-> DBA 完全看不懂 (wf#5081)。
+    ## 现在把三件事分开采集: 配了通道 / IO 线程在跑 / SQL 线程在跑。
 
     为什么需要: MySQL 群 (proxy / 端口转发) 场景下, instance 配的 host:port 与
     MySQL 报的 ``@@port`` 指向的**可能是不同后端** —— 实测 172.20.2.20 上
@@ -236,8 +303,14 @@ def detect_target_identity(instance) -> dict:
             "server_uuid": str,
             "read_only": bool,         # @@read_only
             "super_read_only": bool,   # @@super_read_only
-            "is_replica": bool,        # 自己是不是副本 (有复制关系)
+            "is_replica": bool,        # 配了复制关系 (通道存在, **不代表线程在跑**)
             "master_host": str,        # 复制源主机名 (群内部名, 外部常解析不了)
+            "replica_channels": list,  # 每个通道明细
+            "replica_io_running": bool,    # 任一通道 IO 线程在跑
+            "replica_sql_running": bool,   # 任一通道 SQL 线程在跑
+            "replicating": bool,           # 复制线程真的在跑 (真副本)
+            "stale_replica_config": bool,  # 配了通道但线程没跑 (残留配置)
+            "replica_probe_error": str,    # 复制状态探测失败原因 (一般是权限不足)
         }
     """
     result = {
@@ -249,6 +322,12 @@ def detect_target_identity(instance) -> dict:
         "super_read_only": None,
         "is_replica": False,
         "master_host": "",
+        "replica_channels": [],
+        "replica_io_running": False,
+        "replica_sql_running": False,
+        "replicating": False,
+        "stale_replica_config": False,
+        "replica_probe_error": "",
     }
     conn = None
     try:
@@ -274,18 +353,19 @@ def detect_target_identity(instance) -> dict:
 
             # 复制关系: 8.0.22+ 有 SHOW REPLICA STATUS (列名 Source_Host),
             # 老版本只有 SHOW SLAVE STATUS (列名 Master_Host)
-            for stmt in ("SHOW REPLICA STATUS", "SHOW SLAVE STATUS"):
-                try:
-                    cur.execute(stmt)
-                    srow = cur.fetchone()
-                except Exception:  # noqa: BLE001
-                    continue
-                if srow:
-                    result["is_replica"] = True
-                    result["master_host"] = str(
-                        srow.get("Source_Host") or srow.get("Master_Host") or ""
-                    )
-                break
+            channels, rep_err = _collect_replica_channels(cur)
+            result["replica_probe_error"] = rep_err
+            result["replica_channels"] = channels
+            result["is_replica"] = bool(channels)
+            result["replica_io_running"] = any(c["io_running"] for c in channels)
+            result["replica_sql_running"] = any(c["sql_running"] for c in channels)
+            result["replicating"] = bool(
+                result["replica_io_running"] or result["replica_sql_running"]
+            )
+            # 残留复制配置: 通道还在, 但复制线程没在跑 (DBA-bug 57 的写入节点就是这种)
+            result["stale_replica_config"] = bool(channels) and not result["replicating"]
+            if channels:
+                result["master_host"] = channels[0].get("source_host") or ""
 
         result["ok"] = True
     except Exception as exc:  # noqa: BLE001

@@ -365,7 +365,7 @@ def check_table_type(instance, db_name: str, table_name: str) -> Dict:
 
 
 # ===========================================================================
-# 关 6: 落点必须是可写主库 (不能是只读副本)
+# 关 6: 落点必须是可写节点 (不能是只读副本)
 # ===========================================================================
 ## CUSTOM-MODIFIED: DBA-bug 54 新增第 6 关 @ 2026-11-10 @ mavis
 ## 关联: docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md
@@ -375,10 +375,22 @@ def check_table_type(instance, db_name: str, table_name: str) -> Dict:
 ##       -> 掉到只读 replica -> gh-ost 递归找 master -> DNS 解析不了 -> FATAL。
 ##       端口决策已修 (DBA-bug 54 db.py), 但**再加一道关**: 落点不对就直接拦下来,
 ##       报错直指真因, 不再让用户去猜 DNS。
+##
+## CUSTOM-MODIFIED: DBA-bug 57 判据收紧为「落点不可写」 @ 2026-11-10 @ mavis
+## 关联: docs/changelogs/2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md
+## 业务: 11/10 wf#5081「24058_【ETC】产品配置V1.0」instance 5 (172.20.2.9:6446,
+##       InnoDB Cluster 写入端口) 被报「目标实例落点是只读副本（……）」—— 可那台
+##       cluster1 @@read_only=0, **是写入节点**。它只是残留着一条 2025-03-30 就断了
+##       的异步复制通道 (Slave_IO_Running=No / Slave_SQL_Running=No)。
+## 结论: 「配了复制关系」≠「复制线程在跑」≠「落点是只读副本」。
+## 本关现在只拦**落点确实不可写** (@@read_only=1 / @@super_read_only=1) —— 那是
+## gh-ost 建不出影子表的硬事实; 复制拓扑状态降级成**提示信息**, 不再拦工单。
+## (134 dev 实测: 可写节点 + 残留复制配置 -> gh-ost 正常跑完 exit 0, 索引落地)
 def check_target_readonly(instance, db_name: str) -> Dict:
-    """落点身份检查: 目标必须是可写主库。
+    """落点身份检查: 目标必须可写。
 
     只读副本 / 只读实例上 gh-ost 建不了影子表 (super_read_only), 必须在预检阶段拦下。
+    复制关系只作提示: 配置了写入节点的实例, 按实例配置和工单提交的实例执行。
     """
     name = "target_readonly"
     try:
@@ -399,9 +411,12 @@ def check_target_readonly(instance, db_name: str) -> Dict:
     read_only = bool(ident.get("read_only"))
     super_read_only = bool(ident.get("super_read_only"))
     is_replica = bool(ident.get("is_replica"))
+    replicating = bool(ident.get("replicating"))
+    stale_replica_config = bool(ident.get("stale_replica_config"))
     hostname = ident.get("hostname") or ""
 
-    if read_only or super_read_only or is_replica:
+    # ★ DBA-bug 57: 判据只看「落点能不能写」—— 不能写, DDL 就打不上去 (硬事实)。
+    if read_only or super_read_only:
         detail = []
         if hostname:
             detail.append(f"@@hostname={hostname}")
@@ -413,22 +428,36 @@ def check_target_readonly(instance, db_name: str) -> Dict:
             detail.append("该实例是复制副本")
         if ident.get("master_host"):
             detail.append(f"复制源={ident['master_host']}")
-        return _fail(
-            name,
-            "目标实例落点是只读副本（{}），DDL 必须打在 master 上；"
-            "gh-ost 无法在只读副本上建影子表。"
-            "请检查 Archery 实例配置的主机/端口是否指向 master 入口"
-            "（MySQL 群场景下，同一 IP 的不同端口可能指向不同后端）。".format(
-                "、".join(detail)
-            ),
-            ident,
-        )
+        if is_replica:
+            message = (
+                "目标实例落点是只读副本（{}），DDL 必须打在 master 上；"
+                "gh-ost 无法在只读副本上建影子表。"
+                "请检查 Archery 实例配置的主机/端口是否指向 master 入口"
+                "（MySQL 群场景下，同一 IP 的不同端口可能指向不同后端）。"
+            )
+        else:
+            message = (
+                "目标实例落点是只读实例（{}），DDL 必须在可写节点上执行；"
+                "gh-ost 无法在只读实例上建影子表。"
+                "请检查 Archery 实例配置的主机/端口是否指向写入节点入口"
+                "（MySQL 群 / Router 场景下，写端口与只读端口是不同端口）。"
+            )
+        return _fail(name, message.format("、".join(detail)), ident)
 
-    return _pass(
-        name,
-        f"目标实例是可写主库（@@hostname={hostname or '?'}）✓",
-        ident,
+    # 落点可写 —— 按实例配置和工单提交的实例执行, 复制拓扑状态只作提示。
+    notes = []
+    if stale_replica_config:
+        notes.append("检测到残留复制配置（复制线程未运行），不影响 DDL")
+    elif replicating:
+        notes.append("检测到复制线程正在运行，落点可写")
+
+    message = "目标实例是可写节点（@@hostname={}，@@read_only=0）✓ 按实例配置执行".format(
+        hostname or "?"
     )
+    if notes:
+        message += "（{}）".format("；".join(notes))
+
+    return _pass(name, message, ident)
 
 
 # ===========================================================================

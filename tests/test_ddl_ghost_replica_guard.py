@@ -113,6 +113,14 @@ class _FakeCursor:
     def fetchone(self):
         return self._row
 
+    def fetchall(self):
+        """DBA-bug 57: SHOW REPLICA STATUS 要遍历**所有**通道, 不能只看第一行。"""
+        if self._row is None:
+            return []
+        if isinstance(self._row, list):
+            return list(self._row)
+        return [self._row]
+
     def close(self):
         pass
 
@@ -145,7 +153,11 @@ MASTER_RESP = {
 REPLICA_RESP = {
     "SELECT @@HOSTNAME": {"hostname": "logisticsdbs", "server_uuid": "43402c5b", "read_only": 1},
     "SELECT @@SUPER_READ_ONLY": {"super_read_only": 1},
-    "SHOW REPLICA STATUS": {"Source_Host": "logisticsdbm"},
+    "SHOW REPLICA STATUS": {
+        "Source_Host": "logisticsdbm",
+        "Replica_IO_Running": "Yes",
+        "Replica_SQL_Running": "Yes",
+    },
     "SHOW SLAVE STATUS": None,
 }
 
@@ -153,11 +165,17 @@ REPLICA_RESP = {
 MASTER_IDENT = {
     "ok": True, "error": "", "hostname": "logisticsdbm", "server_uuid": "bbeaf0ea",
     "read_only": False, "super_read_only": False, "is_replica": False, "master_host": "",
+    "replica_channels": [], "replica_io_running": False, "replica_sql_running": False,
+    "replicating": False, "stale_replica_config": False, "replica_probe_error": "",
 }
 REPLICA_IDENT = {
     "ok": True, "error": "", "hostname": "logisticsdbs", "server_uuid": "43402c5b",
     "read_only": True, "super_read_only": True, "is_replica": True,
     "master_host": "logisticsdbm",
+    "replica_channels": [{"channel": "", "io_running": True, "sql_running": True,
+                          "source_host": "logisticsdbm"}],
+    "replica_io_running": True, "replica_sql_running": True,
+    "replicating": True, "stale_replica_config": False, "replica_probe_error": "",
 }
 
 

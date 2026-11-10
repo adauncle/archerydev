@@ -247,3 +247,44 @@ python scripts/_ssh.py 110 "bash /tmp/_b54_push_110.sh" 900
 > ⚠️ **110 prod 的任何发布动作都要产品负责人当轮明确点头**。
 > `runner.py` 本次**不发**（DBA-bug 46 的 `--skip-port-validation` 必须保留），
 > 发布脚本 Phase 0 会先检查这个 flag 还在，不在直接中止。
+
+---
+
+# `_b57_*` —— 可写入库被误判成「只读副本」（DBA-bug 57）
+
+> 背景：`docs/changelogs/2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md`
+> 根因：预检第 6 关把「配了复制关系」当成了「落点是副本」——
+> 生产 cluster1 明明 `@@read_only=0`（写入节点），只因残留着一条 2025-03-30 就断了的
+> 复制通道（`Slave_IO_Running=No`），预检就报「目标实例落点是只读副本」，写入节点的工单被拦死。
+>
+> ⚠️ 脚本依赖 `_b54_setup2.sh` 搭好的 X/Y 现场（**可写 X + 只读 Y**），
+> 跑完照 `_b54_cleanup.sh` 收场。
+
+## 用法
+
+```bash
+# 1) 搭现场（可重复跑，setup2 自带幂等重置）
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_setup2.sh root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "bash /tmp/_b54_setup2.sh" 500
+
+# 2) 复刻「可写 + 残留复制配置」，真跑 gh-ost
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b57_gen.py root@172.20.2.134:/tmp/_b57_gen.py
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b57_stale_replica_drill.sh root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "bash /tmp/_b57_stale_replica_drill.sh" 400
+
+# 3) 收场
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_cleanup.sh root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "bash /tmp/_b54_cleanup.sh" 300
+```
+
+| 文件 | 作用 |
+|------|------|
+| `_b57_stale_replica_drill.sh` | 给可写的 X 挂上指向只读 Y 的**残留**复制配置（线程全 No），真跑 gh-ost 看会不会被带跑 |
+| `_b57_gen.py` | Django shell：生成落点 = X 的 gh-ost 命令 |
+
+## 结论（实测）
+
+gh-ost 落在**可写**节点上时，即使配了残留复制关系，也**不会被带跑到副本**：
+exit 0 / Copy 5000/5000 / magic cut-over / `idx_c2` 落地（日志里那句
+`Recursively searching for replication master` 只是探测，不影响执行）。
+⇒ 预检第 6 关判据收紧为「只拦落点不可写（`@@read_only` / `@@super_read_only`）」是安全的。

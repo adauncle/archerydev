@@ -39,6 +39,7 @@
 | gh-ost 重试**成功**了，工单状态却还是 `workflow_exception` | changelog `2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md` —— `retry()` 没把工单从 `workflow_exception` 拉回 `workflow_executing`，poller 的状态守卫直接把同步挡掉 |
 | task 已 success，详情页/进度页却显示 86% / copying | changelog `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` —— `_finalize_task()` 只写 status/finished_at，从不刷新 `progress_*`，页面显示的是最后一次心跳的快照 |
 | 任务列表显示 100%、点进详情显示 86% | 同上 —— `task_list.html` 有 success 特判，`progress.html` / `detail.html` 没有；已在数据层修 |
+| 预检报「目标实例落点是只读副本」，但那台明明是可写的主库/写入节点 | changelog `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` —— **「配了复制关系」不等于「落点是副本」**；判据只看 `@@read_only`/`@@super_read_only`，残留复制配置（线程全 No）已放行 |
 
 ### 审批 / 钉钉 OA 相关
 
@@ -157,6 +158,7 @@
 | 2026-11-10 | `2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md` | 已发 110 prod（`2790f0b`）|
 | 2026-11-10 | `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` | 已发 110 prod（`2790f0b`）|
 | 2026-11-10 | `2026-11-10_dba-bug-55-56-push-110prod.md` | 已合 |
+| 2026-11-10 | `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` | 已合（本次 commit）|
 
 ## 维护规则
 
