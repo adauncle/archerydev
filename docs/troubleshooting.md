@@ -32,6 +32,10 @@
 | 取消 gh-ost 后 wf.status 仍 workflow_manreviewing | changelog `2026-08-10_gh-ost-v030-beta-state-sync.md` 修复 3（cancel 不动 wf.status）|
 | 演练演练工单 200 但页面裸 HTML | changelog `2026-08-10_dev-sync-static-fix.md` / memory "134 dev tarball sync 必须包含 common/static/" |
 | DdlGhostTask 缺 instance 字段 | changelog `2026-08-10_gh-ost-v045-alpha-drill.md` bug #1 |
+| gh-ost 报 `dial tcp: lookup <群内部名> on ...:53: no such host` | changelog `2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md` §2 —— **端口决策把 master 入口换成了只读副本**（`@@port` 指向副本，不是配置端口）；DBA-bug 46 的 `--skip-port-validation` 治不了（只放宽端口自检，不改变落点）|
+| gh-ost 预检 5 项全 PASS 但起来就秒挂 | 同上 §2.4 —— **预检和执行用的是同一套端口决策**，所以查的也是副本，不是真正要改的库 |
+| gh-ost 报 `Error 1290 ... --super-read-only` | 同上 §7.3 —— 落点是只读副本（`@@super_read_only=1`），gh-ost 建不了影子表 |
+| MySQL 群实例（proxy/端口转发）上 gh-ost 必挂 | 同上 §7.2 —— 同一 IP 的不同端口背后是不同后端；用 `SELECT @@hostname,@@read_only,@@super_read_only,SHOW REPLICA STATUS` 判落点身份 |
 
 ### 审批 / 钉钉 OA 相关
 
@@ -145,6 +149,7 @@
 | 2026-08-11 | `2026-08-11_approval-flow-3level-fix.md` | 已合 `d5f88d1` |
 | 2026-11-02 | `2026-11-02_sql-inspect-baseline-operator-and-engine-import.md` | 已合 `94e7f7a` |
 | 2026-11-02 | `2026-11-02_sql-export-audit-group-pick-fix.md` | 待发 110 prod |
+| 2026-11-10 | `2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md` | 待发 110 prod |
 
 ## 维护规则
 

@@ -365,7 +365,74 @@ def check_table_type(instance, db_name: str, table_name: str) -> Dict:
 
 
 # ===========================================================================
-# 编排：跑全部 5 道 + 返回报告
+# 关 6: 落点必须是可写主库 (不能是只读副本)
+# ===========================================================================
+## CUSTOM-MODIFIED: DBA-bug 54 新增第 6 关 @ 2026-11-10 @ mavis
+## 关联: docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md
+## 业务: 11/10 生产故障 wf#5059 task #62 —— gh-ost 报 "no such host" (解析群内部名
+##       logisticsdbm 失败), 业务方/DBA 完全看不出真因。真因是连接落到了**只读副本**:
+##       instance 配 172.20.2.20:6446 (master 入口), 但旧代码把端口换成 @@port(3306)
+##       -> 掉到只读 replica -> gh-ost 递归找 master -> DNS 解析不了 -> FATAL。
+##       端口决策已修 (DBA-bug 54 db.py), 但**再加一道关**: 落点不对就直接拦下来,
+##       报错直指真因, 不再让用户去猜 DNS。
+def check_target_readonly(instance, db_name: str) -> Dict:
+    """落点身份检查: 目标必须是可写主库。
+
+    只读副本 / 只读实例上 gh-ost 建不了影子表 (super_read_only), 必须在预检阶段拦下。
+    """
+    name = "target_readonly"
+    try:
+        from .db import detect_target_identity
+
+        ident = detect_target_identity(instance)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("check_target_readonly 异常")
+        return _fail(name, f"检查异常：{exc}", {})
+
+    if not ident.get("ok"):
+        return _fail(
+            name,
+            f"无法探测目标实例身份：{ident.get('error') or '连接失败'}",
+            ident,
+        )
+
+    read_only = bool(ident.get("read_only"))
+    super_read_only = bool(ident.get("super_read_only"))
+    is_replica = bool(ident.get("is_replica"))
+    hostname = ident.get("hostname") or ""
+
+    if read_only or super_read_only or is_replica:
+        detail = []
+        if hostname:
+            detail.append(f"@@hostname={hostname}")
+        if super_read_only:
+            detail.append("@@super_read_only=1")
+        elif read_only:
+            detail.append("@@read_only=1")
+        if is_replica:
+            detail.append("该实例是复制副本")
+        if ident.get("master_host"):
+            detail.append(f"复制源={ident['master_host']}")
+        return _fail(
+            name,
+            "目标实例落点是只读副本（{}），DDL 必须打在 master 上；"
+            "gh-ost 无法在只读副本上建影子表。"
+            "请检查 Archery 实例配置的主机/端口是否指向 master 入口"
+            "（MySQL 群场景下，同一 IP 的不同端口可能指向不同后端）。".format(
+                "、".join(detail)
+            ),
+            ident,
+        )
+
+    return _pass(
+        name,
+        f"目标实例是可写主库（@@hostname={hostname or '?'}）✓",
+        ident,
+    )
+
+
+# ===========================================================================
+# 编排：跑全部预检查 + 返回报告
 # ===========================================================================
 def run_all_prechecks(workflow, instance, db_name: str, table_name: str,
                       alter_sql: str) -> Dict:
@@ -405,15 +472,20 @@ def run_all_prechecks(workflow, instance, db_name: str, table_name: str,
     checks.append(check_replication_privileges(instance, db_name))
     checks.append(check_alter_sql(alter_sql))
     checks.append(check_table_type(instance, db_name, table_name))
+    ## CUSTOM-MODIFIED: DBA-bug 54 加第 6 关 (落点只读副本拦截) @ 2026-11-10 @ mavis
+    checks.append(check_target_readonly(instance, db_name))
 
     passed = all(c["passed"] for c in checks)
     failed = [c for c in checks if not c["passed"]]
+    total = len(checks)
+    ok_count = total - len(failed)
 
+    ## CUSTOM-MODIFIED: DBA-bug 54 summary 动态化 (原来写死 5/5) @ 2026-11-10 @ mavis
     if passed:
-        summary = f"5/5 通过（表大小 {table_size//1024//1024} MB）"
+        summary = f"{ok_count}/{total} 通过（表大小 {table_size//1024//1024} MB）"
     else:
         names = "、".join(c["name"] for c in failed)
-        summary = f"未通过：{names}（{len(failed)}/5 失败）"
+        summary = f"未通过：{names}（{len(failed)}/{total} 失败）"
 
     return {
         "passed": passed,

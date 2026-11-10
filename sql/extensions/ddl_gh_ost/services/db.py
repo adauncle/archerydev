@@ -24,6 +24,24 @@ PyMySQL 是两者都装了的库，所以选它。
 修法: gh-ost 启动前用 instance 配置的 host:port 查 @@port, 不一致就用真实端口
 启动 gh-ost (host 保留 archery 配置的, port 改). archery instance 配置不动
 (172.20.2.9:6446 保留 = cluster1 写入节点约定值).
+
+## CUSTOM-MODIFIED: DBA-bug 54 撤销「探测真实端口就改端口」 @ 2026-11-10 @ mavis
+关联: docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md
+
+上面 8/31 那条修法在 **MySQL 群 (proxy / 端口转发)** 实例上是**有害的**, 已撤销。
+群前端同一个 IP 的不同端口背后是**不同的 MySQL 后端**:
+
+    172.20.2.20:6446 -> master  logisticsdbm (read_only=0)   ← instance 31 配的, 是对的
+    172.20.2.20:3306 -> replica logisticsdbs (read_only=1)   ← @@port 指向这里
+    172.20.2.20:6447 -> replica logisticsdbs (read_only=1)   ← instance 32 配的 (只读)
+
+`@@port` 报的是 **MySQL 自身 listen 端口**, 不是「群前端上哪个端口指向 master」。
+所以「配置端口 != @@port 就换成 @@port」会把连接从 **master 换成只读 replica** ->
+gh-ost 发现落点是副本 -> 递归找 master -> 解析群内部 hostname -> DNS no such host。
+这就是 11/10 生产故障 (DBA-bug 54, wf#5059 task #62)。
+
+现在: **保持 instance 配置端口**(它才是业务正确入口), gh-ost 的端口自检由
+runner.py 的 `--skip-port-validation` (DBA-bug 46) 兜住; 探测只保留做诊断日志。
 """
 
 import logging
@@ -46,14 +64,22 @@ def _get_creds(instance) -> Tuple[str, str, int]:
 
     优先级：
         1. ``CUSTOM_GH_OST_PRECHECK_HOST`` 显式设置 → 走 .env 兜底
-        2. ``instance.get_username_password()`` + 探测真实 MySQL 端口
+        2. ``instance.get_username_password()`` + **保持 instance 配置端口**
 
-    ## CUSTOM-MODIFIED: 探测真实端口 (8/31)
-    archery instance 配的 port 不一定是 MySQL 真实 listen 端口 (e.g. SSH tunnel/
-    端口转发), gh-ost 1.1.10 严格检查 @@port == connection port, 不一致 FATAL.
-    修法: 用 instance 配置的 host:port 短连接查 @@port, 不一致就用真实端口
-    启动 gh-ost (host 保留 archery 配置的, port 改). 探测失败时 fallback 用
-    instance 配置的 port (不破坏现有功能).
+    ## CUSTOM-MODIFIED: DBA-bug 54 保持配置端口, 探测只做诊断 @ 2026-11-10 @ mavis
+    关联: docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md
+
+    8/31 曾在「探测到的 @@port != 配置端口」时把端口换成 @@port, 为了绕 gh-ost 的
+    "unexpected database port reported" 硬校验。**在 MySQL 群实例上这个「修正」有害**:
+    群前端同一 IP 的不同端口背后是不同后端, 换端口 = 从 master 掉到只读 replica
+    (实测 172.20.2.20:6446=master / :3306=只读 replica), gh-ost 随后会去递归找
+    master, 解析群内部 hostname 失败 -> "no such host" (DBA-bug 54 生产故障)。
+
+    现在: 端口一律用 instance 配置值; gh-ost 端口自检由 ``--skip-port-validation``
+    (DBA-bug 46) 跳过。探测保留, 但只用于诊断日志。
+
+    无退化: 配置端口真连不上时, 探测 (用配置端口连) 同样失败, 拿不到 @@port,
+    旧逻辑也换不出可用端口。
     """
     fallback_host = getattr(settings, "CUSTOM_GH_OST_PRECHECK_HOST", "")
     if fallback_host:
@@ -68,20 +94,21 @@ def _get_creds(instance) -> Tuple[str, str, int]:
     user, password = instance.get_username_password()
     host, port = instance.host, instance.port
 
-    # CUSTOM-MODIFIED: 探测 MySQL 真实 listen 端口, 避免 gh-ost port check 报错
+    # 探测 MySQL 真实 listen 端口 —— **仅用于诊断日志, 不用于改端口**
+    ## CUSTOM-MODIFIED: DBA-bug 54 不再用 @@port 替换配置端口 @ 2026-11-10 @ mavis
     actual_port = _detect_actual_mysql_port(host, port, user, password)
-    if actual_port is not None and actual_port != port:
-        logger.info(
-            "instance %s (host=%s) 配置 port=%d 但 MySQL 实际 listen %d, "
-            "改用真实端口启动 gh-ost (host 保留)",
-            instance.instance_name, host, port, actual_port,
-        )
-        port = actual_port
-    elif actual_port is None:
+    if actual_port is None:
         logger.warning(
-            "instance %s (host=%s:%d) 探测 MySQL 真实端口失败, "
-            "fallback 用 instance 配置 port=%d",
+            "instance %s (host=%s:%d) 探测 MySQL 真实端口失败, 仍用 instance 配置 port=%d",
             instance.instance_name, host, port, port,
+        )
+    elif actual_port != port:
+        logger.info(
+            "instance %s (host=%s:%d) MySQL 报 @@port=%d 与配置端口不同 —— "
+            "**保持配置端口不变**。该实例很可能是 proxy/端口转发入口 (MySQL 群), "
+            "换成 @@port 会落到不同后端 (实测: master 入口 -> 只读 replica); "
+            "gh-ost 的端口自检由 --skip-port-validation 跳过。",
+            instance.instance_name, host, port, actual_port,
         )
 
     return user, password, (host, port)
@@ -166,6 +193,114 @@ def fetch_one(cur, sql: str, params: Optional[Tuple] = None) -> Optional[dict]:
     cur.execute(sql, params or ())
     row = cur.fetchone()
     return row
+
+
+# ===========================================================================
+# DBA-bug 54: 落点身份探测 (只读)
+# ===========================================================================
+def _connect_server(instance):
+    """连目标 MySQL 实例, **不指定 database**。
+
+    落点身份探测专用 —— 有些 instance 配的 db_name 在目标库上不存在,
+    带 database 连会直接失败, 但身份探测只需要 server 级信息。
+    """
+    user, password, (host, port) = _get_creds(instance)
+    return pymysql.connect(
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        connect_timeout=5,
+        autocommit=True,
+        charset="utf8mb4",
+        cursorclass=DictCursor,
+    )
+
+
+def detect_target_identity(instance) -> dict:
+    """探测实例落点的真实身份 (只读, 不写任何数据)。
+
+    ## CUSTOM-MODIFIED: DBA-bug 54 @ 2026-11-10 @ mavis
+    ## 关联: docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md
+
+    为什么需要: MySQL 群 (proxy / 端口转发) 场景下, instance 配的 host:port 与
+    MySQL 报的 ``@@port`` 指向的**可能是不同后端** —— 实测 172.20.2.20 上
+    ``:6446`` = master(logisticsdbm), ``:3306`` = 只读 replica(logisticsdbs)。
+    只看端口号判断不出落点身份, 必须读 server 级变量。
+
+    Returns:
+        {
+            "ok": bool,                # 探测是否成功
+            "error": str,              # 失败原因 (ok=False 时)
+            "hostname": str,           # @@hostname
+            "server_uuid": str,
+            "read_only": bool,         # @@read_only
+            "super_read_only": bool,   # @@super_read_only
+            "is_replica": bool,        # 自己是不是副本 (有复制关系)
+            "master_host": str,        # 复制源主机名 (群内部名, 外部常解析不了)
+        }
+    """
+    result = {
+        "ok": False,
+        "error": "",
+        "hostname": "",
+        "server_uuid": "",
+        "read_only": None,
+        "super_read_only": None,
+        "is_replica": False,
+        "master_host": "",
+    }
+    conn = None
+    try:
+        conn = _connect_server(instance)
+        with conn.cursor() as cur:
+            # 安全的一组 (所有 5.7+ 都有)
+            cur.execute(
+                "SELECT @@hostname AS hostname, @@server_uuid AS server_uuid, "
+                "@@read_only AS read_only"
+            )
+            row = cur.fetchone() or {}
+            result["hostname"] = str(row.get("hostname") or "")
+            result["server_uuid"] = str(row.get("server_uuid") or "")
+            result["read_only"] = bool(row.get("read_only"))
+
+            # @@super_read_only 是 5.7.8+ 才有的全局只读开关, 老版本单独试
+            try:
+                cur.execute("SELECT @@super_read_only AS super_read_only")
+                srow = cur.fetchone() or {}
+                result["super_read_only"] = bool(srow.get("super_read_only"))
+            except Exception:  # noqa: BLE001
+                result["super_read_only"] = None
+
+            # 复制关系: 8.0.22+ 有 SHOW REPLICA STATUS (列名 Source_Host),
+            # 老版本只有 SHOW SLAVE STATUS (列名 Master_Host)
+            for stmt in ("SHOW REPLICA STATUS", "SHOW SLAVE STATUS"):
+                try:
+                    cur.execute(stmt)
+                    srow = cur.fetchone()
+                except Exception:  # noqa: BLE001
+                    continue
+                if srow:
+                    result["is_replica"] = True
+                    result["master_host"] = str(
+                        srow.get("Source_Host") or srow.get("Master_Host") or ""
+                    )
+                break
+
+        result["ok"] = True
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = str(exc)
+        logger.warning(
+            "detect_target_identity 失败 instance=%s err=%s",
+            getattr(instance, "instance_name", "?"), exc,
+        )
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    return result
 
 
 def fetch_all(cur, sql: str, params: Optional[Tuple] = None) -> list:

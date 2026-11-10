@@ -141,3 +141,109 @@ python scripts/_ssh.py 110 "bash /tmp/_b53_finalize_110.sh" 180
 - **验证脚本先在 134 dev 跑通再上生产**（本次首次上生产就是脚本写法错 → 自动回滚 → 改完先在 dev 验 → 再发）。
 - **110 prod 有中间件把未登录请求统一 302** —— 连不存在的路径也 302，
   所以 HTTP 层**不能**靠状态码区分「路由存在 / 不存在」，要靠 Django 层 `resolve()`。
+
+---
+
+# `_b54_*` —— gh-ost 连到只读副本（DBA-bug 54）
+
+> 背景：`docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md`
+> 根因：`db.py:_get_creds()` 在「探测到的 `@@port` != instance 配置端口」时把**连接端口换成 `@@port`**，
+> 在 MySQL 群（proxy/端口转发）实例上会把连接从 **master 掉到只读副本** → gh-ost 递归找 master →
+> 解析群内部 hostname → `no such host`。
+>
+> ⚠️ 脚本会**在 134 dev 上起两个独立 mysqld 实例**（X=master 角色 / Y=只读副本角色）+ TCP 转发器，
+> 跑完必须执行 `_b54_cleanup.sh` 收场。
+
+## 拓扑（与生产同构）
+
+```
+127.0.0.9:16446 -> 127.0.0.2:3307   X, master 角色    (read_only=0, super_read_only=0, @@port=3307, 有测试表+5000行)
+127.0.0.9:3307  -> 127.0.0.3:3308   Y, 只读副本 角色  (read_only=1, super_read_only=1, Master_Host=b54ghostmaster, 也有同构表+5000行)
+
+instance 配置 = host 127.0.0.9, port 16446
+b54ghostmaster = 故意不可解析的名字（复刻生产的 logisticsdbm）
+```
+
+## 用法
+
+```bash
+# 1) 搭现场（起 X/Y 两个 mysqld + 转发器 + 测试表）
+# 1) 搭现场（起 X/Y 两个 mysqld + 转发器 + 测试表）
+#    setup2.sh 自带幂等重置：先停掉上一轮实例 / kill 转发器 / rm -rf /tmp/b54，
+#    再从零建 —— 所以可以反复直接跑，不用手工收场。
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_setup2.sh root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "bash /tmp/_b54_setup2.sh" 500
+
+# 2) 端到端 A/B 真跑（两条命令只差 --port）
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_gen_cmd.py root@172.20.2.134:/tmp/
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_final_ab.sh root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "bash /tmp/_b54_final_ab.sh" 400
+
+# 3) 收场（停实例/转发器/删目录/删主库上误建的 b54_test）
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_cleanup.sh root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "bash /tmp/_b54_cleanup.sh" 300
+```
+
+| 文件 | 作用 |
+|------|------|
+| `_b54_setup2.sh` | 起 X/Y 两个 mysqld 实例 + 复制源(不可解析名) + 转发器 + 测试表；**自带幂等重置，可从零反复跑** |
+| `_b54_gen_cmd.py` | Django shell：生成 A/B 两条 gh-ost 命令 + 跑预检对照 |
+| `_b54_final_ab.sh` | 跑 A（旧行为，应失败）+ B（新行为，应成功）+ 结果核验 |
+| `_b54_cleanup.sh` | 收场：停实例、kill 转发器、删目录、删主 dev MySQL 上的 b54_test |
+| `_b54_push_110.sh` | **110 prod 发布脚本**（暂存校验 → Py3.9 预检 → 备份 → 替换 → 只读验证 → 重启 → 日志） |
+| `_b54_verify_110.py` | **110 prod 发布后只读验证**（6 组断言，全程不建表不写库） |
+
+> TCP 转发器（复刻「同一 IP 不同端口 → 不同后端」）的源码**内联在 `_b54_setup2.sh` 第 5 节**，
+> 不单独入库 —— setup2 会 `rm -rf /tmp/b54`，外置文件会被一起删掉导致转发器起不来。
+
+## 搭现场踩过的坑（别再踩）
+
+1. **`--defaults-file` 会完全替换配置链** —— 不 `!include /etc/my.cnf` 的话
+   `innodb_data_file_path` / `basedir` / `lc-messages-dir` 全丢 → InnoDB 表空间头对不上 → 起不来。
+   正确写法：`!include /etc/my.cnf` + 覆盖关键项，且**初始化与启动用同一个 `--defaults-file`**。
+2. **`!include` 会把主库的专属配置带进来** —— `admin_address=127.0.0.1`（admin 端口 33062）、
+   `mysqlx`（33060 + socket）都冲突，必须覆盖：
+   `admin_address=127.0.0.2`（**不能置空**，8.0.22 报 "Invalid value"）、`mysqlx=OFF`。
+3. **`super_read_only` 不会被 `read-only` 覆盖** —— `/etc/my.cnf` 里有 `super_read_only = OFF`，
+   只设 `read-only=ON` 的话 root 仍可写，gh-ost 会「意外成功」，复现不出故障。
+   但**不能一上来就 `super_read_only=ON`**（见第 10 条）—— 正确顺序是
+   **启动时可写 → 建账号/复制关系/库表 → `SET GLOBAL read_only=ON; SET GLOBAL super_read_only=ON` 锁死**。
+4. **主 dev MySQL 绑 `0.0.0.0:3306`** —— 同 IP 的 3306 抢不到，
+   所以「`host:@@port` 指向副本」这条必须靠**另一个空闲端口**的独立实例来扮演 master。
+5. **`performance_schema` 必须 ON** —— gh-ost 的 metadata lock 自检需要它，
+   否则会先挂在 "metadata lock instrument not enabled"，走不到真正的失败点。
+6. **`cte_max_recursion_depth` 默认 1001** —— 造 5000 行数据要先 `SET SESSION cte_max_recursion_depth=100000`。
+7. **`DROP INDEX IF EXISTS` 在 MySQL 8.0.22 不支持** —— 要幂等就重建表，别用这个语法。
+8. **只读实例上 `SET GLOBAL` 会被拒(1290)** —— `super_read_only=ON` 的实例连
+   `SET GLOBAL general_log=ON` 都执行不了，general_log 之类**必须写进 my.cnf**，
+   脚本里就不能靠 `SET GLOBAL` 现开现关。
+9. **`rm -rf /tmp/b54` 会把外置的转发器脚本一起删掉** —— 转发器源码必须**内联生成**
+   在 setup2.sh 里，或者重置时避开 `$FWD` 目录。
+10. **`super_read_only=ON` 连账号管理都挡** —— `CREATE USER 'root'@'%'` 直接 `ERROR 1290`，
+    账号建不出来 → 后面走 TCP 一律 `1130 Host '127.0.0.1' is not allowed`。
+    所以副本侧账号/库表都要在**锁只读之前**建好。
+11. **副本上必须也有同构数据** —— 否则 gh-ost 落在副本上时早退在
+    `FATAL Error 1049 Unknown database 'b54_test'`，**走不到生产的失败点**
+    （递归找 master → DNS 解析），general log 也是空的。副本本该有和 master 一样的数据。
+12. **演练脚本的报错很容易被吞** —— `cmd 2>&1 | grep -E "关键字"` 会把 `ERROR 1130` 一起滤掉，
+    看起来「跑通了」其实没跑到关键分支。正确写法：**先捕获到变量 → 显式判错 → 断言失败即 `exit 1`**，
+    列值判断用 `awk` 按列取（bash 双引号里 `\t` 不展开，`grep -P "\t"` 这类写法会恒假）。
+
+## 发 110 prod
+
+```bash
+# 1) 推 3 个代码文件到暂存区 + 验证脚本 + 发布脚本
+ssh root@172.20.2.110 "mkdir -p /tmp/_b54_push_20261110/sql/extensions/ddl_gh_ost/services"
+scp -o StrictHostKeyChecking=no sql/extensions/ddl_gh_ost/services/db.py       root@172.20.2.110:/tmp/_b54_push_20261110/sql/extensions/ddl_gh_ost/services/db.py
+scp -o StrictHostKeyChecking=no sql/extensions/ddl_gh_ost/services/precheck.py root@172.20.2.110:/tmp/_b54_push_20261110/sql/extensions/ddl_gh_ost/services/precheck.py
+scp -o StrictHostKeyChecking=no sql/extensions/ddl_gh_ost/views.py             root@172.20.2.110:/tmp/_b54_push_20261110/sql/extensions/ddl_gh_ost/views.py
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_verify_110.py        root@172.20.2.110:/tmp/_b54_verify_110.py
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b54_push_110.sh          root@172.20.2.110:/tmp/_b54_push_110.sh
+
+# 2) 执行发布
+python scripts/_ssh.py 110 "bash /tmp/_b54_push_110.sh" 900
+```
+
+> ⚠️ **110 prod 的任何发布动作都要产品负责人当轮明确点头**。
+> `runner.py` 本次**不发**（DBA-bug 46 的 `--skip-port-validation` 必须保留），
+> 发布脚本 Phase 0 会先检查这个 flag 还在，不在直接中止。

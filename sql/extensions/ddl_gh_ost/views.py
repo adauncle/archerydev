@@ -1001,6 +1001,47 @@ def retry(request: HttpRequest, workflow_id: int) -> JsonResponse:
             "error": "预检未通过，不能重试（请重新 enable）",
         }, status=409)
 
+    instance = task.workflow.instance if task.workflow_id else None
+    if instance is None:
+        return JsonResponse({"ok": False, "error": "工单无关联实例"}, status=400)
+
+    ## CUSTOM-MODIFIED: DBA-bug 54 retry 时重跑预检 @ 2026-11-10 @ mavis
+    ## 关联: docs/changelogs/2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md
+    ## 业务: 11/10 生产故障 task #62 —— 它的 precheck_passed 是**旧代码**下查**只读副本**
+    ##       得来的 (5 项全 PASS)。retry 原来直接复用旧结果, 等于绕过预检:
+    ##       ① 新的「落点只读副本拦截」对存量 task 完全失效;
+    ##       ② 预检报告展示的仍是查错库的旧结果, 排障会被误导。
+    ## 修法: retry 先用**当前**代码重跑预检, 不通过则转 precheck_failed + 明确原因。
+    ##       (预检在 task 创建之前跑, 这里重跑同样能拦住 —— 同一个 run_all_prechecks)
+    try:
+        report = run_all_prechecks(
+            workflow=task.workflow,
+            instance=instance,
+            db_name=task.db_name,
+            table_name=task.table_name,
+            alter_sql=task.alter_statement or "",
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("retry re-precheck failed: task=%s", task.id)
+        return JsonResponse({
+            "ok": False,
+            "error": f"重跑预检异常：{exc}",
+        }, status=500)
+
+    task.precheck_passed = report["passed"]
+    task.precheck_report = report
+    task.precheck_at = timezone.now()
+    task.save(update_fields=["precheck_passed", "precheck_report", "precheck_at"])
+    if not report["passed"]:
+        task.status = "precheck_failed"
+        task.error_message = f"重跑预检未通过：{report['summary']}"
+        task.save(update_fields=["status", "error_message"])
+        return JsonResponse({
+            "ok": False,
+            "error": f"重跑预检未通过：{report['summary']}",
+            "report": report,
+        }, status=409)
+
     # 重置 task
     task.status = "queued"
     task.started_at = None
@@ -1017,11 +1058,6 @@ def retry(request: HttpRequest, workflow_id: int) -> JsonResponse:
     task.error_message = ""
     task.last_heartbeat_at = None
     task.save()
-
-    # 复用 start 逻辑
-    instance = task.workflow.instance if task.workflow_id else None
-    if instance is None:
-        return JsonResponse({"ok": False, "error": "工单无关联实例"}, status=400)
 
     try:
         pid = start_ghost_process(task, instance=instance)
