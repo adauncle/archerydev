@@ -100,6 +100,20 @@ def _finalize_task(task, new_status: str, error_message: str = ""):
     """
     task.status = new_status
     task.finished_at = timezone.now()
+    ## CUSTOM-MODIFIED: DBA-bug 56 成功终态把进度快照刷成 100% / done @ 2026-11-10 @ mavis
+    ## 关联: docs/changelogs/2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md
+    ## 业务: 11/10 task #62 迁移成功后, progress.html / detail.html 显示的还是
+    ##       最后一次心跳的快照 (86% / copying / 177000 行) —— 看着像「没跑完」。
+    ##       根因: _finalize_task 只写 status/finished_at/error_message, 从不刷新
+    ##       progress_* 字段。task_list.html 有 success 特判显示 100%, 另外两个页面没有。
+    ## 修法: 成功终态在数据层把快照刷成 100% / done (页面与 API 同时正确)。
+    if new_status == "success":
+        task.progress_pct = 100
+        task.current_stage = "done"
+        task.progress_message = "迁移完成（cut-over 成功）"
+        task.progress_eta_seconds = 0
+        if task.progress_rows_total:
+            task.progress_rows_copied = task.progress_rows_total
     if error_message:
         task.error_message = (task.error_message or "") + "\n" + error_message
     ## CUSTOM-MODIFIED: v0.4.5 拍板 3 决策加 rebuilt_at @ 2026-08-13 @ mavis

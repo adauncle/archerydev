@@ -36,6 +36,9 @@
 | gh-ost 预检 5 项全 PASS 但起来就秒挂 | 同上 §2.4 —— **预检和执行用的是同一套端口决策**，所以查的也是副本，不是真正要改的库 |
 | gh-ost 报 `Error 1290 ... --super-read-only` | 同上 §7.3 —— 落点是只读副本（`@@super_read_only=1`），gh-ost 建不了影子表 |
 | MySQL 群实例（proxy/端口转发）上 gh-ost 必挂 | 同上 §7.2 —— 同一 IP 的不同端口背后是不同后端；用 `SELECT @@hostname,@@read_only,@@super_read_only,SHOW REPLICA STATUS` 判落点身份 |
+| gh-ost 重试**成功**了，工单状态却还是 `workflow_exception` | changelog `2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md` —— `retry()` 没把工单从 `workflow_exception` 拉回 `workflow_executing`，poller 的状态守卫直接把同步挡掉 |
+| task 已 success，详情页/进度页却显示 86% / copying | changelog `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` —— `_finalize_task()` 只写 status/finished_at，从不刷新 `progress_*`，页面显示的是最后一次心跳的快照 |
+| 任务列表显示 100%、点进详情显示 86% | 同上 —— `task_list.html` 有 success 特判，`progress.html` / `detail.html` 没有；已在数据层修 |
 
 ### 审批 / 钉钉 OA 相关
 
@@ -148,8 +151,11 @@
 | 2026-08-11 | `2026-08-11_gh-ost-approval-gating.md` | 已合 `664058c` |
 | 2026-08-11 | `2026-08-11_approval-flow-3level-fix.md` | 已合 `d5f88d1` |
 | 2026-11-02 | `2026-11-02_sql-inspect-baseline-operator-and-engine-import.md` | 已合 `94e7f7a` |
-| 2026-11-02 | `2026-11-02_sql-export-audit-group-pick-fix.md` | 待发 110 prod |
-| 2026-11-10 | `2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md` | 待发 110 prod |
+| 2026-11-02 | `2026-11-02_sql-export-audit-group-pick-fix.md` | 已发 110 prod（`43ec0fe` + `fba18cb`）|
+| 2026-11-10 | `2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md` | 已发 110 prod（`436ff55`）|
+| 2026-11-10 | `2026-11-10_dba-bug-54-push-110prod.md` | 已合（`d9a6b8c`）|
+| 2026-11-10 | `2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md` | 待发 110 prod |
+| 2026-11-10 | `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` | 待发 110 prod |
 
 ## 维护规则
 

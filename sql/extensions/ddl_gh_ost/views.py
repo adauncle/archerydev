@@ -1059,6 +1059,24 @@ def retry(request: HttpRequest, workflow_id: int) -> JsonResponse:
     task.last_heartbeat_at = None
     task.save()
 
+    ## CUSTOM-MODIFIED: DBA-bug 55 retry 时把工单拉回「执行中」 @ 2026-11-10 @ mavis
+    ## 关联: docs/changelogs/2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md
+    ## 业务: 11/10 wf#5059 / task #62 —— 上次失败后 wf.status 停在 workflow_exception,
+    ##       而 retry 只重置了 task, 没动工单状态。于是 poller 终态同步时撞上
+    ##       poller._sync_workflow_status 的状态守卫 (只认 workflow_review_pass /
+    ##       workflow_executing / workflow_timingtask), 直接 return ——
+    ##       DDL 其实真跑成功了, 工单却永远停在「执行异常」。
+    ## 修法: 与首次执行路径对齐 (execute_sql.execute() 会把工单置 workflow_executing),
+    ##       retry 时同样置成 workflow_executing, 并清掉上次失败留下的 finish_time。
+    wf = task.workflow
+    if wf is not None and wf.status == "workflow_exception":
+        wf.status = "workflow_executing"
+        wf.finish_time = None
+        wf.save(update_fields=["status", "finish_time"])
+        logger.info(
+            "retry 重置工单状态: wf=%s workflow_exception -> workflow_executing", wf.id,
+        )
+
     try:
         pid = start_ghost_process(task, instance=instance)
     except Exception as exc:  # noqa: BLE001
@@ -1066,6 +1084,11 @@ def retry(request: HttpRequest, workflow_id: int) -> JsonResponse:
         task.error_message = f"重试启动失败：{exc}"
         task.finished_at = timezone.now()
         task.save()
+        # 启动失败: 工单拉回异常, 否则停在 workflow_executing 永远不动
+        if wf is not None and wf.status == "workflow_executing":
+            wf.status = "workflow_exception"
+            wf.finish_time = timezone.now()
+            wf.save(update_fields=["status", "finish_time"])
         return JsonResponse({"ok": False, "error": str(exc)}, status=500)
 
     task.ghost_pid = pid
