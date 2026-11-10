@@ -154,8 +154,9 @@
 | 2026-11-02 | `2026-11-02_sql-export-audit-group-pick-fix.md` | 已发 110 prod（`43ec0fe` + `fba18cb`）|
 | 2026-11-10 | `2026-11-10_dba-bug-54-ghost-proxy-port-to-replica.md` | 已发 110 prod（`436ff55`）|
 | 2026-11-10 | `2026-11-10_dba-bug-54-push-110prod.md` | 已合（`d9a6b8c`）|
-| 2026-11-10 | `2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md` | 待发 110 prod |
-| 2026-11-10 | `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` | 待发 110 prod |
+| 2026-11-10 | `2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md` | 已发 110 prod（`2790f0b`）|
+| 2026-11-10 | `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` | 已发 110 prod（`2790f0b`）|
+| 2026-11-10 | `2026-11-10_dba-bug-55-56-push-110prod.md` | 已合 |
 
 ## 维护规则
 

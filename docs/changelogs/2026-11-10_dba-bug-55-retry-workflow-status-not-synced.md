@@ -157,8 +157,10 @@ if wf.status not in ("workflow_review_pass", "workflow_executing", "workflow_tim
 ## 8. 遗留与注意
 
 1. **wf#5059 的工单状态行需要一次性修正** —— DDL 已成功落地，但 `status` / `finish_time`
-   仍是失败时的值。修正脚本 `scripts/dev_verify/_b55_fix_wf5059.py` 已备好并演练通过（见 §7.3），
-   **生产数据修正，单独授权后执行**。
+   仍是失败时的值。修正脚本 `scripts/dev_verify/_b55_fix_wf5059.py` 已备好并演练通过（见 §7.3）。
+   **已于 2026-11-10 14:41 获授权后在 110 prod 执行，护栏放行（目标库索引确认存在），
+   wf#5059 已变 `workflow_finish`、task#62 快照已刷成 100% / done。
+   发布记录见 `2026-11-10_dba-bug-55-56-push-110prod.md`。**
 2. **smart 模式下 retry 不会重跑小表原生 ALTER** —— `start()` 会调 `_trigger_native_alters()`，
    `retry()` 不会。本次工单 `native_alter_results` 为空（只有大表一条），不受影响；
    但「多条语句的工单失败后重试」场景下，小表部分需要重新提交。
