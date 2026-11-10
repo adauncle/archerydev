@@ -158,7 +158,8 @@
 | 2026-11-10 | `2026-11-10_dba-bug-55-retry-workflow-status-not-synced.md` | 已发 110 prod（`2790f0b`）|
 | 2026-11-10 | `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` | 已发 110 prod（`2790f0b`）|
 | 2026-11-10 | `2026-11-10_dba-bug-55-56-push-110prod.md` | 已合 |
-| 2026-11-10 | `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` | 已合（本次 commit）|
+| 2026-11-10 | `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` | 已发 110 prod（`72161f9`）|
+| 2026-11-11 | `2026-11-11_dba-bug-57-push-110prod.md` | 已合 |
 
 ## 维护规则
 
