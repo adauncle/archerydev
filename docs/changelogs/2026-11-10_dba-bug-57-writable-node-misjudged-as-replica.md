@@ -136,6 +136,9 @@ if read_only or super_read_only:      # 原来还多一个 or is_replica
 | `sql/extensions/ddl_gh_ost/services/precheck.py` | 第 6 关判据收紧为「落点不可写」；文案按"副本/实例"区分 |
 | `tests/test_ddl_ghost_stale_replica.py` | **新增 9 项单测** |
 | `tests/test_ddl_ghost_replica_guard.py` | `_FakeCursor` 补 `fetchall()`；身份 dict 补新字段 |
+| `scripts/dev_verify/_b57_stale_replica_drill.sh` | 134 dev 决定性实验脚本 |
+| `scripts/dev_verify/_b57_gen.py` | Django shell：生成落点 = X 的 gh-ost 命令 |
+| `scripts/dev_verify/_b57_verify_precheck.py` | Django shell：用**新代码**在残留复制配置的落点上跑第 6 关 |
 
 > 未改任何上游文件；改动落在 `sql/extensions/ddl_gh_ost/` 扩展内。
 
@@ -158,6 +161,33 @@ if read_only or super_read_only:      # 原来还多一个 or is_replica
 
 ⇒ gh-ost 1.1.10 认不认副本看的是 `read_only` / `super_read_only`，**不看"配没配复制"**。
 所以"残留复制配置"放行是安全的。
+
+### 7.1.1 用新代码在同构拓扑上跑第 6 关（真连库）
+
+脚本：`scripts/dev_verify/_b57_verify_precheck.py`
+（落点 = 134 dev 的 X：**可写 + 残留复制配置**，与生产 cluster1 同构）
+
+采集结果：
+
+```json
+{"ok": true, "hostname": "archery", "read_only": false, "super_read_only": false,
+ "is_replica": true, "master_host": "127.0.0.3",
+ "replica_channels": [{"io_running": false, "sql_running": false, "source_host": "127.0.0.3"}],
+ "replica_io_running": false, "replica_sql_running": false,
+ "replicating": false, "stale_replica_config": true}
+```
+
+⇒ 「配了通道」`is_replica=true` 与「真在复制」`replicating=false` **分开了**。
+
+第 6 关判定：
+
+```
+passed = true
+message = 目标实例是可写节点（@@hostname=archery，@@read_only=0）✓ 按实例配置执行
+          （检测到残留复制配置（复制线程未运行），不影响 DDL）
+```
+
+⇒ **与生产 cluster1 同构的落点，现在放行**（修复前会报「目标实例落点是只读副本」）。
 
 ### 7.2 单测 A/B（134 dev，Django 5.2.16）
 

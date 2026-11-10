@@ -281,6 +281,7 @@ python scripts/_ssh.py 134 "bash /tmp/_b54_cleanup.sh" 300
 |------|------|
 | `_b57_stale_replica_drill.sh` | 给可写的 X 挂上指向只读 Y 的**残留**复制配置（线程全 No），真跑 gh-ost 看会不会被带跑 |
 | `_b57_gen.py` | Django shell：生成落点 = X 的 gh-ost 命令 |
+| `_b57_verify_precheck.py` | Django shell：用**新代码**在残留复制配置的落点上跑第 6 关（应 PASS + 残留配置提示） |
 
 ## 结论（实测）
 
