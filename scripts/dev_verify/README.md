@@ -289,3 +289,27 @@ gh-ost 落在**可写**节点上时，即使配了残留复制关系，也**不�
 exit 0 / Copy 5000/5000 / magic cut-over / `idx_c2` 落地（日志里那句
 `Recursively searching for replication master` 只是探测，不影响执行）。
 ⇒ 预检第 6 关判据收紧为「只拦落点不可写（`@@read_only` / `@@super_read_only`）」是安全的。
+
+## 发 110 prod
+
+```bash
+# 1) 推 2 个代码文件到暂存区 + 验证脚本 + 发布脚本
+ssh root@172.20.2.110 "mkdir -p /tmp/_b57_push_20261110/sql/extensions/ddl_gh_ost/services"
+scp -o StrictHostKeyChecking=no sql/extensions/ddl_gh_ost/services/db.py       root@172.20.2.110:/tmp/_b57_push_20261110/sql/extensions/ddl_gh_ost/services/db.py
+scp -o StrictHostKeyChecking=no sql/extensions/ddl_gh_ost/services/precheck.py root@172.20.2.110:/tmp/_b57_push_20261110/sql/extensions/ddl_gh_ost/services/precheck.py
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b57_verify_110.py root@172.20.2.110:/tmp/_b57_verify_110.py
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_b57_push_110.sh   root@172.20.2.110:/tmp/
+
+# 2) 执行发布
+python scripts/_ssh.py 110 "bash /tmp/_b57_push_110.sh" 900
+```
+
+| 文件 | 作用 |
+|------|------|
+| `_b57_push_110.sh` | **110 prod 发布脚本**（暂存校验 → Py3.9 预检 → 基线 md5 核对 → 备份 → 替换 → 只读验证 → 重启 → 日志；失败**自动回滚**）|
+| `_b57_verify_110.py` | **110 prod 发布后只读验证**（实例 5 写入节点放行 / 实例 32 只读副本仍拦 / 实例 31 回归 6/6；全程不建表不写库）|
+
+> ⚠️ **110 prod 的任何发布动作都要产品负责人当轮明确点头**。
+> `runner.py` 本次**不发**（DBA-bug 46 的 `--skip-port-validation` 必须保留），
+> 发布脚本 Phase 0 会先检查这个 flag 还在，不在直接中止；
+> Phase D 还会核对现网 md5 必须等于 `e24feaf` 基线，不符直接中止（防覆盖别人的改动）。
