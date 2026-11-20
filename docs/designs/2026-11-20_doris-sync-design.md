@@ -228,6 +228,17 @@ DISTRIBUTED BY HASH(`id`) BUCKETS 3;
 
 新建库对（134 dev）：
 
+> **【2026-11-20 演练修正】** 本节原写「新建库对」，但 `DdlSyncPair.unique_together =
+> (source_instance, source_db)` —— 134 dev 已有库对 id=1 占着 `(inst=2, hly_accesscard)`，
+> 新建必冲突；本节下方又引用了「现有库对 id=1 的白名单」，两处自相矛盾。
+> **实况**：演练改为**临时把库对 id=1 切到 Doris 目标，演练后原样恢复**
+> （脚本自带备份 + 恢复校验，实测恢复校验 PASS）。
+> 详见 `docs/changelogs/2026-11-20_doris-sync-doris-target.md` §4.5。
+>
+> 字段语义补充：`target_table_suffixes` 是**候选集**（`df,di`），算法是**挑真实存在的那一个**
+> （生产 ods 库实测源表与 Doris 表严格 1:1），不是「每个都同步」；
+> `target_table_prefix` 简称**非机械推导**（`agcy` → `hly_etc_agency`），必须显式配。
+
 | 字段 | 值 |
 |---|---|
 | name | `accesscard → Doris (134 dev 演练)` |
@@ -293,6 +304,7 @@ DISTRIBUTED BY HASH(`id`) BUCKETS 3;
 | `scripts/dev_verify/_doris_dev_list.py` | 134 dev 的 Doris 与 MySQL 全量清单 + 库对详情 |
 | `scripts/dev_verify/_doris_cap_probe.py` | Doris 语句能力矩阵（ADD COLUMN / 索引 / 列操作） |
 | `scripts/dev_verify/_doris_cap_probe2.py` | 补测：`DELETE + LIMIT` 语义 / `DROP COLUMN` / DUPLICATE 表行为 |
+| `scripts/_doris_p1e_drill.py` | **Phase 1 演练**：U1~U10 + 平台审核层/执行层真跑 + A/B 对照（配 `DRILL_TAG` / `DRILL_EXEC`）|
 
 跑法：
 

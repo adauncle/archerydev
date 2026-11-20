@@ -120,6 +120,19 @@
 | 报告 docx 的表解析出来列错位 | 同上 §6.2（按 `<w:tr>`/`<w:tc>` 切，别按 `<w:t>` 文本流切 —— 表头会重复导致错位）|
 | 基线 BETWEEN 判定报 ERROR | 同上 §7.5（上游 `if expected_value_min and expected_value_max:` —— 数值 0 是 falsy）|
 
+### DDL 跨库同步（DdlSync）相关
+
+| 现象 | 看哪里 |
+|------|--------|
+| 库对配了 Doris 目标，源工单过审后 **Doris 侧没变化** | changelog `2026-11-20_doris-sync-doris-target.md` §4 —— 先看 `DdlSyncHistory.sync_status`：Doris 分支只放行 `ADD COLUMN` / `DELETE`，其余语句一律 `skipped` 并写明原因 |
+| history 显示 `skipped`，原因「Doris 目标库 ods 无对应表」 | 同上 §3.1 —— Doris 表名是 `ods_<库简称>_<源表名>_<后缀>`，**库简称不是机械推导**（`agcy`→`hly_etc_agency`），必须在库对里显式配 `target_table_prefix` |
+| history 显示 `skipped`，原因「Doris 的 CREATE INDEX 建的是 inverted index」 | 同上 §3.3 —— Doris 索引是 inverted index，≠ MySQL B-tree，**故意不同步**（语义不同，照抄会做出不等价的索引）|
+| 镜像工单在 Doris 上报语法错（`ALGORITHM` / `ENGINE` / `ROW_FORMAT` / `FIRST` / `LIMIT`） | 同上 §3.2 —— 这些是 MySQL 专有子句，Doris 分支已剥离；若仍报错说明走的不是 Doris 分支（`target_instance.db_type` 不是 `doris`）|
+| 镜像工单在 Doris 上跑 gh-ost | 同上 §3.2 —— Doris 目标**强制 `enable_gh_ost=False`**（gh-ost 是 MySQL 专用工具）；源工单开了 gh-ost 也不会被继承 |
+| `DELETE` 语句不同步（history 里没记录） | 同上 §3.3 —— DELETE 只在 Doris 分支被识别；MySQL 目标库的老路径只扫 `ALTER TABLE` |
+| 库对建不出来，提示唯一约束冲突 | 同上 §4.5 —— `DdlSyncPair.unique_together = (source_instance, source_db)`，同一业务库+库名只能有一个库对 |
+| 演练库对配置要临时切、演练完怎么恢复 | 同上 §4.5 —— 演练脚本自带备份 + 恢复校验；134 dev 演练用的就是库对 id=1 |
+
 ### Windows / PowerShell 工具链
 
 | 现象 | 看哪里 |
@@ -160,6 +173,7 @@
 | 2026-11-10 | `2026-11-10_dba-bug-55-56-push-110prod.md` | 已合 |
 | 2026-11-10 | `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` | 已发 110 prod（`72161f9`）|
 | 2026-11-11 | `2026-11-11_dba-bug-57-push-110prod.md` | 已合 |
+| 2026-11-20 | `2026-11-20_doris-sync-doris-target.md` | 已合（Phase 1：134 dev 演练 59/59；110 prod 待授权）|
 
 ## 维护规则
 

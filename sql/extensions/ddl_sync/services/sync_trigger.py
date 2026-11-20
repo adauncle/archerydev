@@ -95,12 +95,19 @@ _CREATE_INDEX_PATTERN = re.compile(
 ## 修法: 加 _extract_all_alters 返 list[{db, table, full}], workflow_passed_handler 循环每个 ALTER
 ##       独立判定白/黑名单, skipped ALTER 写 history (sync_status='skipped')
 ##       kept ALTER 拼新 sql_content 创建镜像工单 (只包含 kept 的 ALTER)
-def _extract_all_alters(sql_content: str) -> list:
-    """提取 SQL 里所有 ALTER TABLE 的 table_name + 完整语句 (扫所有, 不只是第一个).
+def _split_statements(sql_content: str) -> list:
+    """把 sql_content 拆成一条条「干净」的语句 (共用清洗)。
 
-    Returns:
-        list of {"db": str|None, "table": str|None, "full": str}
-        空 SQL / 没 ALTER 返 []
+    ## CUSTOM-MODIFIED: 2026-11-20 抽成共用函数 (Doris 分支要复用同一套清洗) @ mavis
+    ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.3
+    ##
+    ## 清洗规则 (跟 9/12 DBA-bug-5a / 9/21 DBA-bug-11 一致):
+    ##   - 按 ";" 拆
+    ##   - 丢掉空行、MySQL "--" 注释、Python 风格 "##" 注释
+    ##   - 丢掉 "use xxx;" 前缀
+    ##
+    ## 为什么抽出来: Doris 分支需要**完全相同**的清洗规则, 两处各写一份迟早漂移 ——
+    ## 9/12 DBA-bug-5a 就是「改了 views.py 的 regex, 忘了 sync_trigger.py」踩的坑。
     """
     if not sql_content:
         return []
@@ -109,11 +116,6 @@ def _extract_all_alters(sql_content: str) -> list:
         cleaned_lines = []
         for line in raw_stmt.splitlines():
             stripped = line.strip()
-            ## CUSTOM-MODIFIED: DBA-bug-11 加 ## 注释跳过 (业务方习惯) @ 2026-09-21 @ mavis
-            ## 关联: docs/changelogs/2026-09-21_dba-bug-11-precheck-hash-comment.md
-            ## 根因: 业务方用 Python 风格 ## 注释, 老代码只识别 MySQL -- 注释
-            ##       cleaned 开头是 ## 不匹配 ALTER regex → 镜像工单解析不到
-            ## 修法: startswith("--") OR startswith("##") 都跳过
             if not stripped or stripped.startswith("--") or stripped.startswith("##"):
                 continue
             # 跳过 use xxx; 这种前缀 (DBA-bug-1 实战踩坑, 9/11 17:55 修过)
@@ -123,6 +125,19 @@ def _extract_all_alters(sql_content: str) -> list:
         cleaned = "\n".join(cleaned_lines).strip()
         if not cleaned:
             continue
+        result.append(cleaned)
+    return result
+
+
+def _extract_all_alters(sql_content: str) -> list:
+    """提取 SQL 里所有 ALTER TABLE 的 table_name + 完整语句 (扫所有, 不只是第一个).
+
+    Returns:
+        list of {"db": str|None, "table": str|None, "full": str}
+        空 SQL / 没 ALTER 返 []
+    """
+    result = []
+    for cleaned in _split_statements(sql_content):
         m = _ALTER_PATTERN.match(cleaned)
         if not m:
             # DBA-bug-10: CREATE INDEX 走单独 regex (等价 ALTER TABLE ADD INDEX)
@@ -281,6 +296,446 @@ def _apply_transform_rule(sql_content: str, pair: DdlSyncPair, table_name: str) 
     return sql_content
 
 
+# ===========================================================================
+# Doris 分支 (2026-11-20)
+# ===========================================================================
+## CUSTOM-MODIFIED: Doris 目标库支持 @ 2026-11-20 @ mavis
+## 关联: docs/designs/2026-11-20_doris-sync-design.md
+##
+## 业务: 跨库同步支持 Doris 作为目标库, 只放行两类源工单:
+##   1. ALTER TABLE ... ADD COLUMN   (DDL)
+##   2. DELETE FROM ...              (DML)
+##
+## Doris 侧能力实测 (134 dev 本地 Doris 4.0.8-rc02 真跑, 不是推测):
+##   - ADD COLUMN 裸 / +COMMENT / +AFTER / +NOT NULL+DEFAULT        -> 支持
+##   - ADD COLUMN ... FIRST            -> 拒 (Can't add value column as First column)
+##   - ADD COLUMN + ALGORITHM/LOCK/ENGINE/ROW_FORMAT/CHARSET        -> 语法错
+##   - ADD INDEX / CREATE INDEX        -> 语法过, 但建的是 inverted index (!= MySQL B-tree)
+##   - DELETE ... WHERE                -> 支持 (含非 KEY 列条件)
+##   - DELETE ... LIMIT n              -> Doris 尊重 LIMIT, 但两边删的行可能不同
+##   - DELETE ... ORDER BY             -> Doris 不支持
+##   - DUPLICATE KEY 表                -> 4.0 也支持 DELETE / ADD COLUMN (不做模型拦截)
+##
+## 表名映射: Doris 的 ODS 表名跟源表名完全不一样 ——
+##   ods_<库简称>_<源表名>_<后缀>, 库简称非机械推导 (agcy -> hly_etc_agency)
+##   生产 ods 库实测: 334 张表 100% 可解析、100% 反查命中源表、严格 1:1
+_DORIS_TABLE_PREFIX = "ods"
+
+# ALTER TABLE [db.]tbl ADD [COLUMN] col_def
+_DORIS_ADD_COLUMN_RE = re.compile(
+    r"^\s*ALTER\s+TABLE\s+`?(?P<schema>[^`\s.()]+(?:\.`?[^`\s.()]+`?)?`?\.)?`?"
+    r"(?P<table>[^`\s(]+)`?\s+ADD\s+(?P<colkw>COLUMN\s+)?(?P<coldef>.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# DELETE FROM [db.]tbl [rest]
+_DORIS_DELETE_RE = re.compile(
+    r"^\s*DELETE\s+(?:LOW_PRIORITY\s+)?(?:QUICK\s+)?(?:IGNORE\s+)?FROM\s+"
+    r"`?(?P<schema>[^`\s.()]+(?:\.`?[^`\s.()]+`?)?`?\.)?`?"
+    r"(?P<table>[^`\s(]+)`?\s*(?P<rest>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# DELETE t1, t2 FROM ... (多表) —— Doris 只支持单表 DELETE
+_DORIS_MULTI_DELETE_RE = re.compile(r"^\s*DELETE\s+(?!FROM\b)", re.IGNORECASE)
+
+# ADD COLUMN 后面跟这些关键字 -> 不是加列 (是加索引/约束), Doris 侧不同步
+_DORIS_NOT_ADD_COLUMN_HEADS = (
+    "INDEX", "KEY", "PRIMARY", "UNIQUE", "CONSTRAINT", "FOREIGN", "CHECK",
+    "FULLTEXT", "SPATIAL",
+)
+
+
+def _is_doris_pair(pair) -> bool:
+    """目标实例是不是 Doris。
+
+    用 getattr 而不是直接取属性 —— 单元测试里的假 pair 没有 db_type 字段,
+    取不到要当「不是 Doris」处理 (现有 MySQL 路径不受影响)。
+    """
+    target = getattr(pair, "target_instance", None)
+    return getattr(target, "db_type", "") == "doris"
+
+
+def _split_top_level(text: str, sep: str = ",") -> list:
+    """按顶层分隔符切分 (括号内 / 引号内的分隔符不算)。"""
+    parts, buf, depth, quote = [], [], 0, None
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == sep and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    parts.append("".join(buf))
+    return [p.strip() for p in parts if p.strip()]
+
+
+## MySQL 专有子句 —— Doris 语法错 (134 dev Doris 4.0.8 实测)
+## 全部要求带 "=" (MySQL 里这些表选项的常见写法), 避免把「列名叫 engine 的 int 列」误删
+_MYSQL_ONLY_PART_PATTERNS = [
+    re.compile(r"^ALGORITHM\s*=\s*\w+$", re.IGNORECASE),
+    re.compile(r"^LOCK\s*=\s*\w+$", re.IGNORECASE),
+    re.compile(r"^ENGINE\s*=\s*\w+$", re.IGNORECASE),
+    re.compile(r"^ROW_FORMAT\s*=\s*\w+$", re.IGNORECASE),
+    re.compile(r"^AUTO_INCREMENT\s*=\s*\d+$", re.IGNORECASE),
+    re.compile(r"^(?:DEFAULT\s+)?(?:CHARACTER\s+SET|CHARSET)\s*=\s*[\w\-]+$", re.IGNORECASE),
+    re.compile(r"^DEFAULT\s+(?:CHARACTER\s+SET|CHARSET)\s+[\w\-]+$", re.IGNORECASE),
+    re.compile(r"^COLLATE\s*=\s*[\w\-]+$", re.IGNORECASE),
+    re.compile(r"^STORAGE\s+(?:DISK|MEMORY)$", re.IGNORECASE),
+    re.compile(r"^KEY_BLOCK_SIZE\s*=\s*\d+$", re.IGNORECASE),
+    re.compile(r"^PARTITION\s+BY\b", re.IGNORECASE),
+    re.compile(r"^TABLESPACE\s+\S+", re.IGNORECASE),
+    re.compile(r"^FIRST$", re.IGNORECASE),
+    re.compile(r"^(?:WITH|WITHOUT)\s+SYSTEM\s+VERSIONING$", re.IGNORECASE),
+]
+
+
+def _is_mysql_only_part(part: str) -> bool:
+    """这个列定义片段是不是 MySQL 专有子句 (Doris 语法错, 要剥掉)。"""
+    p = part.strip()
+    return any(pat.match(p) for pat in _MYSQL_ONLY_PART_PATTERNS)
+
+
+def _extract_doris_statements(sql_content: str) -> list:
+    """识别 Doris 分支要同步的语句 (只放行 ADD COLUMN / DELETE)。
+
+    Returns:
+        list of {
+          "kind": "add_column" | "delete" | "other",
+          "supported": bool,
+          "table": str,      # 源表名 (给白/黑名单判定 + 审计用)
+          "full": str,       # 原始语句
+          "coldef": str,     # ADD COLUMN 的列定义部分
+          "rest": str,       # DELETE 表名之后的部分 (WHERE 等)
+          "reason": str,     # 不支持时的原因 (写进 history 给 DBA 看)
+        }
+    """
+    result = []
+    for cleaned in _split_statements(sql_content):
+        item = {
+            "kind": "other", "supported": False, "table": "",
+            "full": cleaned, "coldef": "", "rest": "", "reason": "",
+        }
+
+        # --- 1. ADD COLUMN ---
+        m = _DORIS_ADD_COLUMN_RE.match(cleaned)
+        if m:
+            coldef = (m.group("coldef") or "").strip()
+            head = coldef.split()[0].upper() if coldef.split() else ""
+            item["table"] = (m.group("table") or "").strip("`")
+            if head in _DORIS_NOT_ADD_COLUMN_HEADS:
+                # ADD INDEX / ADD UNIQUE KEY / ADD CONSTRAINT ... -> 不是加列
+                item["reason"] = (
+                    "Doris 的 ADD/CREATE INDEX 建的是 inverted index, "
+                    "与 MySQL B-tree 索引语义不同, 已跳过"
+                )
+            else:
+                item["kind"] = "add_column"
+                item["supported"] = True
+                item["coldef"] = coldef
+            result.append(item)
+            continue
+
+        # --- 2. DELETE ---
+        if _DORIS_MULTI_DELETE_RE.match(cleaned):
+            # DELETE t1, t2 FROM ... —— Doris 只支持单表 DELETE
+            item["kind"] = "delete_multi"
+            item["reason"] = "Doris 不支持多表 DELETE (DELETE t1,t2 FROM ...), 已跳过"
+            result.append(item)
+            continue
+
+        m = _DORIS_DELETE_RE.match(cleaned)
+        if m:
+            rest = (m.group("rest") or "").strip()
+            item["kind"] = "delete"
+            item["table"] = (m.group("table") or "").strip("`")
+            if re.match(r"^USING\b", rest, re.IGNORECASE):
+                item["reason"] = "Doris 不支持多表 DELETE (DELETE ... USING), 已跳过"
+            elif re.search(r"\bORDER\s+BY\b", rest, re.IGNORECASE):
+                item["reason"] = (
+                    "Doris 的 DELETE 不支持 ORDER BY (删的行无法与源库对齐), 已跳过"
+                )
+            else:
+                item["supported"] = True
+                item["rest"] = rest
+            result.append(item)
+            continue
+
+        # --- 3. 其它语句 ---
+        alt = _ALTER_PATTERN.match(cleaned)
+        if alt:
+            item["table"] = (alt.group("table") or "").strip("`")
+            item["reason"] = "Doris 侧只同步 ADD COLUMN 与 DELETE, 该 ALTER 语句已跳过"
+        elif _CREATE_INDEX_PATTERN.match(cleaned):
+            # 把表名也记上 —— DBA 在 history 里要看到「哪张表的索引被跳过了」,
+            # 记成 "(未识别)" 等于没线索
+            m_idx = _CREATE_INDEX_PATTERN.match(cleaned)
+            item["table"] = (m_idx.group("table") or "").strip("`")
+            item["reason"] = (
+                "Doris 的 CREATE INDEX 建的是 inverted index, "
+                "与 MySQL B-tree 索引语义不同, 已跳过"
+            )
+        else:
+            item["reason"] = "Doris 侧只同步 ADD COLUMN 与 DELETE, 该语句已跳过"
+        result.append(item)
+    return result
+
+
+def _to_doris_add_column(coldef: str, target_table: str) -> tuple:
+    """MySQL ADD COLUMN -> Doris ADD COLUMN。
+
+    剥掉 MySQL 专有子句 (ALGORITHM/LOCK/ENGINE/ROW_FORMAT/CHARSET/COLLATE/FIRST ...),
+    保留 COMMENT / AFTER / NOT NULL / DEFAULT。
+
+    Returns:
+        (sql, note)  sql 空串 = 转换失败;  note = 转换说明 (写日志用)
+    """
+    parts = _split_top_level(coldef)
+    kept, dropped = [], []
+    for part in parts:
+        if _is_mysql_only_part(part):
+            dropped.append(part)
+            continue
+        # FIRST 是**列位置** (Doris 不支持把值列加到第一列:
+        #   "Can't add value column as First column"), 它跟在列定义里,
+        #   不是逗号分隔的独立一段 -> 要在段内剥掉
+        new_part = re.sub(r"\s+FIRST\b", "", part, flags=re.IGNORECASE).strip()
+        if new_part != part:
+            dropped.append("FIRST")
+            part = new_part
+        if part:
+            kept.append(part)
+    if not kept:
+        return "", "列定义全是 MySQL 专有子句 (%s), 无法转换" % ", ".join(dropped)
+    sql = "ALTER TABLE `%s` ADD COLUMN %s;" % (target_table, ", ".join(kept))
+    note = ""
+    if dropped:
+        note = "已剥离 MySQL 专有子句: %s" % ", ".join(dropped)
+    return sql, note
+
+
+def _to_doris_delete(rest: str, target_table: str) -> tuple:
+    """MySQL DELETE -> Doris DELETE。
+
+    剥掉 LIMIT —— 两边都是「任意 N 行」, 命中的行可能不同, 带着 LIMIT 同步会删错行。
+
+    Returns:
+        (sql, note)
+    """
+    note = ""
+    new_rest = rest or ""
+    m = re.search(r"\s+LIMIT\s+\d+(\s+OFFSET\s+\d+)?\s*$", new_rest, re.IGNORECASE)
+    if m:
+        new_rest = new_rest[: m.start()]
+        note = "已剥离 LIMIT (MySQL 与 Doris 的「任意 N 行」命中可能不同)"
+    tail = new_rest.strip()
+    sql = "DELETE FROM `%s`%s;" % (target_table, (" " + tail) if tail else "")
+    return sql, note
+
+
+def _doris_target_candidates(pair, table_name: str) -> tuple:
+    """算这张源表对应的 Doris 候选表名。
+
+    表级覆盖优先 (DdlSyncTable.target_table_name), 否则按
+    ods_<库简称>_<源表名>_<后缀> 规则拼候选。
+
+    Returns:
+        (candidates, reason)  reason 非空 = 推不出来
+    """
+    from ..models import DdlSyncTable
+    override = ""
+    try:
+        for name in DdlSyncTable.objects.filter(
+            pair=pair, table_name=table_name
+        ).values_list("target_table_name", flat=True):
+            if name:
+                override = name.strip()
+                break
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "ddl_sync: 读表级覆盖失败 pair=%s table=%s: %s", pair.id, table_name, exc
+        )
+    if override:
+        return [override], ""
+
+    prefix = (getattr(pair, "target_table_prefix", "") or "").strip()
+    if not prefix:
+        return [], "库对没配 Doris 库简称 (target_table_prefix), 推不出 Doris 表名"
+    raw = (getattr(pair, "target_table_suffixes", "") or "").strip()
+    suffixes = [s.strip() for s in raw.split(",") if s.strip()] or ["df", "di"]
+    return [
+        "%s_%s_%s_%s" % (_DORIS_TABLE_PREFIX, prefix, table_name, sfx)
+        for sfx in suffixes
+    ], ""
+
+
+def _doris_existing_tables(pair, candidates: list) -> tuple:
+    """查 Doris 目标库里哪些候选表**真实存在**。
+
+    生产 ods 库实测: 每个源表只对应一张 Doris 表 (严格 1:1), 所以这里取交集后
+    通常只剩 1 个。目标表不存在是常态 (源表覆盖率只有 20%), 要跳过不是报错。
+
+    Returns:
+        (existing, reason)  reason 非空 = 查不动 (保守跳过)
+    """
+    if not candidates:
+        return [], "没有候选表名"
+    try:
+        import pymysql
+        ti = pair.target_instance
+        user, password = ti.get_username_password()
+        conn = pymysql.connect(
+            host=ti.host, port=ti.port, user=user, password=password,
+            database=pair.target_db, connect_timeout=5, autocommit=True,
+            charset="utf8mb4",
+        )
+        try:
+            with conn.cursor() as cur:
+                ph = ", ".join(["%s"] * len(candidates))
+                cur.execute(
+                    "SELECT TABLE_NAME FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA=%%s AND TABLE_TYPE='BASE TABLE' "
+                    "AND TABLE_NAME IN (%s)" % ph,
+                    [pair.target_db] + list(candidates),
+                )
+                found = {r[0] for r in cur.fetchall()}
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "ddl_sync: 查 Doris 目标表失败 pair=%s db=%s: %s",
+            getattr(pair, "id", "?"), getattr(pair, "target_db", "?"), exc,
+        )
+        return [], (
+            "查 Doris 目标库 %s 失败 (%s), 保守跳过同步"
+            % (getattr(pair, "target_db", "?"), str(exc)[:120])
+        )
+    return [c for c in candidates if c in found], ""
+
+
+def _sync_doris_pair(instance, pair, statements: list) -> None:
+    """Doris 分支: 名单判定 -> 目标表映射 -> 语法转换 -> 建镜像工单 -> 写 history。
+
+    ## CUSTOM-MODIFIED: Doris 目标库支持 @ 2026-11-20 @ mavis
+    ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.3
+    ##
+    ## 跟 MySQL 分支的差别:
+    ##   - 只放行 ADD COLUMN / DELETE (其余语句 skipped + 写明原因)
+    ##   - 目标表名按 ods_<简称>_<表名>_<后缀> 映射 (还要查目标库确认存在)
+    ##   - SQL 要转成 Doris 能吃的语法 (剥 MySQL 专有子句 / 剥 LIMIT)
+    ##   - 镜像工单强制 enable_gh_ost=False (gh-ost 是 MySQL 专用, Doris 会炸)
+    """
+    kept = []       # [(源表, 目标表, doris_sql, 源sql, note)]
+    skipped = []    # [(源表, 源sql, 原因)]
+
+    for stmt in statements:
+        table = stmt.get("table") or ""
+        if not stmt.get("supported"):
+            skipped.append((
+                table, stmt.get("full", ""),
+                stmt.get("reason") or "该语句不支持同步到 Doris",
+            ))
+            continue
+        if not _should_sync(pair, table):
+            skipped.append((table, stmt.get("full", ""), "白/黑名单不匹配 (orphan)"))
+            continue
+
+        candidates, reason = _doris_target_candidates(pair, table)
+        if not candidates:
+            skipped.append((table, stmt.get("full", ""), reason))
+            continue
+
+        existing, reason = _doris_existing_tables(pair, candidates)
+        if not existing:
+            reason = reason or (
+                "Doris 目标库 %s 无对应表 (候选: %s)"
+                % (getattr(pair, "target_db", "?"), ", ".join(candidates))
+            )
+            skipped.append((table, stmt.get("full", ""), reason))
+            continue
+
+        for target_table in existing:
+            if stmt["kind"] == "add_column":
+                sql, note = _to_doris_add_column(stmt["coldef"], target_table)
+            else:
+                sql, note = _to_doris_delete(stmt.get("rest", ""), target_table)
+            if not sql:
+                skipped.append((table, stmt.get("full", ""), note or "语句转换失败"))
+                continue
+            kept.append((table, target_table, sql, stmt.get("full", ""), note))
+
+    # 1. skipped 写 history (DBA 排查用)
+    for table, src_sql, reason in skipped:
+        DdlSyncHistory.objects.create(
+            pair=pair,
+            source_workflow=instance,
+            table_name=table or "(未识别)",
+            ddl_text=src_sql,
+            sync_status="skipped",
+            error_message=reason,
+            finished_at=timezone.now(),
+        )
+
+    if not kept:
+        return
+
+    # 2. 拼镜像工单 SQL (一个源工单 -> 一个镜像工单, 多条语句都放进去)
+    kept_sql = "\n".join([k[2] for k in kept])
+
+    try:
+        target_workflow = create_target_workflow(instance, pair, kept_sql)
+    except Exception as e:  # noqa: BLE001
+        logger.exception(
+            "ddl_sync._sync_doris_pair: 创建镜像工单失败 pair=%s kept_count=%s",
+            pair.id, len(kept),
+        )
+        for table, target_table, sql, src_sql, note in kept:
+            DdlSyncHistory.objects.create(
+                pair=pair,
+                source_workflow=instance,
+                table_name=table or "(未识别)",
+                ddl_text=src_sql,
+                transformed_ddl_text=sql,
+                sync_status="failed",
+                error_message="创建镜像工单失败: %s" % e,
+                finished_at=timezone.now(),
+            )
+        return
+
+    # 3. 写 syncing history (转换说明只进日志, 不污染 error_message —— D25 语义)
+    for table, target_table, sql, src_sql, note in kept:
+        DdlSyncHistory.objects.create(
+            pair=pair,
+            source_workflow=instance,
+            target_workflow=target_workflow,
+            table_name=table or "(未识别)",
+            ddl_text=src_sql,
+            transformed_ddl_text=sql,
+            sync_status="syncing",
+        )
+        if note:
+            logger.info(
+                "ddl_sync._sync_doris_pair: 语句转换说明 pair=%s %s -> %s: %s",
+                pair.id, table, target_table, note,
+            )
+    logger.info(
+        "ddl_sync._sync_doris_pair: 镜像工单创建成功 pair=%s kept=%s skipped=%s target_wf=%s",
+        pair.id, len(kept), len(skipped), target_workflow.id,
+    )
+
+
 # ===== 创建镜像工单 =====
 
 @transaction.atomic
@@ -312,6 +767,17 @@ def create_target_workflow(source_workflow: SqlWorkflow, pair: DdlSyncPair, tran
         )
     target_group = pair.target_group  # ResourceGroup object
 
+    ## CUSTOM-MODIFIED: Doris 目标库强制禁用 gh-ost @ 2026-11-20 @ mavis
+    ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.3
+    ## 根因: 镜像工单原本从源工单继承 enable_gh_ost —— 但 gh-ost 是 **MySQL 专用**工具
+    ##       (依赖 mysqlbinlog / InnoDB 在线 DDL), 在 Doris 上跑必然失败
+    ##       (Doris 是 MPP 引擎, 有自己的 schema change 机制)
+    ## 修法: Doris 目标库一律 enable_gh_ost=False
+    enable_gh_ost = (
+        False if _is_doris_pair(pair)
+        else getattr(source_workflow, "enable_gh_ost", False)
+    )
+
     target_workflow = SqlWorkflow.objects.create(
         workflow_name=f"[镜像] {source_workflow.workflow_name}",
         group_id=target_group.group_id,           # D22: 改走历史库组
@@ -333,7 +799,7 @@ def create_target_workflow(source_workflow: SqlWorkflow, pair: DdlSyncPair, tran
         ## 修法: 复制 enable_gh_ost + gh_ost_mode 字段
         ##       配合 views.py:640-660 lazy auto-enable 逻辑 (enable_gh_ost=True + review_pass + 无 task → 自动 _enable_ghost_for_workflow)
         ##       下次业务方打开镜像工单详情页时自动创建 DdlGhostTask, detail.html 显示进度面板, 不再显示"启用 gh-ost"按钮
-        enable_gh_ost=getattr(source_workflow, "enable_gh_ost", False),
+        enable_gh_ost=enable_gh_ost,
         gh_ost_mode=getattr(source_workflow, "gh_ost_mode", "smart") or "smart",
     )
     # OneToOne 关联 sql_content (W1-D3 §5.1 实战补, 不建会报 DoesNotExist)
@@ -459,14 +925,24 @@ def workflow_passed_handler(sender, instance, created, **kwargs):
         )
         if not pairs.exists():
             return
+        pairs = list(pairs)
+
+        ## CUSTOM-MODIFIED: Doris 目标库对走新分支 @ 2026-11-20 @ mavis
+        ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.3
+        ## MySQL 目标: 原有逻辑 (所有 ALTER 都同步) —— **一行不改**
+        ## Doris 目标: 新分支 (只放行 ADD COLUMN / DELETE, 且要做表名映射 + 语法转换)
+        doris_pairs = [p for p in pairs if _is_doris_pair(p)]
+        mysql_pairs = [p for p in pairs if not _is_doris_pair(p)]
 
         # 4. CUSTOM-MODIFIED: 9/17 DDL-Sync-Bug-A 提取所有 ALTER (不只第一个) @ 2026-09-17 @ mavis
         # 关联: docs/changelogs/2026-09-17_ddl-sync-multi-alter-mixed-blacklist.md
         # 老逻辑: table_name = _extract_table_name(sql_content) 只返第一个 ALTER
         # 新逻辑: 扫所有 ALTER, 每个独立判定白/黑名单
-        all_alters = _extract_all_alters(sql_content)
-        if not all_alters:
-            return  # 没 ALTER, 不触发 (Phase 2 加 CREATE/DROP/RENAME)
+        all_alters = _extract_all_alters(sql_content) if mysql_pairs else []
+        # ★ Doris 分支: 只认 ADD COLUMN / DELETE (其它语句 skipped + 写明原因)
+        doris_statements = _extract_doris_statements(sql_content) if doris_pairs else []
+        if not all_alters and not doris_statements:
+            return  # 没 ALTER / 没可同步语句, 不触发 (Phase 2 加 CREATE/DROP/RENAME)
 
         ## CUSTOM-MODIFIED: DBA-bug 51 第 2+3 层 · 幂等 + 并发串行 @ 2026-10-28 @ mavis
         ## 关联: docs/changelogs/2026-10-28_dba-bug-51-duplicate-mirror-workflow.md
@@ -531,6 +1007,13 @@ def workflow_passed_handler(sender, instance, created, **kwargs):
                         "src_wf=%s pair=%s",
                         instance.pk, pair.id,
                     )
+                    continue
+
+                ## ★ CUSTOM-MODIFIED: Doris 目标库走新分支 @ 2026-11-20 @ mavis
+                ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.3
+                ## (只放行 ADD COLUMN / DELETE; 目标表名要映射; SQL 要转 Doris 语法)
+                if _is_doris_pair(pair):
+                    _sync_doris_pair(instance, pair, doris_statements)
                     continue
 
                 kept_alters = []       # 通过 _should_sync 的 ALTER

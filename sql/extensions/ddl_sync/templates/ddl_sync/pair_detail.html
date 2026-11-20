@@ -189,6 +189,15 @@
             <span class="text-danger">⚠ D22 升级前的老库对, 镜像工单当前走 source_workflow.group_id (业务组), 违反设计, 需手动配</span>
           {% endif %}
         </span></div>
+        {# CUSTOM-MODIFIED: Doris 目标库映射信息 @ 2026-11-20 @ mavis #}
+        {# 关联: docs/designs/2026-11-20_doris-sync-design.md §5.2 #}
+        {% if pair.target_instance.db_type == "doris" %}
+        <div class="full"><label>Doris 表名映射</label><span>
+          库简称 <code>{{ pair.target_table_prefix|default:"未配" }}</code>
+          · 后缀候选 <code>{{ pair.target_table_suffixes|default:"df,di" }}</code>
+          <span class="text-muted">(目标表名 = ods_&lt;简称&gt;_&lt;源表名&gt;_&lt;后缀&gt;, 取目标库里真实存在的那一个)</span>
+        </span></div>
+        {% endif %}
       </div>
     </div>
   </div>

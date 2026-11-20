@@ -86,6 +86,23 @@ class DdlSyncPair(models.Model):
         help_text="R1 改默认 blacklist (业务库 1589 张表全要同步, DBA 显式排除更省事)",
     )
 
+    ## CUSTOM-MODIFIED: Doris 目标库表名映射 @ 2026-11-20 @ mavis
+    ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.2
+    ## 业务: Doris 的 ODS 表名跟 MySQL 源表名**完全不一样** ——
+    ##   ods_<库简称>_<源表名>_<后缀>, 如 ods_accard_accesscard_account_label_df
+    ##   而库简称**不是**从源库名推得出来的 (agcy -> hly_etc_agency), 必须显式配。
+    ## 生产实测 (ods 库 334 张表全量核对): 100% 可解析、100% 反查命中源表、
+    ##   源表 -> Doris 表严格 1:1 (每张源表只对应 _df 或 _di 其中一个)。
+    ## 这两个字段**只对 Doris 目标库生效**, MySQL 目标留空即可 (行为不变)。
+    target_table_prefix = models.CharField(
+        _("Doris 库简称"), max_length=32, blank=True, default="",
+        help_text="Doris 目标库时必填: 源库在 Doris 的简称, 如 accard 对应 hly_accesscard。非机械推导, 需显式配置",
+    )
+    target_table_suffixes = models.CharField(
+        _("Doris 表名后缀候选"), max_length=64, blank=True, default="df,di",
+        help_text="Doris 目标库时用: 候选后缀集合, 逗号分隔。算法是**挑真实存在的那一个** (ods 库实测源表与 Doris 表严格 1:1), 不是每个都同步",
+    )
+
     enabled = models.BooleanField(_("启用"), default=True, help_text="软删, 禁用不影响历史数据")
 
     # R3 Phase 2 加: 业务库新增表"待确认" 暂存
@@ -138,6 +155,15 @@ class DdlSyncTable(models.Model):
     sync_type = models.CharField(
         _("同步类型"), max_length=16, choices=SYNC_TYPE_CHOICES, default="whitelist",
         help_text="区分白/黑名单 (跟 pair.sync_mode 配合, R2 加)",
+    )
+
+    ## CUSTOM-MODIFIED: Doris 表级覆盖 @ 2026-11-20 @ mavis
+    ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.2
+    ## 表名规则推不出来时的兜底: 直接指定这张表对应的 Doris 表名, 跳过
+    ## ods_<简称>_<表名>_<后缀> 规则推导。留空 = 走规则。
+    target_table_name = models.CharField(
+        _("目标库表名(覆盖)"), max_length=128, blank=True, default="",
+        help_text="Doris 目标库时可选: 直接指定这张表对应的 Doris 表名, 不走 ods_<简称>_<表名>_<后缀> 规则。留空 = 走规则",
     )
 
     transform_rule = models.JSONField(

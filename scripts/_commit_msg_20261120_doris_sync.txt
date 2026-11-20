@@ -1,0 +1,27 @@
+feat(sql): DDL 跨库同步增加 Doris 目标库支持（ADD COLUMN / DELETE）
+
+业务侧需求：MySQL 业务库过审后的改动要自动同步到 Doris 的 ODS 库。
+本期只放行两类语句：ALTER TABLE ... ADD COLUMN 与 DELETE FROM ...
+
+实现要点：
+- 数据模型加 3 个字段（DdlSyncPair.target_table_prefix / target_table_suffixes、
+  DdlSyncTable.target_table_name）+ migration 0005
+  Doris 表名是 ods_<库简称>_<源表名>_<后缀>，库简称非机械推导（agcy -> hly_etc_agency），
+  必须显式配；后缀字段语义是候选集，算法取真实存在的那张（生产 ods 库实测严格 1:1）
+- sync_trigger 加 Doris 分支：只放行 ADD COLUMN / DELETE，其余语句 skipped 并写明原因；
+  剥 MySQL 专有子句（ALGORITHM/LOCK/ENGINE/ROW_FORMAT/CHARSET/COLLATE/FIRST 等）与 DELETE 的 LIMIT；
+  索引类语句跳过（Doris 建的是 inverted index，与 MySQL B-tree 语义不同）
+- Doris 目标强制 enable_gh_ost=False（gh-ost 是 MySQL 专用工具，在 Doris 上必炸）
+- MySQL -> MySQL 路径零改动，现有 19 个生产库对不受影响
+
+验证（134 dev 真跑，生产未触碰）：
+- 单测 43 项新增；全仓回归 539 passed / 7 failed（7 个为钉钉 OA 线既有夹具 FK 1452 bug，
+  与本次无关；基线 496 passed / 7 failed）
+- 端到端演练 U1~U10 共 59 项断言全部通过：走真实 post_save signal 建镜像工单，
+  再用平台自己的 DorisEngine.execute_check（审核层）+ execute_workflow（执行层）在 Doris 上真跑，
+  落地核对 3->6 列、5->3 行
+- A/B 对照（只换 sync_trigger.py 一个文件，修复前 = git c61ce0d）：
+  修复前 12/45，Doris 侧零变化；修复后 59/59
+- 演练用的库对临时切到 Doris 目标，演练后原样恢复（恢复校验 PASS）
+
+CHANGELOG: docs/changelogs/2026-11-20_doris-sync-doris-target.md

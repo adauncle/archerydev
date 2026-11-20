@@ -1,0 +1,622 @@
+{
+  "tag": "new",
+  "do_exec": true,
+  "results": {
+    "U1": {
+      "sql": "ALTER TABLE accesscard_groupuser ADD COLUMN sync_probe_col INT NULL COMMENT '同步演练'",
+      "table": "accesscard_groupuser",
+      "expect": "kept",
+      "desc": "ADD COLUMN 裸 + COMMENT",
+      "rows": [
+        {
+          "table_name": "accesscard_groupuser",
+          "sync_status": "syncing",
+          "error_message": "",
+          "transformed": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN sync_probe_col INT NULL COMMENT '同步演练';",
+          "target_wf": 10088
+        }
+      ],
+      "mirror_sql": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN sync_probe_col INT NULL COMMENT '同步演练';",
+      "mirror_id": 10088,
+      "mirror_enable_gh_ost": false,
+      "src_enable_gh_ost": true
+    },
+    "U2": {
+      "sql": "ALTER TABLE accesscard_groupuser ADD COLUMN u2_col INT, ALGORITHM=INPLACE, LOCK=NONE",
+      "table": "accesscard_groupuser",
+      "expect": "kept",
+      "desc": "MySQL 专有子句要剥掉",
+      "rows": [
+        {
+          "table_name": "accesscard_groupuser",
+          "sync_status": "syncing",
+          "error_message": "",
+          "transformed": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN u2_col INT;",
+          "target_wf": 10090
+        }
+      ],
+      "mirror_sql": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN u2_col INT;",
+      "mirror_id": 10090,
+      "mirror_enable_gh_ost": false,
+      "src_enable_gh_ost": false
+    },
+    "U3": {
+      "sql": "ALTER TABLE accesscard_groupuser ADD COLUMN u3_col INT FIRST",
+      "table": "accesscard_groupuser",
+      "expect": "kept",
+      "desc": "FIRST 要剥掉 (Doris 不支持值列放首位)",
+      "rows": [
+        {
+          "table_name": "accesscard_groupuser",
+          "sync_status": "syncing",
+          "error_message": "",
+          "transformed": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN u3_col INT;",
+          "target_wf": 10092
+        }
+      ],
+      "mirror_sql": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN u3_col INT;",
+      "mirror_id": 10092,
+      "mirror_enable_gh_ost": false,
+      "src_enable_gh_ost": false
+    },
+    "U4": {
+      "sql": "DELETE FROM accesscard_groupuser WHERE id = 3",
+      "table": "accesscard_groupuser",
+      "expect": "kept",
+      "desc": "DELETE 要同步",
+      "rows": [
+        {
+          "table_name": "accesscard_groupuser",
+          "sync_status": "syncing",
+          "error_message": "",
+          "transformed": "DELETE FROM `ods_accard_accesscard_groupuser_df` WHERE id = 3;",
+          "target_wf": 10094
+        }
+      ],
+      "mirror_sql": "DELETE FROM `ods_accard_accesscard_groupuser_df` WHERE id = 3;",
+      "mirror_id": 10094,
+      "mirror_enable_gh_ost": false,
+      "src_enable_gh_ost": true
+    },
+    "U5": {
+      "sql": "DELETE FROM accesscard_groupuser WHERE id = 5 LIMIT 1",
+      "table": "accesscard_groupuser",
+      "expect": "kept",
+      "desc": "LIMIT 要剥掉",
+      "rows": [
+        {
+          "table_name": "accesscard_groupuser",
+          "sync_status": "syncing",
+          "error_message": "",
+          "transformed": "DELETE FROM `ods_accard_accesscard_groupuser_df` WHERE id = 5;",
+          "target_wf": 10096
+        }
+      ],
+      "mirror_sql": "DELETE FROM `ods_accard_accesscard_groupuser_df` WHERE id = 5;",
+      "mirror_id": 10096,
+      "mirror_enable_gh_ost": false,
+      "src_enable_gh_ost": false
+    },
+    "U6": {
+      "sql": "ALTER TABLE accesscard_black_detail ADD COLUMN u6_col INT",
+      "table": "accesscard_black_detail",
+      "expect": "skipped",
+      "desc": "Doris 无对应表 -> skipped",
+      "rows": [
+        {
+          "table_name": "accesscard_black_detail",
+          "sync_status": "skipped",
+          "error_message": "Doris 目标库 ods 无对应表 (候选: ods_accard_accesscard_black_detail_df, ods_accard_accesscard_black_detail_di)",
+          "transformed": "",
+          "target_wf": null
+        }
+      ],
+      "mirror_sql": "",
+      "mirror_id": null,
+      "mirror_enable_gh_ost": null,
+      "src_enable_gh_ost": false
+    },
+    "U7": {
+      "sql": "ALTER TABLE accesscard_test_diff ADD COLUMN u7_col INT",
+      "table": "accesscard_test_diff",
+      "expect": "skipped",
+      "desc": "黑名单表 -> skipped",
+      "rows": [
+        {
+          "table_name": "accesscard_test_diff",
+          "sync_status": "skipped",
+          "error_message": "白/黑名单不匹配 (orphan)",
+          "transformed": "",
+          "target_wf": null
+        }
+      ],
+      "mirror_sql": "",
+      "mirror_id": null,
+      "mirror_enable_gh_ost": null,
+      "src_enable_gh_ost": false
+    },
+    "U8": {
+      "sql": "CREATE INDEX idx_u8 ON accesscard_groupuser (group_id)",
+      "table": "accesscard_groupuser",
+      "expect": "skipped",
+      "desc": "索引语义不同 -> skipped",
+      "rows": [
+        {
+          "table_name": "accesscard_groupuser",
+          "sync_status": "skipped",
+          "error_message": "Doris 的 CREATE INDEX 建的是 inverted index, 与 MySQL B-tree 索引语义不同, 已跳过",
+          "transformed": "",
+          "target_wf": null
+        }
+      ],
+      "mirror_sql": "",
+      "mirror_id": null,
+      "mirror_enable_gh_ost": null,
+      "src_enable_gh_ost": false
+    },
+    "U9": {
+      "sql": "ALTER TABLE accesscard_account ADD COLUMN u9_col INT",
+      "table": "accesscard_account",
+      "expect": "kept",
+      "desc": "后缀消歧: 只有 _di 存在 -> 选 _di",
+      "rows": [
+        {
+          "table_name": "accesscard_account",
+          "sync_status": "syncing",
+          "error_message": "",
+          "transformed": "ALTER TABLE `ods_accard_accesscard_account_di` ADD COLUMN u9_col INT;",
+          "target_wf": 10101
+        }
+      ],
+      "mirror_sql": "ALTER TABLE `ods_accard_accesscard_account_di` ADD COLUMN u9_col INT;",
+      "mirror_id": 10101,
+      "mirror_enable_gh_ost": false,
+      "src_enable_gh_ost": false
+    },
+    "U10": {
+      "sql": "ALTER TABLE accesscard_black_detail ADD COLUMN u10_col INT",
+      "table": "accesscard_black_detail",
+      "expect": "kept",
+      "desc": "表级覆盖指定目标表名",
+      "rows": [
+        {
+          "table_name": "accesscard_black_detail",
+          "sync_status": "syncing",
+          "error_message": "",
+          "transformed": "ALTER TABLE `ods_accard_accesscard_account_di` ADD COLUMN u10_col INT;",
+          "target_wf": 10103
+        }
+      ],
+      "mirror_sql": "ALTER TABLE `ods_accard_accesscard_account_di` ADD COLUMN u10_col INT;",
+      "mirror_id": 10103,
+      "mirror_enable_gh_ost": false,
+      "src_enable_gh_ost": false
+    }
+  },
+  "exec": {
+    "U1": {
+      "error": "",
+      "rows": [
+        {
+          "sql": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN sync_probe_col INT NULL COMMENT '同步演练';",
+          "errlevel": 0,
+          "stagestatus": "Execute Successfully",
+          "errormessage": "None",
+          "affected_rows": 0
+        }
+      ]
+    },
+    "U2": {
+      "error": "",
+      "rows": [
+        {
+          "sql": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN u2_col INT;",
+          "errlevel": 0,
+          "stagestatus": "Execute Successfully",
+          "errormessage": "None",
+          "affected_rows": 0
+        }
+      ]
+    },
+    "U3": {
+      "error": "",
+      "rows": [
+        {
+          "sql": "ALTER TABLE `ods_accard_accesscard_groupuser_df` ADD COLUMN u3_col INT;",
+          "errlevel": 0,
+          "stagestatus": "Execute Successfully",
+          "errormessage": "None",
+          "affected_rows": 0
+        }
+      ]
+    },
+    "U4": {
+      "error": "",
+      "rows": [
+        {
+          "sql": "DELETE FROM `ods_accard_accesscard_groupuser_df` WHERE id = 3;",
+          "errlevel": 0,
+          "stagestatus": "Execute Successfully",
+          "errormessage": "None",
+          "affected_rows": 1
+        }
+      ]
+    },
+    "U5": {
+      "error": "",
+      "rows": [
+        {
+          "sql": "DELETE FROM `ods_accard_accesscard_groupuser_df` WHERE id = 5;",
+          "errlevel": 0,
+          "stagestatus": "Execute Successfully",
+          "errormessage": "None",
+          "affected_rows": 1
+        }
+      ]
+    },
+    "U9": {
+      "error": "",
+      "rows": [
+        {
+          "sql": "ALTER TABLE `ods_accard_accesscard_account_di` ADD COLUMN u9_col INT;",
+          "errlevel": 0,
+          "stagestatus": "Execute Successfully",
+          "errormessage": "None",
+          "affected_rows": 0
+        }
+      ]
+    },
+    "U10": {
+      "error": "",
+      "rows": [
+        {
+          "sql": "ALTER TABLE `ods_accard_accesscard_account_di` ADD COLUMN u10_col INT;",
+          "errlevel": 0,
+          "stagestatus": "Execute Successfully",
+          "errormessage": "None",
+          "affected_rows": 0
+        }
+      ]
+    }
+  },
+  "checks": [
+    {
+      "case": "U1-kept",
+      "ok": true,
+      "msg": "U1 生成了镜像工单"
+    },
+    {
+      "case": "U1-status",
+      "ok": true,
+      "msg": "U1 history 状态 = ['syncing']"
+    },
+    {
+      "case": "U2-kept",
+      "ok": true,
+      "msg": "U2 生成了镜像工单"
+    },
+    {
+      "case": "U2-status",
+      "ok": true,
+      "msg": "U2 history 状态 = ['syncing']"
+    },
+    {
+      "case": "U3-kept",
+      "ok": true,
+      "msg": "U3 生成了镜像工单"
+    },
+    {
+      "case": "U3-status",
+      "ok": true,
+      "msg": "U3 history 状态 = ['syncing']"
+    },
+    {
+      "case": "U4-kept",
+      "ok": true,
+      "msg": "U4 生成了镜像工单"
+    },
+    {
+      "case": "U4-status",
+      "ok": true,
+      "msg": "U4 history 状态 = ['syncing']"
+    },
+    {
+      "case": "U5-kept",
+      "ok": true,
+      "msg": "U5 生成了镜像工单"
+    },
+    {
+      "case": "U5-status",
+      "ok": true,
+      "msg": "U5 history 状态 = ['syncing']"
+    },
+    {
+      "case": "U9-kept",
+      "ok": true,
+      "msg": "U9 生成了镜像工单"
+    },
+    {
+      "case": "U9-status",
+      "ok": true,
+      "msg": "U9 history 状态 = ['syncing']"
+    },
+    {
+      "case": "U10-kept",
+      "ok": true,
+      "msg": "U10 生成了镜像工单"
+    },
+    {
+      "case": "U10-status",
+      "ok": true,
+      "msg": "U10 history 状态 = ['syncing']"
+    },
+    {
+      "case": "U1-map",
+      "ok": true,
+      "msg": "U1 表名映射到 ods_accard_accesscard_groupuser_df"
+    },
+    {
+      "case": "U1-keep-comment",
+      "ok": true,
+      "msg": "U1 COMMENT 保留"
+    },
+    {
+      "case": "U2-strip",
+      "ok": true,
+      "msg": "U2 ALGORITHM/LOCK 已剥离"
+    },
+    {
+      "case": "U2-keep-col",
+      "ok": true,
+      "msg": "U2 列定义保留"
+    },
+    {
+      "case": "U3-strip",
+      "ok": true,
+      "msg": "U3 FIRST 已剥离"
+    },
+    {
+      "case": "U3-keep-col",
+      "ok": true,
+      "msg": "U3 列定义保留"
+    },
+    {
+      "case": "U4-delete",
+      "ok": true,
+      "msg": "U4 DELETE 转成目标表 + 条件保留"
+    },
+    {
+      "case": "U5-strip-limit",
+      "ok": true,
+      "msg": "U5 LIMIT 已剥离"
+    },
+    {
+      "case": "U5-keep-where",
+      "ok": true,
+      "msg": "U5 WHERE 条件保留"
+    },
+    {
+      "case": "U9-suffix",
+      "ok": true,
+      "msg": "U9 后缀消歧选中 ods_accard_accesscard_account_di (候选 df/di, 只有 di 存在)"
+    },
+    {
+      "case": "U10-override",
+      "ok": true,
+      "msg": "U10 表级覆盖生效 -> ods_accard_accesscard_account_di"
+    },
+    {
+      "case": "U6-nosync",
+      "ok": true,
+      "msg": "U6 没生成镜像工单"
+    },
+    {
+      "case": "U6-skipped",
+      "ok": true,
+      "msg": "U6 history = skipped"
+    },
+    {
+      "case": "U7-nosync",
+      "ok": true,
+      "msg": "U7 没生成镜像工单"
+    },
+    {
+      "case": "U7-skipped",
+      "ok": true,
+      "msg": "U7 history = skipped"
+    },
+    {
+      "case": "U8-nosync",
+      "ok": true,
+      "msg": "U8 没生成镜像工单"
+    },
+    {
+      "case": "U8-skipped",
+      "ok": true,
+      "msg": "U8 history = skipped"
+    },
+    {
+      "case": "U6-reason",
+      "ok": true,
+      "msg": "U6 原因写明「Doris 无对应表」"
+    },
+    {
+      "case": "U7-reason",
+      "ok": true,
+      "msg": "U7 原因写明「白/黑名单不匹配」"
+    },
+    {
+      "case": "U8-reason",
+      "ok": true,
+      "msg": "U8 原因写明「inverted index」"
+    },
+    {
+      "case": "U8-table",
+      "ok": true,
+      "msg": "U8 history 记了表名 (accesscard_groupuser)"
+    },
+    {
+      "case": "U1-ghost-off",
+      "ok": true,
+      "msg": "U1 源工单 enable_gh_ost=True -> 镜像工单强制 False"
+    },
+    {
+      "case": "U4-ghost-off",
+      "ok": true,
+      "msg": "U4 源工单 enable_gh_ost=True -> 镜像工单强制 False"
+    },
+    {
+      "case": "U1-check",
+      "ok": true,
+      "msg": "U1 审核层通过 (error_count=0 warning=0)"
+    },
+    {
+      "case": "U1-exec",
+      "ok": true,
+      "msg": "U1 执行成功"
+    },
+    {
+      "case": "U2-check",
+      "ok": true,
+      "msg": "U2 审核层通过 (error_count=0 warning=0)"
+    },
+    {
+      "case": "U2-exec",
+      "ok": true,
+      "msg": "U2 执行成功"
+    },
+    {
+      "case": "U3-check",
+      "ok": true,
+      "msg": "U3 审核层通过 (error_count=0 warning=0)"
+    },
+    {
+      "case": "U3-exec",
+      "ok": true,
+      "msg": "U3 执行成功"
+    },
+    {
+      "case": "U4-check",
+      "ok": true,
+      "msg": "U4 审核层通过 (error_count=0 warning=0)"
+    },
+    {
+      "case": "U4-exec",
+      "ok": true,
+      "msg": "U4 执行成功"
+    },
+    {
+      "case": "U5-check",
+      "ok": true,
+      "msg": "U5 审核层通过 (error_count=0 warning=0)"
+    },
+    {
+      "case": "U5-exec",
+      "ok": true,
+      "msg": "U5 执行成功"
+    },
+    {
+      "case": "U9-check",
+      "ok": true,
+      "msg": "U9 审核层通过 (error_count=0 warning=0)"
+    },
+    {
+      "case": "U9-exec",
+      "ok": true,
+      "msg": "U9 执行成功"
+    },
+    {
+      "case": "U10-check",
+      "ok": true,
+      "msg": "U10 审核层通过 (error_count=0 warning=0)"
+    },
+    {
+      "case": "U10-exec",
+      "ok": true,
+      "msg": "U10 执行成功"
+    },
+    {
+      "case": "V1-col",
+      "ok": true,
+      "msg": "U1 新列 sync_probe_col 已落到 Doris"
+    },
+    {
+      "case": "V2-col",
+      "ok": true,
+      "msg": "U2 新列 u2_col 已落到 Doris"
+    },
+    {
+      "case": "V3-col",
+      "ok": true,
+      "msg": "U3 新列 u3_col 已落到 Doris"
+    },
+    {
+      "case": "V4-del",
+      "ok": true,
+      "msg": "U4+U5 删掉 2 行 (5 -> 3)"
+    },
+    {
+      "case": "V5-del",
+      "ok": true,
+      "msg": "U4/U5 指定行 id=3,5 确实被删"
+    },
+    {
+      "case": "V9-col",
+      "ok": true,
+      "msg": "U9 新列 u9_col 已落到 ods_accard_accesscard_account_di"
+    },
+    {
+      "case": "V10-col",
+      "ok": true,
+      "msg": "U10 新列 u10_col 已落到 ods_accard_accesscard_account_di"
+    },
+    {
+      "case": "V6-nosync-col",
+      "ok": true,
+      "msg": "U6/U7/U8 跳过 -> Doris 上没有任何 u6_col/u7_col 痕迹"
+    }
+  ],
+  "doris_before": {
+    "ods_accard_accesscard_groupuser_df": {
+      "cols": [
+        "id",
+        "group_id",
+        "user_id"
+      ],
+      "rows": 5
+    },
+    "ods_accard_accesscard_account_di": {
+      "cols": [
+        "id",
+        "username",
+        "card_no",
+        "created_at"
+      ],
+      "rows": 3
+    }
+  },
+  "doris_after": {
+    "ods_accard_accesscard_groupuser_df": {
+      "cols": [
+        "id",
+        "group_id",
+        "user_id",
+        "sync_probe_col",
+        "u2_col",
+        "u3_col"
+      ],
+      "rows": 3
+    },
+    "ods_accard_accesscard_account_di": {
+      "cols": [
+        "id",
+        "username",
+        "card_no",
+        "created_at",
+        "u9_col",
+        "u10_col"
+      ],
+      "rows": 3
+    }
+  }
+}

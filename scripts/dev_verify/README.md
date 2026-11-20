@@ -362,6 +362,35 @@ python scripts/_ssh.py 134 "cd /opt/archery/prod && venv/bin/python /tmp/_doris_
 | `_doris_cap_probe.py` | 能力矩阵：ADD COLUMN（裸/COMMENT/AFTER/FIRST/专有子句）+ 索引 + 列操作 |
 | `_doris_cap_probe2.py` | 补测：`DELETE + LIMIT` 语义 / `DROP COLUMN` / DUPLICATE 表 DELETE+ADD COLUMN |
 
+## Phase 1 演练脚本（实现落地后的端到端验证）
+
+> 上面 4 个是**设计阶段**的只读实测脚本；下面这组是 **Phase 1 实现落地后**的演练脚本，
+> 放在 `scripts/` 顶层（与既有的 `scripts/_w3_ddlsync_e2e_drill.py` 同款）。
+> 记录：`docs/reports/2026-11-20_doris-sync-drill-report.md`
+
+```bash
+# 1) 部署校验（md5 双向 + 迁移状态 + 服务状态）
+python scripts/_doris_p1e_check.py
+
+# 2) 端到端演练 U1~U10（真跑：平台审核层 + 执行层 + Doris 落地核对）
+python scripts/_deploy.py "G:\...\scripts\_doris_p1e_drill.py" "/tmp/_doris_p1e_drill.py" 172.20.2.134
+python scripts/_ssh.py 134 "cd /opt/archery/prod && cat /tmp/_doris_p1e_drill.py | \
+  DRILL_TAG=new DRILL_EXEC=1 PYTHONIOENCODING=utf-8 venv/bin/python manage.py shell"
+
+# 3) A/B 对照：抽出修复前版本换上去再跑一遍（跑完必须换回新版并校验 md5）
+python scripts/_extract_old_sync_trigger.py
+```
+
+| 文件 | 作用 |
+|------|------|
+| `_doris_p1e_drill.py` | **主演练**：U1~U10 + 59 项断言 + Doris 真跑 + 落地核对 + 库对自动恢复 |
+| `_doris_p1e_ui.py` | **UI 冒烟**：库对新建/编辑/详情页实访（新增 Doris 字段必须真的渲染出来）|
+| `_doris_p1e_check.py` | 134 dev 部署 md5 双向校验 + 迁移状态 + 服务状态 |
+| `_doris_p1e_probe.py` | 134 dev 现状探查（实例 / 库对 / 源表 / Doris 表清单） |
+| `_doris_p1e_schema.py` | 取源表结构（造 Doris 靶表用） |
+| `_extract_old_sync_trigger.py` | 抽出修复前版本（`git show c61ce0d:...`）供 A/B 部署 |
+| `_fetch_drill_evidence.py` | 拉演练日志 / JSON 报告回本地存档 |
+
 ## 实测结论摘要（设计稿 §2 / §5.4 的证据来源）
 
 - Doris **4.0.8-rc02**，生产 FE `.203/.192/.193:9030`，134 dev 本地 `.134:9030`（同版本）
