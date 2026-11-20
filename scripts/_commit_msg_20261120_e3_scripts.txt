@@ -1,0 +1,16 @@
+chore(sql): 补 Phase 2-E3 生产上线与验证脚本
+
+110 prod Doris 试点库对上线的可复用脚本, 全部先校验后写入:
+
+- _doris_p2_e3_preflight.py  上线前只读核查(9 项前置条件)
+- _doris_p2_e3_create.py     建库对三段式(P1 只读校验 / P2 单事务写入 / P3 落库后复核)
+                             Doris 目标表命中率直接调线上 sync_trigger 的函数算,
+                             不另写一套推导 —— 校验用的规则和执行时用的规则是同一份代码
+- _doris_p2_e3_verify.py     上线后最终验证(硬编码上线前基线逐字段比对 + 页面渲染)
+- _doris_p2_e3_http.sh       真实 HTTP 打运行中的 gunicorn(会话 cookie 落盘用完 shred)
+- _doris_p2_e3_migrate.sh    定向应用 migration 0006(只动 ddl_sync app)
+- _doris_p2_e3_auditfix.py   审计日志 detail schema 单行订正(不删行)
+
+注: 110 prod 部署的是 upstream v1.14.0 原始迁移文件, fork 的 sql/migrations/0001/0003/0005
+与 ddl_gh_ost/migrations/0007 只在 134 dev => 110 prod 上 makemigrations --check 是既有漂移,
+不能跑全量 manage.py migrate, 只能定向 migrate ddl_sync。
