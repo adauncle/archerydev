@@ -365,9 +365,10 @@ python scripts/_ssh.py 134 "cd /opt/archery/prod && venv/bin/python /tmp/_doris_
 ## 实测结论摘要（设计稿 §2 / §5.4 的证据来源）
 
 - Doris **4.0.8-rc02**，生产 FE `.203/.192/.193:9030`，134 dev 本地 `.134:9030`（同版本）
-- 表名规则：`ods_<库简称>_<源表名>_df` / `_di`；336 张 ods 表中段 **100% 命中**源表名
+- 表名规则：`ods_<库简称>_<源表名>_df` / `_di`；生产 `ods` 库 334 张表 **100% 可解析、100% 反查命中源表**
+- 生产 `ods` 库内**严格 1:1**（源表 → Doris 表 张数分布 = {1: 334}，同一源表没有 `_df`+`_di` 两份）
 - 库简称**非机械推导**（`agcy` → `hly_etc_agency`）→ 走库对级配置
-- MySQL `hly_*` 源表 1664 张，**只有 306 张（18.4%）**在 Doris 有对应 → 「目标不存在」是常态，要跳过不是报错
+- MySQL `hly_*` 源表 1664 张，**只有 334 张（20.1%）**在 `ods` 库有对应 → 「目标不存在」是常态，要跳过不是报错
 - `ADD COLUMN ... FIRST` **被 Doris 拒**（`Can't add value column as First column`）→ 转换时剥离
 - `ALGORITHM/LOCK/ENGINE/ROW_FORMAT/CHARSET` **全是语法错** → 转换时剥离
 - `ADD INDEX` / `CREATE INDEX` 语法能过，但建的是 **inverted index**（≠ MySQL B-tree）→ 不同步

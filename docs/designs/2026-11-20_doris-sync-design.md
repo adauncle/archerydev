@@ -10,11 +10,12 @@
 ## 1. 一句话方案
 
 在现有跨库同步链路上加一条 **Doris 分支**：识别 `ADD COLUMN` / `DELETE` 两类语句 → 按
-`ods_<库简称>_<源表名>_<后缀>` 规则映射出 Doris 目标表 → 转成 Doris 能吃的语法 → 生成镜像工单。
+`ods_<库简称>_<源表名>_<df|di>` 规则映射出 Doris 目标表 → 转成 Doris 能吃的语法 → 生成镜像工单。
 
 **边界**：① 现有 MySQL → MySQL 同步路径**一行不改**（Doris 只在目标实例 `db_type=doris` 时启用）；
-② Doris 侧只放行 `ADD COLUMN` 与 `DELETE`，其余语句一律跳过并写明原因；
-③ 本设计不碰生产库数据，生产库对在 Phase 2 单独授权。
+② Doris 侧**只同步 `ods` 这一个库**，目标表与源表**严格 1:1**（一个源表在 `ods` 库里只对应一张表）；
+③ Doris 侧只放行 `ADD COLUMN` 与 `DELETE`，其余语句一律跳过并写明原因；
+④ 本设计不碰生产库数据，生产库对在 Phase 2 单独授权。
 
 ## 2. 现状（生产实测，2026-11-20）
 
@@ -52,12 +53,23 @@ ods_<源库简称>_<源表名>_di    ← 增量表
 
 > `agcy` → `hly_etc_agency` 是典型反例（库名去掉 `hly_` 再缩写推不出来），所以简称走配置不走推导。
 
-**映射覆盖率**：336 张 ods 表的「中段」**100% 命中** MySQL 源表名（0 未命中）。
-反向看，MySQL `hly_*` 源表共 1664 张，**只有 306 张（18.4%）**在 Doris 有对应表 ——
+**映射覆盖率（生产 `ods` 库，334 张表全量核对）**：
+
+| 口径 | 结果 |
+|---|---|
+| `ods` 库表数 | 334 |
+| 可解析为 `ods_<简称>_<表名>_<df\|di>` | **334 / 334（100%）** |
+| 反查命中源表（简称→源库 + 中段） | **334 / 334（100%，0 漏）** |
+| **源表 → ods 表 张数分布** | **{1: 334} —— 严格 1:1** |
+| 同一源表同时有 `_df` + `_di` 两份 | **0 个** |
+| 后缀分布 | `_df` 188 张 / `_di` 146 张（每张表只带**一个**后缀，二选一） |
+
+反向看，MySQL `hly_*` 源表共 1664 张，**只有 334 张（20.1%）**在 `ods` 库有对应表 ——
 即 Doris 只覆盖了一部分表，所以「目标表不存在」是**常态**，必须当作跳过而不是错误。
 
-**一对多**：306 个源表里 304 个是 1:1，2 个是 1:2（`usercenter_organization` → `_df` + `_full`，
-`usercenter_user` → `_di` + `_inc`）。生产主流后缀是 `_df`（189 张）与 `_di`（146 张）。
+> 口径提醒：必须**限定 `ods` 库**并用「简称 → 源库」消歧。反过来只按表名中段匹配会误判出
+> 「一个源表对应 2 张」——那是 `ods_test` 库的重名表造成的假象（`ods_test` 里另有 3 张表），
+> 实际 `ods` 库内是严格 1:1。
 
 ### 2.3 134 dev 演练靶场
 
@@ -66,6 +78,7 @@ ods_<源库简称>_<源表名>_di    ← 增量表
 | Archery 实例 | id=13「doris」，`db_type=doris`，`172.20.2.134:9030`（134 dev 本地 Doris FE） |
 | 版本 | `doris-4.0.8-rc02-bc8ea1bac6d`（与生产同版本） |
 | 库 | `db_test`（6 表）/ `ods`（1 表）/ `db_restore` / `db_restore3`（各 1 表） |
+| 演练目标库 | **`ods`**（与生产同库同名；表名按生产规则命名） |
 | MySQL 源实例 | id=2「测试 MySQL 8.0」`127.0.0.1:3306`，含 `hly_accesscard`（11 表） |
 | 现有库对 | id=1「accesscard 库对 (134 dev 演练)」MySQL → MySQL，白名单 4 张表 |
 
@@ -117,7 +130,7 @@ else:
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `target_table_prefix` | `CharField(32, blank)` | 库简称，如 `accard`。仅 Doris 目标使用 |
-| `target_table_suffixes` | `CharField(64, blank, default="df,di")` | 后缀列表，逗号分隔。默认 `_df` + `_di` |
+| `target_table_suffixes` | `CharField(64, blank, default="df,di")` | **候选后缀集合**，逗号分隔，默认 `df,di`。<br>注意是「候选」不是「都要」——算法是**挑真实存在的那个**（1:1），见 §5.3 步骤 3 |
 
 `DdlSyncTable` 加 1 个字段：
 
@@ -141,9 +154,11 @@ else:
 
 3. 目标表映射 _map_doris_targets(pair, table)
    ├─ 表级覆盖 (DdlSyncTable.target_table_name 非空) → 1 个候选
-   └─ 否则 ods_{prefix}_{table}_{sfx} for sfx in suffixes → N 个候选
+   └─ 否则 ods_{prefix}_{table}_{sfx} for sfx in suffixes   ← 候选集，默认 df,di
       → 连 Doris 查 information_schema.TABLES，只留真实存在的
       → 0 个存在 → skipped（Doris 无对应表，这是常态不是错误）
+      → 1 个存在 → 就是它（生产 ods 库实测严格 1:1）
+      → >1 个存在 → 全取 + 写提示（防御性；生产当前为 0 例）
 
 4. 语句转换   _to_doris_sql(kind, sql, target_table)
    （见 §5.4 能力矩阵）
@@ -152,7 +167,7 @@ else:
    ├─ enable_gh_ost = False        ← Doris 强制禁用 gh-ost（缺口 #4）
    ├─ instance = pair.target_instance
    ├─ group_id = pair.target_group （D22 规则不变）
-   ├─ sql_content = 拼接后的 N 条语句（目标表数 × 语句数）
+   ├─ sql_content = 拼接后的 N 条语句（1:1 下每条源语句对应 1 条 Doris 语句）
    └─ 幂等：沿用 DdlSyncHistory (source_workflow, pair) 去重
 ```
 
@@ -197,10 +212,11 @@ Doris 4.0 实测：**DUPLICATE KEY 表也支持 DELETE 与 ADD COLUMN**（Doris 
 
 ### 6.1 靶子
 
-在 134 dev Doris `db_test` 库建一张与源库白名单表对应的表：
+在 134 dev Doris 的 **`ods` 库**（与生产同库同名）建一张与源库白名单表对应的表，
+表名按生产规则（`ods_<简称>_<源表名>_<后缀>`）命名，保证演练与生产同构：
 
 ```sql
-CREATE TABLE db_test.ods_accard_accesscard_groupuser_df (
+CREATE TABLE ods.ods_accard_accesscard_groupuser_df (
   `id` bigint NOT NULL,
   ...
 ) ENGINE=OLAP
@@ -218,10 +234,10 @@ DISTRIBUTED BY HASH(`id`) BUCKETS 3;
 | source_instance | id=2（测试 MySQL 8.0） |
 | source_db | `hly_accesscard` |
 | target_instance | id=13（doris） |
-| target_db | `db_test` |
+| target_db | `ods`（与生产一致） |
 | target_group | `prod core for 历史库` |
 | target_table_prefix | `accard` |
-| target_table_suffixes | `df,di` |
+| target_table_suffixes | `df,di`（候选集，实际取存在的那个） |
 
 ### 6.2 用例
 
@@ -255,8 +271,9 @@ DISTRIBUTED BY HASH(`id`) BUCKETS 3;
 
 ## 8. 风险与遗留
 
-1. **`_di` 增量表删行 = 抹掉一条历史增量** —— 已按拍板默认同步 `_df` + `_di`；
-   后缀列表做成库对级配置，若某张增量表不宜删，可在库对里去掉 `_di`。
+1. **`_di` 增量表删行 = 抹掉一条历史增量** —— 后缀是「候选集」，算法取真实存在的那张（生产 1:1，
+   一张源表只对应 `_df` 或 `_di` 其中一个）。删哪张就同步哪张：源表是 `_di` 表时，
+   DELETE 同步过去等于抹掉一条历史增量。库对级可配候选集，必要时可收窄。
 2. **DELETE 的 `LIMIT` 语义不对齐** —— 两边都是"任意 n 行"，删掉的行可能不同；
    方案是剥离 `LIMIT` 并在 history 提示，让 DBA 自行判断该用精确条件。
 3. **Doris 的 ADD COLUMN 是异步 schema change** —— DDL 返回成功不代表列立即可查，
