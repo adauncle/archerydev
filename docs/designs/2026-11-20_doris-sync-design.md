@@ -235,6 +235,14 @@ DISTRIBUTED BY HASH(`id`) BUCKETS 3;
 > （脚本自带备份 + 恢复校验，实测恢复校验 PASS）。
 > 详见 `docs/changelogs/2026-11-20_doris-sync-doris-target.md` §4.5。
 >
+> **【2026-11-20 二次修正 —— 生产撞同一约束】** 生产建试点库对时报
+> 「含 业务库实例 和 业务库名 的 DDL 跨库同步库对 已经存在」—— **同一个根因**，
+> 不是偶发。最终解法不是绕开，而是**改模型**：唯一键从 `(source_instance, source_db)`
+> 改到 **`name`（配对名）**，让「一个业务库挂多条路线」成为一等公民。
+> ⇒ 现有 19 个库对**一行不动**，Doris 路线是**新增的独立一条**
+> （配对名 `doris_ods_hly_accesscard`，独立白名单 / 独立 history / 独立镜像工单）。
+> 详见 `docs/changelogs/2026-11-20_doris-sync-multi-target-pair.md`。
+>
 > 字段语义补充：`target_table_suffixes` 是**候选集**（`df,di`），算法是**挑真实存在的那一个**
 > （生产 ods 库实测源表与 Doris 表严格 1:1），不是「每个都同步」；
 > `target_table_prefix` 简称**非机械推导**（`agcy` → `hly_etc_agency`），必须显式配。
@@ -305,6 +313,7 @@ DISTRIBUTED BY HASH(`id`) BUCKETS 3;
 | `scripts/dev_verify/_doris_cap_probe.py` | Doris 语句能力矩阵（ADD COLUMN / 索引 / 列操作） |
 | `scripts/dev_verify/_doris_cap_probe2.py` | 补测：`DELETE + LIMIT` 语义 / `DROP COLUMN` / DUPLICATE 表行为 |
 | `scripts/_doris_p1e_drill.py` | **Phase 1 演练**：U1~U10 + 平台审核层/执行层真跑 + A/B 对照（配 `DRILL_TAG` / `DRILL_EXEC`）|
+| `scripts/_doris_p2_route_drill.py` | **双路线演练**：同一个业务库挂 MySQL 历史库 + Doris ODS 两条路线，验证一个源工单产出 2 个镜像工单且语句范围不串味 |
 
 跑法：
 

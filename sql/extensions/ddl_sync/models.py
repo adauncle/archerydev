@@ -6,12 +6,14 @@
 
 3 张表 (跟 v0.4.0 ext_ddl_ghost_task 命名空间对齐, 都用 ext_ 前缀):
 
-- **DdlSyncPair** (ext_ddl_sync_pair) — 库对配置 (业务库 ↔ 历史库)
+- **DdlSyncPair** (ext_ddl_sync_pair) — 库对配置 (业务库 ↔ 目标库)
   - 9 字段 + 1 关联: name / source_instance / source_db / target_instance / target_db
                  / sync_mode (whitelist/blacklist, R1 默认 blacklist) / enabled
                  / pending_tables (JSONField, R3 Phase 2) / filter_rule (JSONField, R3 Phase 3)
                  / created_by / created_at / updated_at
-  - unique_together: (source_instance, source_db) — 同一业务库 + 库名 唯一
+  - 唯一键: **name** (2026-11-20 改, 原为 (source_instance, source_db))
+    同一个业务库可以同时挂多条路线 (MySQL 历史库 / Doris ODS), 用配对名区分
+    详见 docs/changelogs/2026-11-20_doris-sync-multi-target-pair.md
 
 - **DdlSyncTable** (ext_ddl_sync_table) — 同步表清单
   - 5 字段 + 1 关联: pair (FK) / table_name
@@ -46,9 +48,28 @@ class DdlSyncPair(models.Model):
     ]
 
     id = models.BigAutoField(primary_key=True)
-    name = models.CharField(_("配对名"), max_length=128, help_text="DBA 自己起, 如 'accesscard 库对'")
 
-    # 源 (业务库) instance + 库名 — 联合唯一
+    ## CUSTOM-MODIFIED: 唯一键从 (source_instance, source_db) 改到 name @ 2026-11-20 @ mavis
+    ## 关联: docs/changelogs/2026-11-20_doris-sync-multi-target-pair.md
+    ## 业务: Doris 路线要求「同一个业务库同时同步到 MySQL 历史库 **和** Doris ODS」——
+    ##       两条路线是两条独立配置, 不能互相挤占。
+    ## 根因: 老 unique_together=(source_instance, source_db) 表达的是
+    ##       「一个业务库只能同步到一个目标库」, 新建 Doris 库对时直接撞唯一约束,
+    ##       报「含 业务库实例 和 业务库名 的 DDL 跨库同步库对 已经存在」。
+    ## 修法: 唯一键改到「配对名」(DBA 自己起的可读名字, 如 hly_accesscard /
+    ##       doris_ods_hly_accesscard), (source_instance, source_db) 不再唯一。
+    ## 保留的防护: 完全重复的一对 (源实例+源库+目标实例+目标库 全同) 在 clean() 里挡,
+    ##       防止同一个目标被建两遍 -> 同一条 DDL 被执行两次。
+    name = models.CharField(
+        _("配对名"), max_length=128, unique=True,
+        help_text=(
+            "DBA 自己起, 全局唯一, 如 'hly_accesscard' (MySQL 历史库路线) / "
+            "'doris_ods_hly_accesscard' (Doris ODS 路线)。"
+            "同一个业务库可以配多条路线, 用配对名区分"
+        ),
+    )
+
+    # 源 (业务库) instance + 库名 — 不再唯一 (同一个源库可挂多个目标)
     source_instance = models.ForeignKey(
         "sql.Instance", on_delete=models.CASCADE,
         related_name="sync_pair_source",
@@ -128,7 +149,45 @@ class DdlSyncPair(models.Model):
         db_table = "ext_ddl_sync_pair"
         verbose_name = _("DDL 跨库同步库对")
         verbose_name_plural = _("DDL 跨库同步库对")
-        unique_together = [("source_instance", "source_db")]
+        ## CUSTOM-MODIFIED: 去掉 (source_instance, source_db) 联合唯一 @ 2026-11-20 @ mavis
+        ## 关联: docs/changelogs/2026-11-20_doris-sync-multi-target-pair.md
+        ## 唯一性改由 name 字段的 unique=True 承担 (见上面 name 字段的说明)。
+        ## 同一个业务库可以同时挂 MySQL 历史库路线 + Doris ODS 路线。
+        unique_together = []
+
+    ## CUSTOM-MODIFIED: 完全重复的库对拦截 @ 2026-11-20 @ mavis
+    ## 关联: docs/changelogs/2026-11-20_doris-sync-multi-target-pair.md
+    ## 背景: (source_instance, source_db) 不再是唯一键之后, DBA 可能把
+    ##       「同一对源+目标」建两遍 (配对名不同) -> 一个源工单会产出两个指向
+    ##       **同一个目标库** 的镜像工单 -> 同一条 DDL 被执行两次
+    ##       (ADD COLUMN 报列已存在; DELETE 会删两遍)。必须在模型层挡。
+    ## 为什么放 clean() 而不是 unique_together:
+    ##   用户明确要求唯一键只约束「配对名」, (业务库实例, 业务库名) 不能约束;
+    ##   而「源+目标全同」是**语义上的重复**, 不是同一源库多路线的问题。
+    ##   放 clean() 能同时覆盖库对配置页表单与 Django admin (两者都会调 full_clean)。
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if not self.source_instance_id or not self.target_instance_id:
+            return
+        if not self.source_db or not self.target_db:
+            return
+        dup = DdlSyncPair.objects.filter(
+            source_instance_id=self.source_instance_id,
+            source_db=self.source_db,
+            target_instance_id=self.target_instance_id,
+            target_db=self.target_db,
+        )
+        if self.pk:
+            dup = dup.exclude(pk=self.pk)
+        if dup.exists():
+            other = dup.first()
+            raise ValidationError(
+                "同样的「业务库实例 + 业务库名 → 历史库实例 + 历史库名」库对已经存在 "
+                "(配对名: %s)。同一个源库可以配多条路线, 但同一对源+目标只能有一条; "
+                "请直接编辑那一条, 或换个目标。"
+                % other.name
+            )
 
 
 class DdlSyncTable(models.Model):

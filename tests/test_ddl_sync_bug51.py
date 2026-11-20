@@ -209,19 +209,40 @@ def test_existing_history_blocks_new_mirror_workflow(env):
     assert DdlSyncHistory.objects.filter(source_workflow=wf).count() == 1
 
 
-def test_source_workflow_matches_at_most_one_pair(env):
-    """库对由 unique_together(source_instance, source_db) 唯一 → 一个源工单只匹配一个库对
+def test_source_workflow_matches_multiple_pairs_with_independent_idempotency(env):
+    """同一个源工单可以匹配多个库对 (多条路线), 幂等键是 (源工单, 库对)
 
-    这决定了幂等键 (源工单, 库对) 的实际粒度 = 源工单粒度。
+    ## CUSTOM-MODIFIED: 2026-11-20 @ mavis
+    ## 关联: docs/changelogs/2026-11-20_doris-sync-multi-target-pair.md
+    ## 背景: 唯一键从 (source_instance, source_db) 改到 name 之后,
+    ##       同一个业务库可以同时挂 MySQL 历史库路线 + Doris ODS 路线
+    ##       ⇒ 一个源工单会匹配多个库对, 每条路线各产出一个镜像工单。
+    ## 老断言 (库对唯一 -> 一个源工单只匹配一个库对) 已被设计变更取代。
+    ##
+    ## ★ bug-51 要防的「重复镜像工单」**没有削弱**:
+    ##   幂等键仍然是 (源工单, 库对) —— 每条路线内部仍然只产出一个镜像工单。
     """
-    from django.db.utils import IntegrityError
-
-    pair = env["make_pair"]("b51 pair")
+    pair_a = env["make_pair"]("b51 route a", tgt_db="b51_tgt_a")
+    pair_b = env["make_pair"]("b51 route b", tgt_db="b51_tgt_b")
     assert DdlSyncPair.objects.filter(
-        source_instance=pair.source_instance, source_db=pair.source_db
-    ).count() == 1
-    with pytest.raises(IntegrityError):
-        env["make_pair"]("b51 pair dup")
+        source_instance=pair_a.source_instance, source_db=pair_a.source_db
+    ).count() == 2, "同一个源库可以挂多条路线"
+
+    wf = env["make_workflow"]()
+    wf.status = "workflow_review_pass"
+    wf.save()
+
+    # 两条路线各产出一个镜像工单
+    mirrors = SqlWorkflow.objects.filter(workflow_name__startswith="[镜像]")
+    assert mirrors.count() == 2, "每条路线各一个镜像工单"
+    assert DdlSyncHistory.objects.filter(source_workflow=wf, pair=pair_a).count() == 1
+    assert DdlSyncHistory.objects.filter(source_workflow=wf, pair=pair_b).count() == 1
+
+    # 重复触发 -> 每条路线仍然只有一个镜像工单 (幂等键是 (源工单, 库对))
+    wf.save()
+    assert SqlWorkflow.objects.filter(workflow_name__startswith="[镜像]").count() == 2, (
+        "重复触发不能产出第二个镜像工单"
+    )
 
 
 def test_different_source_workflows_are_independent(env):

@@ -130,7 +130,10 @@
 | 镜像工单在 Doris 上报语法错（`ALGORITHM` / `ENGINE` / `ROW_FORMAT` / `FIRST` / `LIMIT`） | 同上 §3.2 —— 这些是 MySQL 专有子句，Doris 分支已剥离；若仍报错说明走的不是 Doris 分支（`target_instance.db_type` 不是 `doris`）|
 | 镜像工单在 Doris 上跑 gh-ost | 同上 §3.2 —— Doris 目标**强制 `enable_gh_ost=False`**（gh-ost 是 MySQL 专用工具）；源工单开了 gh-ost 也不会被继承 |
 | `DELETE` 语句不同步（history 里没记录） | 同上 §3.3 —— DELETE 只在 Doris 分支被识别；MySQL 目标库的老路径只扫 `ALTER TABLE` |
-| 库对建不出来，提示唯一约束冲突 | 同上 §4.5 —— `DdlSyncPair.unique_together = (source_instance, source_db)`，同一业务库+库名只能有一个库对 |
+| 库对建不出来，提示唯一约束冲突 | changelog `2026-11-20_doris-sync-multi-target-pair.md` §3 —— 唯一键**已从 `(source_instance, source_db)` 改到「配对名」**（2026-11-20），同一个业务库现在可以挂多条路线；若仍撞 (源实例, 源库) 唯一约束，说明 migration 0006 没应用 |
+| 建 Doris 路线库对时提示「含 业务库实例 和 业务库名 的 DDL 跨库同步库对 已经存在」 | changelog `2026-11-20_doris-sync-multi-target-pair.md` —— **唯一键已改到「配对名」**，同一个业务库现在可以挂多条路线（Doris 路线配对名如 `doris_ods_hly_accesscard`）；若仍报这条说明 migration 0006 没应用 |
+| 同一个源库配了两条路线后，源工单产出两个镜像工单 | 同上 §4.2 —— **这是设计如此**：每条路线各产出一个（MySQL 历史库 1 个 + Doris ODS 1 个），幂等键是 `(源工单, 库对)`，每条路线内部仍只产一个 |
+| 重复的源+目标建了两条库对，同一条 DDL 跑了两遍 | 同上 §3.2 —— `DdlSyncPair.clean()` 会拦「源+目标全同」的一对；报错里会给出已有那条的配对名 |
 | 演练库对配置要临时切、演练完怎么恢复 | 同上 §4.5 —— 演练脚本自带备份 + 恢复校验；134 dev 演练用的就是库对 id=1 |
 
 ### 生产发布流程（110 prod）
@@ -184,6 +187,7 @@
 | 2026-11-11 | `2026-11-11_dba-bug-57-push-110prod.md` | 已合 |
 | 2026-11-20 | `2026-11-20_doris-sync-doris-target.md` | 已合（Phase 1：134 dev 演练 59/59；110 prod 待授权）|
 | 2026-11-20 | `2026-11-20_doris-sync-push-110prod.md` | 已发 110 prod（只发代码 + migration 0005，不建库对）|
+| 2026-11-20 | `2026-11-20_doris-sync-multi-target-pair.md` | 已合（唯一键改到配对名；134 dev 双路线演练 24/24；110 prod 待授权）|
 
 ## 维护规则
 

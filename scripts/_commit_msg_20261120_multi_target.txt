@@ -1,0 +1,36 @@
+feat(sql): DdlSyncPair 唯一键改到「配对名」—— 同一个业务库可挂多条同步路线
+
+业务：Doris 路线与现有 MySQL 历史库路线是两条独立路线，不能互相挤占。
+生产建试点库对时报「含 业务库实例 和 业务库名 的 DDL 跨库同步库对 已经存在」。
+
+根因：DdlSyncPair.unique_together=(source_instance, source_db) 表达的是
+「一个业务库只能同步到一个目标库」，而 Doris 需求恰恰是同一个业务库同时同步到
+MySQL 历史库和 Doris ODS 库 —— 约束挡住了正确用法（134 dev 演练时撞过同一个约束）。
+
+修法：
+- 唯一键从 (source_instance, source_db) 改到 name（配对名，字段级 unique=True）
+- 新增 migration 0006：AlterUniqueTogether(set()) + AlterField(name, unique=True)
+  —— 只改唯一索引，不含任何行数据变更；现有 19 个库对的 name 本就互不相同，不冲突
+- 完全重复的一对（源+目标全同）由模型 clean() 拦截，不放 schema
+  （防同一目标被建两遍导致同一条 DDL 执行两遍）；放 clean() 可同时覆盖表单与 admin
+- forms.py 配对名 help_text 更新
+
+边界（现有配置一行不动）：
+- 现有 19 个库对零改动；Doris 路线是新增的独立一条
+  （配对名 doris_ods_hly_accesscard，独立白名单 / 独立 history / 独立镜像工单）
+- 两条路线语句范围天然分离：MySQL 路线收全部 ALTER 不收 DELETE；
+  Doris 路线只收 ADD COLUMN / DELETE，DROP COLUMN 等 skipped 并写明原因
+
+验证（134 dev 真跑）：
+- 新增 tests/test_ddl_sync_multi_target_pair.py 9 项；改写 bug51 的一项
+  （老测试断言的正是被本次设计变更取代的旧约束；bug-51 要防的「重复镜像工单」
+  没有削弱 —— 幂等键仍是 (源工单, 库对)，只是粒度变成「源工单 × 路线」）
+- ddl_sync 回归 87 passed
+- 双路线端到端演练 24/24：真实 post_save signal 建 2 个镜像工单，
+  平台 engine.execute_check + execute_workflow 真跑，落地核对通过
+  （MySQL history +1 列；Doris +1 列、行数 5→4），现有库对 id=1 逐字段比对未变，
+  演练库对/工单/history 残留全为 0
+
+110 prod 的 migration 0006 与试点库对尚未发布 —— 属生产 schema 变更，待单独授权。
+
+CHANGELOG: docs/changelogs/2026-11-20_doris-sync-multi-target-pair.md

@@ -55,7 +55,10 @@ class DdlSyncPairForm(forms.ModelForm):
             "target_table_suffixes": "Doris 表名后缀候选",
         }
         help_texts = {
-            "name": "DBA 自己起, 如 'accesscard 库对'",
+            "name": (
+                "DBA 自己起, **全局唯一**。同一个业务库可以配多条路线, 用配对名区分, "
+                "如 'hly_accesscard' (MySQL 历史库) / 'doris_ods_hly_accesscard' (Doris ODS)"
+            ),
             "source_db": "业务库 schema 名 (如 'hly_accesscard')",
             "target_db": "历史库 schema 名 (如 'hly_activity')",
             "sync_mode": "R1 默认 blacklist (业务库全同步, 显式排除)",
