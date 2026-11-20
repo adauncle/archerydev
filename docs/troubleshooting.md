@@ -133,6 +133,15 @@
 | 库对建不出来，提示唯一约束冲突 | 同上 §4.5 —— `DdlSyncPair.unique_together = (source_instance, source_db)`，同一业务库+库名只能有一个库对 |
 | 演练库对配置要临时切、演练完怎么恢复 | 同上 §4.5 —— 演练脚本自带备份 + 恢复校验；134 dev 演练用的就是库对 id=1 |
 
+### 生产发布流程（110 prod）
+
+| 现象 | 看哪里 |
+|------|--------|
+| 发布脚本 Phase A 报「暂存区 md5 不符」，但两边肉眼看一样 | changelog `2026-11-20_doris-sync-push-110prod.md` §7 —— **手抄的 md5 抄错一个字符**（`c711` 抄成 `c311`）。方向是 fail-safe（直接中止，不动生产），但要跑 `python scripts/_doris_p2_md5audit.py` 自动核对，别手改 |
+| 110 prod 文件被覆盖掉生产侧补丁 | 同上 §2 —— 110 prod **不是 git 仓库**，发布前必须逐文件核对「现网 md5 == 仓库基线 md5」，不一致说明生产侧有额外改动，要人工确认 |
+| 生产发布要回滚 | 同上 §6 —— 备份在 `_bak_*` 目录；回滚 = 还原文件 + `migrate <app> <上一版>` + 重启。`migrate` 反向只影响 Archery 元库的扩展表，不碰业务库 |
+| 发布后不放心，想自己复核一遍 | 同上 §5 —— 用 `scripts/_doris_p2_final.sh` 独立复核（不依赖发布脚本自证）+ 清暂存区 |
+
 ### Windows / PowerShell 工具链
 
 | 现象 | 看哪里 |
@@ -174,6 +183,7 @@
 | 2026-11-10 | `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` | 已发 110 prod（`72161f9`）|
 | 2026-11-11 | `2026-11-11_dba-bug-57-push-110prod.md` | 已合 |
 | 2026-11-20 | `2026-11-20_doris-sync-doris-target.md` | 已合（Phase 1：134 dev 演练 59/59；110 prod 待授权）|
+| 2026-11-20 | `2026-11-20_doris-sync-push-110prod.md` | 已发 110 prod（只发代码 + migration 0005，不建库对）|
 
 ## 维护规则
 

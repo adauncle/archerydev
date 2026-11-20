@@ -1,0 +1,25 @@
+docs(sql): 补 110 prod 发布记录 —— Doris 跨库同步支持（只发代码）
+
+110 prod 部署 DDL 跨库同步的 Doris 目标库支持代码，授权范围：
+「只发代码 + 应用 migration 0005 + 重启服务，不建库对、不接生产流量」。
+
+发布内容：
+- 替换 5 个 ddl_sync 代码/模板文件 + 新增 1 个 migration 文件
+- 应用 migration ddl_sync 0005（3 个 AddField，带默认值，纯增量）
+- 重启 archery-v114-gunicorn / archery-v114-qcluster
+
+发布过程 Phase A~M 全过（最终 DEPLOY_OK）：
+- 现网 5 个文件 md5 与仓库基线 c61ce0d 逐字节一致 → 不会覆盖生产侧补丁
+- Py3.9 语法预检 / django check / makemigrations --check 全过
+- 只读验证 22 项全 PASS：库对 19 个不变、Doris 目标库对 0 个、
+  库简称与表级覆盖字段全空、同步历史 49 → 49（零新增）、MySQL 老路径未变
+- 发布后独立复核：md5 对齐、0005 [X]、重启后日志 0 异常、暂存区已清理
+
+过程中一次中止（已修）：发布脚本里手抄的 migration md5 第 20 位抄错
+（真实 …fa1c711c… 抄成 …fa1c311c…），Phase A 直接中止，未替换任何文件。
+方向是 fail-safe。现新增 scripts/_doris_p2_md5audit.py 作为发布前硬闸口，
+自动校验 want_md5 对齐工作区文件、base_md5 对齐 git 基线，11 条断言全过才允许发布。
+
+备份：/dbdata/archery_v114_c9236a0/_bak_doris_sync_pre_push_20261120/
+
+CHANGELOG: docs/changelogs/2026-11-20_doris-sync-push-110prod.md
