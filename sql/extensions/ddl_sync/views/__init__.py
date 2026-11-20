@@ -251,6 +251,36 @@ def pair_detail(request, pair_id):
                 _log.detail_parsed = _json.loads(_log.detail_json)
             except (ValueError, TypeError):
                 _log.detail_parsed = {"_raw": _log.detail_json}
+        ## CUSTOM-MODIFIED: bulk_import / enable / disable detail schema 归一化 @ 2026-11-20 @ mavis
+        ## 关联: docs/changelogs/2026-11-20_ddl-sync-audit-log-detail-schema.md
+        ## 根因: 模板 _audit_log_detail.html 用了两处「带兜底的取值」写法 ——
+        ##       line 63: {% with tables=detail.tables|default:detail.table_names %}
+        ##       line 36: {{ detail.from|default:detail.operate_from }} / {{ detail.to|default:detail.operate_to }}
+        ##       Django 的 `{% with %}` 解析 filter 参数时**不带 ignore_failures**
+        ##       (不像 `{% if %}` / `{{ }}` 那样缺 key 只当空串),
+        ##       `default` 的兜底值也是被**提前解析**的 ->
+        ##       detail 里缺 table_names / operate_from / operate_to 这些 key 会直接抛
+        ##       VariableDoesNotExist -> **整个库对详情页 500**。
+        ##       正式的 bulk_import_view / pair_edit 写入时都同时写新旧两套 key, 所以平时不炸;
+        ##       但按 models.py docstring 记的老 schema (只写 tables / 只写 from+to) 写入的行必炸。
+        ## 修法: view 端预解析时把缺的键补齐 (缺才补, 不覆盖已有值),
+        ##       模板不用改, 历史数据不用刷, 补齐在渲染前的内存里做, 不写库。
+        _d = _log.detail_parsed
+        if isinstance(_d, dict):
+            if _log.action == "bulk_import":
+                if not _d.get("table_names"):
+                    _d["table_names"] = _d.get("tables") or []
+                if "imported_count" not in _d:
+                    _d["imported_count"] = _d.get(
+                        "count", len(_d.get("tables") or []))
+                _d.setdefault("skipped_count", 0)
+                _d.setdefault("duration_ms", 0)
+            elif _log.action in ("enable", "disable"):
+                # detail.from 是布尔, False 也会被 default 过滤掉 -> 兜底值必须存在
+                if "operate_from" not in _d:
+                    _d["operate_from"] = _d.get("from")
+                if "operate_to" not in _d:
+                    _d["operate_to"] = _d.get("to")
         audit_logs.append(_log)
 
     context = {

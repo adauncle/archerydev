@@ -360,8 +360,16 @@ class DdlSyncAuditLog(models.Model):
     # 详情 JSON (按 action 不同 schema 不同)
     # create / edit:  {"changed_fields": ["sync_mode", "enabled"], "old": {...}, "new": {...}}
     # enable / disable: {"from": false, "to": true}
-    # one_click:      {"tables": ["t1", "t2", ...], "sync_type": "whitelist"}
-    # bulk_import:    {"sync_type": "whitelist", "count": 50, "tables": [...]}
+    # one_click:      {"tables": {"whitelist": [...], "blacklist": [...]}, "sync_type": "whitelist"}
+    ## CUSTOM-MODIFIED: bulk_import schema 校正 @ 2026-11-20 @ mavis
+    ## 关联: docs/changelogs/2026-11-20_ddl-sync-audit-log-detail-schema.md
+    ## 老注释写的是 {"sync_type","count","tables"} —— 那是错的 (少一个 table_names),
+    ## 按老注释写出来的行会让库对详情页 500 (模板 {% with %} 缺 key 直接抛 VariableDoesNotExist)。
+    ## 正式 schema: tables + table_names 两个 key 都要写 (views/api_views.py bulk_import_view 就是这么写的)。
+    # bulk_import:    {"sync_type": "whitelist", "imported_count": 50, "skipped_count": 0,
+    #                  "duration_ms": 12, "tables": [...], "table_names": [...]}
+    ## 兜底: view 端渲染前会把 bulk_import 缺的 table_names / imported_count / skipped_count
+    ##        / duration_ms 补齐 (见 views/__init__.py pair_detail), 历史数据不会炸页面。
     ## CUSTOM-MODIFIED: v0.6.0-alpha-1 详情 schema 升级 @ 2026-09-10 @ mavis
     ## 1.3 库对配置前后 diff: edit 加 "changes" 字段, 实际 old/new 值
     ## 1.4 同步表增删: add_table / delete_table / transform_change 加 table_name / sync_type

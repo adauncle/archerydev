@@ -1,0 +1,31 @@
+fix(sql): 审计日志 detail schema 归一化 —— 修库对详情页 500
+
+现象: 上线后验证打 /ddl_sync/pair/<id>/ 返回 500, 日志报
+VariableDoesNotExist: Failed lookup for key [table_names] —— 整个详情页打不开。
+
+根因: 模板 _audit_log_detail.html 用
+  {% with tables=detail.tables|default:detail.table_names %}
+  {{ detail.from|default:detail.operate_from }}
+Django 的 {% with %} 解析 filter 参数时**不带 ignore_failures**
+(不像 {% if %} / {{ }} 那样缺 key 只当空串), default 的兜底值也是被提前解析的
+=> detail 里缺 table_names / operate_from / operate_to 就直接抛 VariableDoesNotExist。
+
+平时不炸是因为正式写入方都同时写新旧两套 key
+(bulk_import_view 写 tables+table_names, pair_edit 写 from/to+operate_from/operate_to),
+但 models.py 里 detail_json 的注释文档记的是少一个 table_names 的老 schema
+=> 照着文档写出来的行必炸。这是文档与实现不一致导致的潜在 500。
+
+修法:
+- views/__init__.py pair_detail 渲染前归一化 detail_parsed
+  bulk_import  补 table_names / imported_count / skipped_count / duration_ms
+  enable/disable 补 operate_from / operate_to
+  原则: 缺才补不覆盖、只在渲染前的内存里补(不写库)、模板不动
+- models.py 校正 detail_json 的 schema 注释为正式形状
+
+验证:
+- 新增 tests/test_ddl_sync_audit_log_schema.py 19 项, 134 dev 全过
+- ddl_sync 全量回归 106 passed
+- 110 prod: 上线后验证 30/30 PASS, 真实 HTTP 打运行中 gunicorn 5/5 PASS
+- 110 prod 那一行数据当场订正(没有删除任何行, 审计日志总条数前后都是 9 条)
+
+CHANGELOG: docs/changelogs/2026-11-20_ddl-sync-audit-log-detail-schema.md
