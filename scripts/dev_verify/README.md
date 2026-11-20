@@ -313,3 +313,63 @@ python scripts/_ssh.py 110 "bash /tmp/_b57_push_110.sh" 900
 > `runner.py` 本次**不发**（DBA-bug 46 的 `--skip-port-validation` 必须保留），
 > 发布脚本 Phase 0 会先检查这个 flag 还在，不在直接中止；
 > Phase D 还会核对现网 md5 必须等于 `e24feaf` 基线，不符直接中止（防覆盖别人的改动）。
+
+---
+
+# `_doris_*` —— DDL 跨库同步 · Doris 目标库支持（设计阶段实测脚本）
+
+> 背景：`docs/designs/2026-11-20_doris-sync-design.md`
+> 目的：把「Doris 能不能吃这条 SQL」和「Doris 表名怎么从源表名推出来」**实测出来**，
+> 而不是靠推测写设计。全部脚本只读；能力矩阵脚本只碰自造靶子表，跑完即删。
+
+## 现状统计（prod / dev 通用，参数化）
+
+```bash
+# 134 dev (本地 Doris id=13 + 测试 MySQL id=2)
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_doris_sync_stat.py root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "cd /opt/archery/prod && \
+  DORIS_INST_ID=13 SRC_INST_ID=2 cat /tmp/_doris_sync_stat.py | DORIS_INST_ID=13 SRC_INST_ID=2 \
+  PYTHONIOENCODING=utf-8 venv/bin/python manage.py shell"
+
+# 110 prod (Doris id=39 + 业务库 id=5)
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_doris_sync_stat.py root@172.20.2.110:/tmp/
+python scripts/_ssh.py 110 "cd /dbdata/archery_v114_c9236a0 && \
+  DORIS_INST_ID=39 SRC_INST_ID=5 cat /tmp/_doris_sync_stat.py | DORIS_INST_ID=39 SRC_INST_ID=5 \
+  PYTHONIOENCODING=utf-8 venv/bin/python manage.py shell"
+```
+
+## 134 dev 清单
+
+```bash
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_doris_dev_list.py root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "cd /opt/archery/prod && cat /tmp/_doris_dev_list.py | \
+  PYTHONIOENCODING=utf-8 venv/bin/python manage.py shell"
+```
+
+## Doris 语句能力矩阵
+
+```bash
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_doris_cap_probe.py  root@172.20.2.134:/tmp/
+scp -o StrictHostKeyChecking=no scripts/dev_verify/_doris_cap_probe2.py root@172.20.2.134:/tmp/
+python scripts/_ssh.py 134 "cd /opt/archery/prod && venv/bin/python /tmp/_doris_cap_probe.py"
+python scripts/_ssh.py 134 "cd /opt/archery/prod && venv/bin/python /tmp/_doris_cap_probe2.py"
+```
+
+| 文件 | 作用 |
+|------|------|
+| `_doris_sync_stat.py` | 参数化现状统计：库/表/KEY 模型/库简称映射/覆盖率/一对多清单 |
+| `_doris_dev_list.py` | 134 dev 的 Doris + MySQL 全量清单 + 库对详情 |
+| `_doris_cap_probe.py` | 能力矩阵：ADD COLUMN（裸/COMMENT/AFTER/FIRST/专有子句）+ 索引 + 列操作 |
+| `_doris_cap_probe2.py` | 补测：`DELETE + LIMIT` 语义 / `DROP COLUMN` / DUPLICATE 表 DELETE+ADD COLUMN |
+
+## 实测结论摘要（设计稿 §2 / §5.4 的证据来源）
+
+- Doris **4.0.8-rc02**，生产 FE `.203/.192/.193:9030`，134 dev 本地 `.134:9030`（同版本）
+- 表名规则：`ods_<库简称>_<源表名>_df` / `_di`；336 张 ods 表中段 **100% 命中**源表名
+- 库简称**非机械推导**（`agcy` → `hly_etc_agency`）→ 走库对级配置
+- MySQL `hly_*` 源表 1664 张，**只有 306 张（18.4%）**在 Doris 有对应 → 「目标不存在」是常态，要跳过不是报错
+- `ADD COLUMN ... FIRST` **被 Doris 拒**（`Can't add value column as First column`）→ 转换时剥离
+- `ALGORITHM/LOCK/ENGINE/ROW_FORMAT/CHARSET` **全是语法错** → 转换时剥离
+- `ADD INDEX` / `CREATE INDEX` 语法能过，但建的是 **inverted index**（≠ MySQL B-tree）→ 不同步
+- `DELETE ... LIMIT n` Doris **尊重 LIMIT**，但两边删的行可能不同 → 转换时剥离 LIMIT
+- Doris 4.0 里 **DUPLICATE KEY 表也支持 DELETE / ADD COLUMN** → 不设模型拦截
