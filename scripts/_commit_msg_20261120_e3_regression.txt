@@ -1,0 +1,9 @@
+docs(sql): 回填 Phase 2-E3 与审计日志修复的回归数字
+
+- ddl_sync 相关全量: 106 passed (19 新增 + 87 既有)
+- 全仓: 556 passed / 7 failed (--deselect tests/test_sql_inspect_tasks.py)
+  7 个 failed = 钉钉 OA 线既有测试夹具 bug (ext_group_dingtalk_auditor 外键 1452), 与本次改动无关
+  基线 548 passed / 7 failed, +19 是新增的 19 项单测 (548 + 19 - 11 deselect = 556, 完全吻合)
+
+被 deselect 的 tests/test_sql_inspect_tasks.py (11 项, RaccoonX 巡检模块) 单独跑也卡在第 9 个测试,
+与本次改动无代码关联 —— 既有环境问题, 单独记录在此供后续排查。

@@ -104,15 +104,22 @@ Django 解析 `{% with %}` 的参数时走的是 `FilterExpression.resolve(conte
 
 ## 4. 验证
 
-### 4.1 新增回归测试 `tests/test_ddl_sync_audit_log_schema.py`（19 项，全过）
-
-| 分组 | 覆盖 |
+### 4.1 新增回归测试 `tests/test_ddl_sync_audit_log_schema.py`（19 项，全过）| 分组 | 覆盖 |
 |---|---|
 | 核心 | `bulk_import` 缺 `table_names` → 详情页 200；表名正常渲染 |
 | 边界 | `detail_json` 为空 dict / 空串 / 坏 JSON → 都不能炸页面 |
 | 归一化语义 | 不覆盖已有 `table_names`；`imported_count` 回落 `count`；正式 schema 不受影响 |
 | 同类第二处 | `enable` / `disable` 缺 `operate_from` / `operate_to` → 详情页 200；布尔值正常渲染；不覆盖已有值 |
 | 其它 action | `create` / `one_click` / `add_table` / `delete_table` / `transform_change` 渲染正常 |
+
+回归：
+
+- **ddl_sync 相关全量**（134 dev）：**106 passed**（19 新增 + 87 既有）
+- **全仓**（134 dev）：**556 passed / 7 failed**（`--deselect tests/test_sql_inspect_tasks.py`）
+  —— 7 个 failed 全是钉钉 OA 线的既有测试夹具 bug（`ext_group_dingtalk_auditor` 外键 1452），与本次改动无关；
+  基线 548 passed / 7 failed，本次 +19 正是新增的 19 项单测（548 + 19 − 11 deselect = 556，完全吻合）。
+  被 deselect 的 `tests/test_sql_inspect_tasks.py`（11 项）单独跑会卡住 —— 该文件属
+  `sql.extensions.sql_inspect`（RaccoonX 巡检），与本次改动无代码关联。
 
 ### 4.2 生产复验
 

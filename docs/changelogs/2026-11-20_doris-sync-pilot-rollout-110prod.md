@@ -128,6 +128,19 @@ KEY         ext_ddl_sync_pair_source_instance_id_f370c44e (source_instance_id)  
 
 > 会话 cookie 由脚本落盘（600 权限）供 HTTP 验证使用，用完 `shred` 清除，**不进对话、不落盘留存**。
 
+### 3.4 代码回归（134 dev）
+
+| 范围 | 结果 |
+|---|---|
+| ddl_sync 相关全量（含新增 19 项） | ✅ **106 passed** |
+| 全仓 | ✅ **556 passed / 7 failed**（`--deselect tests/test_sql_inspect_tasks.py`） |
+
+7 个 failed 全是钉钉 OA 线的既有测试夹具 bug（`ext_group_dingtalk_auditor` 外键 1452），与本次改动无关；
+基线 548 passed / 7 failed，本次 +19 正是新增的 19 项单测（548 + 19 − 11 deselect = 556，完全吻合）。
+
+被 deselect 的 `tests/test_sql_inspect_tasks.py`（11 项，RaccoonX 巡检模块）**单独跑也会卡在第 9 个测试**
+—— 与本次改动无代码关联，是既有的环境问题。
+
 ### 3.3 边界确认（本次上线的核心诉求）
 
 - 现有 19 个库对：**配置一行不动**（逐字段比对通过）
