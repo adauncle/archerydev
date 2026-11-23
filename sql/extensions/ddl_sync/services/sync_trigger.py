@@ -95,23 +95,64 @@ _CREATE_INDEX_PATTERN = re.compile(
 ## 修法: 加 _extract_all_alters 返 list[{db, table, full}], workflow_passed_handler 循环每个 ALTER
 ##       独立判定白/黑名单, skipped ALTER 写 history (sync_status='skipped')
 ##       kept ALTER 拼新 sql_content 创建镜像工单 (只包含 kept 的 ALTER)
-def _split_statements(sql_content: str) -> list:
+def _strip_sql_comment_lines(sql_content: str) -> str:
+    """把注释行 / 空行 / use 前缀从整段 SQL 里摘掉 (保留换行结构)。
+
+    ## CUSTOM-MODIFIED: 2026-11-23 @ mavis
+    ## 关联: docs/changelogs/2026-11-23_ddl-sync-doris-comment-semicolon.md
+    ##
+    ## 为什么要单独抽出来: 「什么算注释 / 什么算 use 前缀」这套判据**只能有一份**,
+    ## 两种拆法共用 —— 9/12 DBA-bug-5a 就是「改了 A 忘了 B」踩的坑。
+    """
+    lines = []
+    for line in sql_content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--") or stripped.startswith("##"):
+            continue
+        # 跳过 use xxx; 这种前缀 (DBA-bug-1 实战踩坑, 9/11 17:55 修过)
+        if re.match(r"^\s*use\s+", stripped, re.IGNORECASE):
+            continue
+        lines.append(stripped)
+    return "\n".join(lines)
+
+
+def _split_statements(sql_content: str, comment_first: bool = False) -> list:
     """把 sql_content 拆成一条条「干净」的语句 (共用清洗)。
 
     ## CUSTOM-MODIFIED: 2026-11-20 抽成共用函数 (Doris 分支要复用同一套清洗) @ mavis
+    ## CUSTOM-MODIFIED: 2026-11-23 加 comment_first 开关 (Doris 分支启用新拆法) @ mavis
     ## 关联: docs/designs/2026-11-20_doris-sync-design.md §5.3
+    ##        docs/changelogs/2026-11-23_ddl-sync-doris-comment-semicolon.md
     ##
     ## 清洗规则 (跟 9/12 DBA-bug-5a / 9/21 DBA-bug-11 一致):
-    ##   - 按 ";" 拆
     ##   - 丢掉空行、MySQL "--" 注释、Python 风格 "##" 注释
     ##   - 丢掉 "use xxx;" 前缀
     ##
-    ## 为什么抽出来: Doris 分支需要**完全相同**的清洗规则, 两处各写一份迟早漂移 ——
-    ## 9/12 DBA-bug-5a 就是「改了 views.py 的 regex, 忘了 sync_trigger.py」踩的坑。
+    ## comment_first 决定**拆法和丢注释的先后**:
+    ##   False (默认, MySQL 路线): 先按 ";" 拆, 再逐行丢注释
+    ##   True  (Doris 路线)      : 先逐行丢注释, 再按 ";" 拆
+    ##
+    ## 为什么要有这个开关: 先拆后丢时, **注释行里的分号会把注释劈成两半**,
+    ## 后半截中文说明被当成 SQL 正文, 导致 DELETE / ALTER TABLE 开头的匹配失败
+    ## —— 生产 wf#5111 就是这么把一条 DELETE 记成「(未识别)」然后跳过的。
+    ## Doris 分支用 True (见 _extract_doris_statements);
+    ## MySQL 路线保持 False, 19 个生产库对行为逐字节不变。
+    ##
+    ## 已知边界 (本次不在修复范围): 本函数**不处理字符串字面量里的分号**
+    ## (例如 WHERE note='a;b'), 两种拆法都会把字面量劈开, 行为一致。
     """
     if not sql_content:
         return []
     result = []
+    if comment_first:
+        # 新顺序: 先丢注释行, 再按 ";" 拆
+        for raw_stmt in _strip_sql_comment_lines(sql_content).split(";"):
+            cleaned = raw_stmt.strip()
+            if not cleaned:
+                continue
+            result.append(cleaned)
+        return result
+    # 旧顺序 (MySQL 路线): 先按 ";" 拆, 再逐行丢注释
     for raw_stmt in sql_content.split(";"):
         cleaned_lines = []
         for line in raw_stmt.splitlines():
@@ -423,7 +464,7 @@ def _extract_doris_statements(sql_content: str) -> list:
         }
     """
     result = []
-    for cleaned in _split_statements(sql_content):
+    for cleaned in _split_statements(sql_content, comment_first=True):
         item = {
             "kind": "other", "supported": False, "table": "",
             "full": cleaned, "coldef": "", "rest": "", "reason": "",

@@ -1,0 +1,57 @@
+fix(sql): Doris 路线漏识别 DELETE —— 注释里的分号把语句劈坏
+
+生产 wf#5111 的 DELETE 被记成「(未识别)」, 跳过理由写的是
+「Doris 侧只同步 ADD COLUMN 与 DELETE, 该语句已跳过」—— 但它就是 DELETE。
+
+【根因】共用清洗函数 _split_statements 的顺序反了
+  现状: 先按 ";" 拆, 再逐行丢注释
+  正确: 先逐行丢注释, 再按 ";" 拆
+  wf#5111 的注释行里有中文分号「数据调用、优化;已咨询研发」, 按 ";" 拆时
+  注释被劈成两半, 后半截中文说明被当成 SQL 正文, DELETE 开头的匹配失败
+  -> 表名记成「(未识别)」, 语句被当成不认识的东西跳过。
+  只要工单的 -- 注释里带分号 (中文需求说明里极常见), 其后第一条语句就会劈坏。
+
+【影响面实测】110 prod 只读全量扫 5104 条工单
+  - 命中触发条件 (注释含分号) 159 条
+  - Doris 路线语句识别会变 9 条 (#5111 / #5040 漏掉的第一条 DELETE 等)
+  - MySQL 路线 ALTER 识别只会变 3 条 (wf#4608 / 4612 / 4627, 同一张表)
+    这 3 条的表在 MySQL 库对 id=1 的**黑名单**里 -> 即使改了也不会同步;
+    且全是历史工单 (2 abort / 1 已完成), 修复不追溯触发
+    => 选项② (两条路线一起修) 对 MySQL 路线的实际行为影响 = 0,
+       原先「19 个库对行为变更、需额外风险评估」的顾虑实测证伪。
+
+【修法】按选项①实施 (保守): 共用函数加参数, MySQL 路线逐字节不变
+  - _split_statements(sql_content, comment_first=False) 新增开关
+  - comment_first=False (默认): 保持现状顺序 -> MySQL 路线
+    (_extract_all_alters) 调用方式与结果完全不变, 19 个生产库对零影响
+  - comment_first=True: 先丢注释行再按 ";" 拆 -> Doris 分支启用
+    (_extract_doris_statements 改为传 comment_first=True)
+  - 新顺序抽成 _strip_sql_comment_lines(), 与旧逻辑共用同一套
+    「什么算注释 / 什么算 use 前缀」判据, 不另写第二份规则
+    (9/12 DBA-bug-5a 就是改了 A 忘了 B 踩的坑)
+  - 选项②的开关留着: 只需把 _extract_all_alters 的调用也改成 comment_first=True
+
+【验证】
+- 新增 tests/test_ddl_sync_doris_comment_semicolon.py (16 项), 全过
+  含不变量测试: 默认拆法与旧算法在 9 个样本上逐条相等
+- ddl_sync 相关全量回归: 144 passed (原 128 + 新增 16)
+- 134 dev 端到端真跑演练 18/18: 造真实 SqlWorkflow + SqlWorkflowContent +
+  WorkflowAudit(PASSED), 走平台自己的 post_save 信号 -> workflow_passed_handler
+  -> _sync_doris_pair, 连真实 dev MySQL 源库 + 真实 dev Doris
+  A/B 对照 (同一份 WF5111 形态 SQL, 只换拆法):
+    改前 -> history.table_name='(未识别)' status=skipped, 镜像工单 0 条
+            (与生产 hist id=54 完全一致 -> 因果链闭合)
+    改后 -> history.table_name='accesscard_account' status=syncing, 镜像工单 1 条
+            SQL = DELETE FROM `ods_accard_accesscard_account_di` where id = ...
+  MySQL 路线零变化: DELETE 不建工单 / 连 history 都不写 / 正常 ALTER 照常同步 /
+            带分号注释的 ALTER 仍识别不到 (选项① 保持现状)
+  演练产物清理干净: 镜像工单 15 -> 15, history 16 -> 16
+- 全仓回归: 594 passed / 7 failed / 11 deselected
+  7 个 failed 全是钉钉 OA 线既有测试夹具 bug (ext_group_dingtalk_auditor 外键 1452),
+  与本次改动无关; 数字对账 E3 基线 556 + E5 新增 22 + 本次新增 16 = 594 吻合
+
+【已知边界】字符串字面量里的分号 (如 WHERE note='a;b') 仍会把语句切开 ——
+  先拆后丢、先丢后拆都一样会劈, 两种拆法在这一点上表现一致。
+  本次既没引入新的劈开行为, 也没假装修好它, 单测里有一条专门锁住这个「一致」。
+
+CHANGELOG: docs/changelogs/2026-11-23_ddl-sync-doris-comment-semicolon.md
