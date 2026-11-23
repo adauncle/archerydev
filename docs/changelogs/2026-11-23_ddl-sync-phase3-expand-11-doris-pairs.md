@@ -276,19 +276,76 @@ pair 22 与 pair 23 的白名单**仍**等于现场反解结果（没被人手�
 
 ## 8. 110 prod 上线记录
 
-- **只读预检**：✅ 已完成（见 §7.3）
-- **apply（建组 + 2 条审流配置 + 11 库对 + 161 白名单，全部 disabled）**：⏳ **待授权**
-- **上线后复验**：⏳ 待授权后执行
+**上线时间**：2026-11-23 · **授权**：产品负责人当轮明确同意
+**性质**：**纯配置变更** —— 不改代码、不重启服务、不碰任何业务库表
 
-上线步骤（授权后执行）：
+### 8.1 五步执行记录
 
-1. scp `scripts/_phase3_doris_pairs.py` + `scripts/_phase3_manifest.py` 到
-   110 prod `/tmp/`（md5 双向校验）
-2. `PHASE3_MODE=dry-run PHASE3_STRICT_TARGET=1` 先跑一次 —— 目标表有缺失就中止
-3. `PHASE3_MODE=apply` 写入
-4. 复验：库对 21 → 32、清单行 1666 → 1827、新组 group_id=25 + 2 条审流配置、
-   11 个新库对 `enabled=False`、**已有 21 个库对与 34 个历史镜像工单一行未动**
-5. 清理 110 prod `/tmp` 临时文件
+| 步 | 动作 | 结果 |
+|---|---|---|
+| ① | scp `_phase3_doris_pairs.py` + `_phase3_manifest.py` 到 110 prod `/tmp/` | md5 双向校验一致（`55fd6c33…` / `5f69d709…`） |
+| ② | `PHASE3_MODE=dry-run PHASE3_STRICT_TARGET=1` 严格预演 | `missing=0 orphan=0 unresolved=0`，**一行没写** |
+| ③ | `PHASE3_MODE=apply PHASE3_STRICT_TARGET=1` 写入 | 新建 组 1 / 审流 2 / 库对 11 / 清单 161 / 操作日志 11，自检全过 |
+| ④ | 上线后快照 + 逐字段对账 | **32/32 PASS**（见 §8.2） |
+| ⑤ | 清理 110 prod `/tmp` 临时文件 | 已清；gunicorn + qcluster 均 `active`；应用代码目录**零改动** |
+
+### 8.2 上线前后逐字段对账（32/32 PASS）
+
+| 段 | 判据 | 结果 |
+|---|---|---|
+| A | 计数：库对 21→32 / 组 15→16 / 审流 33→35 / 清单行 1666→1827 / 操作日志 13→24 | 5/5 PASS |
+| B | **已有 1666 行清单逐字节未动**（前 1666 行 md5 基线 `0cc447c2b88f2883c94e5ec4f8571742` == 上线后 **完全相同**） | 1/1 PASS |
+| C | 已有 21 个库对逐字段一模一样（含白/黑名单行数） | 2/2 PASS |
+| D | 已有 15 个组逐字段一模一样 | 2/2 PASS |
+| E | 已有 33 条审流配置逐字段一模一样 | 2/2 PASS |
+| F | 新增对象字段全对（11 库对全 `enabled=False` / 审批组=25 / 源实例=5 / 目标=Doris 39 + ods / 黑名单 0 行 / 白名单合计 161；新组 20 成员 + ding_webhook；新审流 2 条 `auth_groups='3'`） | 17/17 PASS |
+| G | 业务数据未动：同步 history 54 / 工单 5106 / 历史镜像工单 34 —— **全部不变** | 3/3 PASS |
+
+> **B 段是本次最强的证据**：新行是自增 id 追加在后面的，所以「前 1666 行的 md5 一模一样」
+> ＝ 旧清单一个字节都没被碰过（不只是行数没变）。
+> 快照落盘：`scripts/_phase3_prod_snapshot_baseline.json` / `_phase3_prod_snapshot_verify.json`。
+
+### 8.3 上线后现状
+
+| 对象 | 上线前 | 上线后 |
+|---|---|---|
+| `ext_ddl_sync_pair` | 21（19 MySQL + 2 Doris） | **32**（19 MySQL + **13 Doris**） |
+| `ext_ddl_sync_table` | 1666 | **1827**（+161 白名单） |
+| `resource_group` | 15 | **16**（+「prod core for Doris」group_id=25，成员 20 人） |
+| `workflow_audit_setting` | 33 | **35**（+group 25 的 type=1/2，`audit_auth_groups='3'`） |
+| `DdlSyncAuditLog` | 13 | **24**（+11 条建库对操作日志） |
+| `DdlSyncHistory` / `SqlWorkflow` / 镜像工单 | 54 / 5106 / 34 | **54 / 5106 / 34（未变）** |
+
+新增 13 个 Doris 库对：
+
+| 简称 | 源库 | 配对名 | 白名单 | 启用 |
+|---|---|---|---|---|
+| act | hly_activity | doris_ods_hly_activity | 9 | ❌ disabled |
+| adv | hly_advertise | doris_ods_hly_advertise | 6 | ❌ disabled |
+| agcy | hly_etc_agency | doris_ods_hly_etc_agency | 20 | ❌ disabled |
+| cert | hly_certification | doris_ods_hly_certification | 6 | ❌ disabled |
+| factor | hly_factoring | doris_ods_hly_factoring | 11 | ❌ disabled |
+| msg | hly_message | doris_ods_hly_message | 6 | ❌ disabled |
+| pay | hly_payment | doris_ods_hly_payment | 11 | ❌ disabled |
+| plat | hly_platform | doris_ods_hly_platform | 3 | ❌ disabled |
+| user | hly_usercenter | doris_ods_hly_usercenter | 50 | ❌ disabled |
+| wbar | hly_whitebar | doris_ods_hly_whitebar | 27 | ❌ disabled |
+| wms | hly_wms | doris_ods_hly_wms | 12 | ❌ disabled |
+
+### 8.4 下一步（待产品负责人核对后逐个启用）
+
+11 个库对**全部 disabled**，源工单过审时**不会**生成任何镜像工单。
+产品负责人在「DDL 跨库同步」页面逐个核对清单后启用即可；
+启用一个即生效一个，**不需要再次改代码或重启服务**。
+
+启用顺序建议：从表数量少、变更面小的先启（plat 3 → adv/cert/msg 6 → act 9 → …），
+每启一个观察一轮业务 DDL 的镜像工单产出是否正常，再启下一个。
+
+### 8.5 回滚方式
+
+全部是新增对象，回滚 = 删新增的部分，已有的 21 个库对 / 15 个组 / 33 条审流 / 1666 行清单
+**一行都没动过**（§8.2 B~E 段已用 md5 + 逐字段证明），删掉新增的即可完全复原。
+
 
 
 ## 9. 关联文件
@@ -299,6 +356,9 @@ pair 22 与 pair 23 的白名单**仍**等于现场反解结果（没被人手�
 - `scripts/_phase3_probe_prefix_map.py` —— 110 prod 只读：反推「库简称→源库」映射
 - `scripts/_phase3_drill_134dev.py` —— 134 dev 端到端真跑演练（48 项断言）
 - `scripts/_phase3_preflight_110.py` —— 110 prod 只读预检（逐前缀 md5 对账）
+- `scripts/_phase3_prod_snapshot.py` —— 110 prod 只读：上线前/后**基线快照**（含全量清单行 md5）
+- `scripts/_phase3_prod_recon.py` —— 上线前后快照**逐字段对账**（32 项判据）
+- `scripts/_phase3_prod_snapshot_baseline.json` / `_phase3_prod_snapshot_verify.json` —— 快照存档
 - `scripts/_phase3_probe_pairs.py` / `_phase3_probe_groups.py` / `_phase3_probe_whitelist_rule.py` /
   `_phase3_probe_approval.py` / `_phase3_probe_members.py` / `_phase3_probe_134dev.py` /
   `_phase3_probe_134dev_tables.py` —— 只读勘查脚本
