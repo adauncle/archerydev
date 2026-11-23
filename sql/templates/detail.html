@@ -72,34 +72,34 @@
 <!-- 2026-09-07 @ mavis 去掉 v0.5.0 版本号文案 -->
 <!-- CUSTOM-MODIFIED: 2026-11-23 详情页跨库同步块 4 处展示修 @ mavis -->
 <!-- 关联: docs/changelogs/2026-11-23_ddl-sync-detail-reason-and-table.md -->
-<!-- 1) 状态后面补渲染真实原因 (error_message) —— 枚举标签是固定文案, 会误导 DBA -->
-<!-- 2) target_workflow 为 None 时显示「未生成镜像工单」, 不再渲染 wf# + None -->
-<!-- 3) 文案区分「同步判定条数」与「真的生成了几个镜像工单」 -->
+<!-- CUSTOM-MODIFIED: 2026-11-23 E9 这个块只展示真的生成了镜像工单的条目 @ mavis -->
+<!-- 关联: docs/changelogs/2026-11-23_ddl-sync-detail-only-mirror-workflows.md -->
+<!-- 1) 真实原因只对失败/终止态渲染 (历史 synced 行留着 D25 修复前的误导文案) -->
+<!-- 2) 每行必有镜像工单 —— view 已过滤, 一条都没有时整块不显示 -->
+<!-- 3) 徽标三态: 异常 / 联动中 / 已完成, 按镜像工单真实状态汇总 -->
 <!-- 4) 表名由 view 在渲染前兜底补齐 (历史空表名也能补) -->
-<div class="alert {% if ddl_sync_mirror_count %}alert-warning{% else %}alert-info{% endif %}" style="margin-top: 10px;">
+<div class="alert {% if ddl_sync_block_state == 'failed' %}alert-danger{% elif ddl_sync_block_state == 'progress' %}alert-warning{% else %}alert-success{% endif %}" style="margin-top: 10px;">
     <strong>📡 DDL 跨库同步 - 已配置</strong>
-    &nbsp; <span class="label label-default">{% if ddl_sync_mirror_count %}联动中{% else %}已判定{% endif %}</span>
+    &nbsp; <span class="label label-{% if ddl_sync_block_state == 'failed' %}danger{% elif ddl_sync_block_state == 'progress' %}warning{% else %}success{% endif %}">{% if ddl_sync_block_state == 'failed' %}异常{% elif ddl_sync_block_state == 'progress' %}联动中{% else %}已完成{% endif %}</span>
     <p style="margin-top: 8px; margin-bottom: 4px;">
-        本工单已配置跨库同步, 共 <strong>{{ ddl_sync_as_source|length }}</strong> 条同步判定, 其中 <strong>{{ ddl_sync_mirror_count|default:0 }}</strong> 条已生成镜像工单:
+        本工单已配置跨库同步, 共触发 <strong>{{ ddl_sync_as_source|length }}</strong> 个镜像工单:
     </p>
     <ul style="margin-bottom: 0;">
         {% for h in ddl_sync_as_source %}
         <li>
-            {% if h.target_workflow_id %}
             镜像工单
             <a href="/detail/{{ h.target_workflow_id }}/" target="_blank">
                 wf#{{ h.target_workflow_id }} ({{ h.target_workflow.workflow_name }})
             </a>
             → <code>{{ h.target_workflow.instance.instance_name }} / {{ h.target_workflow.db_name }}</code>
-            {% else %}
-            <span class="text-muted">未生成镜像工单</span>
-            {% endif %}
             · 状态
             <span class="label label-{% if h.sync_status == 'synced' %}success{% elif h.sync_status == 'failed' or h.sync_status == 'rolled_back' %}danger{% elif h.sync_status == 'syncing' %}info{% elif h.sync_status == 'skipped' %}warning{% else %}default{% endif %}">
                 {{ h.get_sync_status_display }}
             </span>
             {% if h.error_message %}
+                {% if h.sync_status == 'failed' or h.sync_status == 'rolled_back' or h.sync_status == 'skipped' %}
             · 原因 <span style="color:#a94442;">{{ h.error_message }}</span>
+                {% endif %}
             {% endif %}
             · 表 <code>{{ h.table_name }}</code>
         </li>

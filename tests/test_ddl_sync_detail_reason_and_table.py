@@ -165,24 +165,31 @@ def test_template_renders_real_reason():
     assert "· 原因" in t
 
 
-def test_template_branches_on_target_workflow():
-    """★ D2: target_workflow 为 None 时不能渲染成 wf#None。"""
+def test_template_no_longer_branches_on_target_workflow():
+    """★ D2 演进 (E9): view 已过滤掉没生成镜像工单的记录, 模板不再需要分支。
+
+    (2026-11-23 E9: 跨库同步块只展示真的生成了镜像工单的条目 ——
+     过滤在 view 层做, 模板里每行必有镜像工单, 分支反而成了噪音来源。)
+    """
     t = _template_text()
-    assert "{% if h.target_workflow_id %}" in t, "模板没按 target_workflow 有无分支"
-    assert "未生成镜像工单" in t
-    # 旧的写法 (无条件渲染 wf#{{ h.target_workflow_id }}) 必须已不在
-    idx = t.index("{% if h.target_workflow_id %}")
-    assert t.index("wf#{{ h.target_workflow_id }}") > idx, "wf# 渲染必须在分支内"
+    assert "{% if h.target_workflow_id %}" not in t, "模板还在按 target_workflow 有无分支"
+    assert "未生成镜像工单" not in t
+    assert "wf#{{ h.target_workflow_id }}" in t, "必须无条件渲染 wf# 链接"
+    assert "wf#None" not in t
 
 
-def test_template_counts_mirror_workflows_separately():
-    """★ D3: 文案要区分「同步判定条数」与「镜像工单数」。"""
+def test_template_counts_mirror_workflows_only():
+    """★ D3 演进 (E9): view 只传镜像工单, 「共触发 N 个镜像工单」重新变成准确文案。
+
+    (2026-11-23 E9: 过滤掉没生成镜像工单的记录后, N 就是镜像工单数,
+     不必再区分「同步判定条数」, 原措辞恢复且准确。)
+    """
     t = _template_text()
-    assert "条同步判定" in t, "文案没区分同步判定条数"
-    assert "条已生成镜像工单" in t
-    assert "ddl_sync_mirror_count" in t
-    assert "共触发 <strong>{{ ddl_sync_as_source|length }}</strong> 个镜像工单" not in t, \
-        "旧的错误文案还在 (把 history 条数说成镜像工单数)"
+    assert "共触发 <strong>{{ ddl_sync_as_source|length }}</strong> 个镜像工单" in t, \
+        "文案必须是「共触发 N 个镜像工单」"
+    assert "条同步判定" not in t, "旧的「条同步判定」文案还在"
+    assert "条已生成镜像工单" not in t
+    assert "ddl_sync_mirror_count" not in t, "已废弃的 ddl_sync_mirror_count 还在"
 
 
 def test_template_has_no_assertion_literal():
@@ -197,14 +204,19 @@ def test_template_has_no_assertion_literal():
         assert lit not in t, "模板里有 %r 字面量 (HTML 注释会原样输出到页面)" % lit
 
 
-def test_view_provides_mirror_count_and_table_fallback():
-    """view 要提供 ddl_sync_mirror_count, 并在渲染前兜底补表名。"""
+def test_view_filters_mirror_workflows_and_falls_back_table_name():
+    """view 要过滤掉没生成镜像工单的记录, 并在渲染前兜底补表名。
+
+    (2026-11-23 E9: ddl_sync_mirror_count 被 ddl_sync_block_state 取代)
+    """
     vpath = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "sql", "views.py",
     )
     with io.open(vpath, encoding="utf-8") as f:
         v = f.read()
-    assert '"ddl_sync_mirror_count": ddl_sync_mirror_count' in v
+    assert ".exclude(target_workflow_id=None)" in v, "view 没过滤掉没生成镜像工单的"
+    assert '"ddl_sync_block_state": ddl_sync_block_state' in v
+    assert "ddl_sync_mirror_count" not in v, "已废弃的 ddl_sync_mirror_count 还在"
     assert "_extract_statement_table" in v, "view 没做渲染前表名兜底"
     assert "loose=True" in v

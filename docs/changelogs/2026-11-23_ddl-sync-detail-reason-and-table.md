@@ -162,10 +162,17 @@ Doris 分支的 `_extract_doris_statements()` 只对 `ADD COLUMN` / `DELETE` 提
 | `test_doris_branch_alter_still_fills_table` | ALTER 表名提取没被改坏 |
 | `test_mysql_route_alter_extraction_unchanged` | MySQL 路线一行未动 |
 | `test_template_renders_real_reason` | ★ D1：模板必须渲染 error_message |
-| `test_template_branches_on_target_workflow` | ★ D2：必须按 target_workflow 有无分支 |
-| `test_template_counts_mirror_workflows_separately` | ★ D3：文案区分两种计数 |
+| `test_template_no_longer_branches_on_target_workflow` | ★ D2：模板不再按 target_workflow 分支（**E9 改**） |
+| `test_template_counts_mirror_workflows_only` | ★ D3：文案是「共触发 N 个镜像工单」（**E9 改**） |
 | `test_template_has_no_assertion_literal` | ★ 模板里不许留 `wf#None` / `(未识别)` 字面量（见 §5.4 踩坑） |
-| `test_view_provides_mirror_count_and_table_fallback` | view 要给计数 + 做渲染前兜底 |
+| `test_view_filters_mirror_workflows_and_falls_back_table_name` | view 要过滤 + 做渲染前兜底（**E9 改**） |
+
+> **E9 修订说明（2026-11-23）**：上表里标「E9 改」的 3 个用例被改名并改了断言 ——
+> E9 把跨库同步块改成**只展示真的生成了镜像工单的条目**，过滤在 view 层做，
+> 模板里每行必有镜像工单 ⇒ D2 的「按 target_workflow 分支」和
+> D3 的「区分两种计数」都不再成立（详见
+> `docs/changelogs/2026-11-23_ddl-sync-detail-only-mirror-workflows.md` §6）。
+> **E8 的 D1（渲染真实原因）/ D4（表名兜底）/ 同步判定零变化 三部分全部保留有效**。
 
 ### 5.2 134 dev 端到端真跑（25/25）
 

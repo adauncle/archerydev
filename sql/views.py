@@ -1423,11 +1423,11 @@ def detail(request, workflow_id):
     ddl_sync_as_target = None
     ddl_sync_as_source = []
     mirror_sql_content = None
-    ## CUSTOM-MODIFIED: 2026-11-23 @ mavis
-    ## 关联: docs/changelogs/2026-11-23_ddl-sync-detail-reason-and-table.md
-    ## 详情页要区分「同步判定记录数」与「真的生成了几个镜像工单」
-    ## (skipped/failed 时 target_workflow 为 None, 不该算进镜像工单数)
-    ddl_sync_mirror_count = 0
+    ## CUSTOM-MODIFIED: 2026-11-23 E9 @ mavis
+    ## 关联: docs/changelogs/2026-11-23_ddl-sync-detail-only-mirror-workflows.md
+    ## 跨库同步块**只展示真的生成了镜像工单的条目** (2026-09-02 原始设计如此)
+    ## ddl_sync_block_state: done / progress / failed —— 徽标与 alert 颜色按镜像工单真实状态汇总
+    ddl_sync_block_state = "done"
     try:
         from sql.extensions.ddl_sync.models import DdlSyncHistory
         ddl_sync_as_target = (
@@ -1443,31 +1443,43 @@ def detail(request, workflow_id):
         ddl_sync_as_source = list(
             DdlSyncHistory.objects
             .filter(source_workflow_id=workflow_id)
+            ## CUSTOM-MODIFIED: 2026-11-23 E9 @ mavis
+            ## 关联: docs/changelogs/2026-11-23_ddl-sync-detail-only-mirror-workflows.md
+            ## 只留真的生成了镜像工单的记录 —— 没生成镜像工单的**不展示**
+            ## (不能改成按 sync_status 过滤: failed 的镜像工单必须让 DBA 看见)
+            .exclude(target_workflow_id=None)
             .select_related(
                 "pair", "target_workflow", "target_workflow__instance",
             )
             .order_by("-created_at")[:50]
         )
-        ## CUSTOM-MODIFIED: 2026-11-23 渲染前补表名 + 统计镜像工单数 @ mavis
-        ## 关联: docs/changelogs/2026-11-23_ddl-sync-detail-reason-and-table.md
+        ## CUSTOM-MODIFIED: 2026-11-23 渲染前补表名 + 汇总块状态 @ mavis
+        ## 关联: docs/changelogs/2026-11-23_ddl-sync-detail-reason-and-table.md (表名兜底)
+        ##           docs/changelogs/2026-11-23_ddl-sync-detail-only-mirror-workflows.md (块状态)
         ## 1) 表名兜底: 历史 history 行 table_name 是 '(未识别)', 用 ddl_text 在**内存里**
         ##    重新解析补上 —— **不写库** (历史数据不用刷, 跟 E3 审计日志 schema 归一化同套路)
-        ## 2) 镜像工单计数: 只算 target_workflow_id 非空的
+        ## 2) 块状态: failed/rolled_back -> 异常; pending/syncing -> 联动中; 全 synced -> 已完成
         try:
             from sql.extensions.ddl_sync.services.sync_trigger import (
                 _extract_statement_table,
             )
 
+            _states = set()
             for _h in ddl_sync_as_source:
                 if not _h.table_name or _h.table_name == "(未识别)":
                     _t = _extract_statement_table(_h.ddl_text or "", loose=True)
                     if _t:
                         _h.table_name = _t
-                if _h.target_workflow_id:
-                    ddl_sync_mirror_count += 1
+                _states.add(_h.sync_status)
+            if _states & {"failed", "rolled_back"}:
+                ddl_sync_block_state = "failed"
+            elif _states & {"pending", "syncing"}:
+                ddl_sync_block_state = "progress"
+            else:
+                ddl_sync_block_state = "done"
         except Exception:
             logger.warning(
-                "ddl_sync: 补表名/统计镜像工单数失败 (不影响页面渲染)",
+                "ddl_sync: 补表名/汇总块状态失败 (不影响页面渲染)",
                 exc_info=True,
             )
         # 镜像工单直接展示 SQL (避开 Archery detail.html workflow_log 子表展开设计)
@@ -1523,7 +1535,7 @@ def detail(request, workflow_id):
         # CUSTOM: v0.5.0 DDL 跨库同步 alert 标识 (D9 阶段 1 联动)
         "ddl_sync_as_target": ddl_sync_as_target,
         "ddl_sync_as_source": ddl_sync_as_source,
-        "ddl_sync_mirror_count": ddl_sync_mirror_count,
+        "ddl_sync_block_state": ddl_sync_block_state,
         # CUSTOM: 镜像工单 SQL 直接展示 (D19 实战: 避开 Archery workflow_log 子表展开)
         "mirror_sql_content": mirror_sql_content,
     }
