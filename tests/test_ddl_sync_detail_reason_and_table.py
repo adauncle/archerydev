@@ -185,15 +185,16 @@ def test_template_counts_mirror_workflows_separately():
         "旧的错误文案还在 (把 history 条数说成镜像工单数)"
 
 
-def test_template_has_no_wf_none_literal():
-    """★ HTML 注释会原样输出到页面 —— 注释里写 'wf#None' 会污染整页断言。
+def test_template_has_no_assertion_literal():
+    """★ HTML 注释会原样输出到页面 —— 注释里写断言要查的字符串会污染整页断言。
 
-    (2026-11-23 实战踩到: 修 D2 时在模板注释里写了 'wf#None () -> /',
-     结果渲染出来的页面里有 4 处 'wf#None', 断言「页面不再出现 wf#None」
-     反而被自己的注释绊住, 误判成修复没生效。)
+    (2026-11-23 同一个坑踩了两次: 修 D2 时注释里写了 'wf#None',
+     修 D4 时又写了 '(未识别)' —— 两次都让「整页不再出现 X」的断言反被
+     自己的注释绊住, 134 dev 演练和 110 prod 复验各报一次假阴性。)
     """
     t = _template_text()
-    assert "wf#None" not in t, "模板里有 'wf#None' 字面量 (HTML 注释会原样输出到页面)"
+    for lit in ("wf#None", "(未识别)"):
+        assert lit not in t, "模板里有 %r 字面量 (HTML 注释会原样输出到页面)" % lit
 
 
 def test_view_provides_mirror_count_and_table_fallback():

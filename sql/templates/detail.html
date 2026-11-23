@@ -75,7 +75,7 @@
 <!-- 1) 状态后面补渲染真实原因 (error_message) —— 枚举标签是固定文案, 会误导 DBA -->
 <!-- 2) target_workflow 为 None 时显示「未生成镜像工单」, 不再渲染 wf# + None -->
 <!-- 3) 文案区分「同步判定条数」与「真的生成了几个镜像工单」 -->
-<!-- 4) 表名由 view 在渲染前兜底补齐 (历史 '(未识别)' 也能补) -->
+<!-- 4) 表名由 view 在渲染前兜底补齐 (历史空表名也能补) -->
 <div class="alert {% if ddl_sync_mirror_count %}alert-warning{% else %}alert-info{% endif %}" style="margin-top: 10px;">
     <strong>📡 DDL 跨库同步 - 已配置</strong>
     &nbsp; <span class="label label-default">{% if ddl_sync_mirror_count %}联动中{% else %}已判定{% endif %}</span>
