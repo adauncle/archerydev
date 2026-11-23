@@ -4,7 +4,9 @@
   <div class="modal-dialog modal-lg" role="document" style="max-width: 800px;">
     <div class="modal-content">
       <div class="modal-header">
-        <h5 class="modal-title">🎯 一键配 (按历史库)</h5>
+        <!-- CUSTOM-MODIFIED: Doris 目标库的文案改成「按 Doris 目标表」 @ 2026-11-20 @ mavis -->
+    <!-- 关联: docs/changelogs/2026-11-20_ddl-sync-compute-diff-doris.md -->
+    <h5 class="modal-title">🎯 一键配 ({% if pair.target_instance.db_type == "doris" %}按 Doris 目标表{% else %}按历史库{% endif %})</h5>
         <button type="button" class="close" data-dismiss="modal" aria-label="Close">
           <span aria-hidden="true">&times;</span>
         </button>
@@ -19,14 +21,25 @@
             历史库 <strong>{{ pair.target_db }}</strong>: <span id="one-click-target-count">-</span> 张表
           </p>
           <h6 style="margin-top: 16px;">差集计算结果 (W1-D4 §1.2):</h6>
+          <!-- CUSTOM-MODIFIED: 配置异常提示位 (Doris 简称没配 / 一张都没命中) @ 2026-11-20 @ mavis -->
+          <!-- 关联: docs/changelogs/2026-11-20_ddl-sync-compute-diff-doris.md -->
+          <div id="one-click-hint" class="alert alert-warning" style="display: none; margin-top: 10px;"></div>
 
           <div class="form-group">
             <label style="font-weight: 600;">
               <input type="checkbox" id="one-click-whitelist-checkbox" checked>
+              {% if pair.target_instance.db_type == "doris" %}
+              <span class="ddlsync-badge ddlsync-badge-whitelist">白名单 (Doris 有对应表)</span>
+              {% else %}
               <span class="ddlsync-badge ddlsync-badge-whitelist">白名单 (业务库 ∩ 历史库)</span>
+              {% endif %}
               <span id="one-click-whitelist-count">0</span> 张 ✅ 推荐全选
             </label>
+            {% if pair.target_instance.db_type == "doris" %}
+            <div class="text-muted" style="margin-left: 24px;">这些源表在 Doris 里有对应表 (ods_&lt;库简称&gt;_&lt;表名&gt;_&lt;后缀&gt;), 默认要同步</div>
+            {% else %}
             <div class="text-muted" style="margin-left: 24px;">这些表业务库有, 历史库有, 默认要同步</div>
+            {% endif %}
             <div style="margin-left: 24px; margin-top: 6px;">
               <button type="button" id="one-click-whitelist-preview" class="btn btn-sm btn-outline-primary">预览前 20 张</button>
               <button type="button" id="one-click-whitelist-select-all" class="btn btn-sm btn-outline-primary">全选</button>
@@ -41,10 +54,18 @@
           <div class="form-group" style="margin-top: 12px;">
             <label style="font-weight: 600;">
               <input type="checkbox" id="one-click-blacklist-checkbox" checked>
+              {% if pair.target_instance.db_type == "doris" %}
+              <span class="ddlsync-badge ddlsync-badge-blacklist">黑名单 (Doris 无对应表)</span>
+              {% else %}
               <span class="ddlsync-badge ddlsync-badge-blacklist">黑名单 (业务库 - 历史库)</span>
+              {% endif %}
               <span id="one-click-blacklist-count">0</span> 张 ✅ 推荐全选
             </label>
+            {% if pair.target_instance.db_type == "doris" %}
+            <div class="text-muted" style="margin-left: 24px;">这些源表在 Doris 里没有对应表, 不需要同步</div>
+            {% else %}
             <div class="text-muted" style="margin-left: 24px;">这些表业务库独有, 不需要同步</div>
+            {% endif %}
             <div style="margin-left: 24px; margin-top: 6px;">
               <button type="button" id="one-click-blacklist-preview" class="btn btn-sm btn-outline-primary">预览前 20 张</button>
               <button type="button" id="one-click-blacklist-select-all" class="btn btn-sm btn-outline-primary">全选</button>
@@ -62,7 +83,11 @@
               <span class="text-muted">孤儿 (历史库 - 业务库)</span>
               <span id="one-click-orphans-count">0</span> 张
             </label>
+            {% if pair.target_instance.db_type == "doris" %}
+            <div class="text-muted" style="margin-left: 24px;">这些是本库简称下、Doris 里有但源库没有对应源表的表 (无源表, 无法同步)</div>
+            {% else %}
             <div class="text-muted" style="margin-left: 24px;">这些表历史库独有, 业务库没有 (无源表, 无法同步)</div>
+            {% endif %}
           </div>
 
           <h6 style="margin-top: 16px;">操作选项 (W1-D4 §1.2):</h6>

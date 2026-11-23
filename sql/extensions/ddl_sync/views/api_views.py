@@ -49,7 +49,13 @@ from django.views.decorators.http import require_http_methods
 
 from ..models import DdlSyncPair, DdlSyncTable, DdlSyncHistory, DdlSyncAuditLog
 from ..services.compute_diff import compute_diff, ComputeDiffError
-from ..services.one_click_setup import one_click_setup, OneClickSetupError
+from ..services.one_click_setup import (
+    one_click_setup,
+    OneClickSetupError,
+    MODE_OVERWRITE,
+    MODE_INCREMENTAL,
+    VALID_MODES,
+)
 from ..services.bulk_import import bulk_import_tables, BulkImportError
 from ..services.table_service import add_sync_table, TableServiceError
 from ..services.perm_guard import require_perm
@@ -117,8 +123,8 @@ def compute_diff_view(request, pair_id):
         result = compute_diff(pair)
         return _json_success(
             data=result,
-            message=f"扫了 {len(result['whitelist']) + len(result['blacklist'])} 张业务库表 + "
-                    f"{len(result['whitelist']) + len(result['orphans'])} 张历史库表, "
+            message=f"扫了 {result.get('source_count', len(result['whitelist']) + len(result['blacklist']))} 张业务库表 + "
+                    f"{result.get('target_count', len(result['whitelist']) + len(result['orphans']))} 张历史库表, "
                     f"差集计算完成",
         )
     except ComputeDiffError as e:
@@ -148,14 +154,39 @@ def one_click_setup_view(request, pair_id):
             body = request.POST
         accept_whitelist = body.get("accept_whitelist", [])
         accept_blacklist = body.get("accept_blacklist", [])
+        ## CUSTOM-MODIFIED: mode + confirm_overwrite @ 2026-11-20 @ mavis
+        ## 关联: docs/changelogs/2026-11-20_ddl-sync-one-click-overwrite-guard.md
+        mode = body.get("mode") or MODE_OVERWRITE
+        confirm_overwrite = str(body.get("confirm_overwrite", "")).lower() in (
+            "1", "true", "yes", "on",
+        )
     except (json.JSONDecodeError, KeyError) as e:
         return _json_error(f"请求体解析失败: {e}", status=400)
 
     if not isinstance(accept_whitelist, list) or not isinstance(accept_blacklist, list):
         return _json_error("accept_whitelist / accept_blacklist 必须是数组", status=400)
 
+    if mode not in VALID_MODES:
+        return _json_error(
+            f"mode 只能是 {' / '.join(VALID_MODES)}, 当前: {mode}", status=400)
+
+    ## CUSTOM-MODIFIED: 覆盖模式二次确认闸口 (后端) @ 2026-11-20 @ mavis
+    ## 关联: docs/changelogs/2026-11-20_ddl-sync-one-click-overwrite-guard.md
+    ## 根因: 覆盖模式第一步就 DELETE 现有清单, 但前端没有二次确认, 后端也没闸口 ——
+    ##       DBA 误点一次, 已配好的 144 张白名单直接没了 (生产 id=22 就是这个风险)。
+    ## 修法: 覆盖模式 + 库对已有配置 + 请求没显式带 confirm_overwrite -> 直接 400 拒绝。
+    ##       前端弹确认框之后才会带这个 flag, 所以光绕前端/直接调 API 都绕不过去。
+    existing_count = pair.tables.count()
+    if mode == MODE_OVERWRITE and existing_count and not confirm_overwrite:
+        return _json_error(
+            f"库对已有 {existing_count} 张同步表配置, 一键配「覆盖模式」会先删除现有 "
+            f"{existing_count} 条再重建。确认覆盖请带 confirm_overwrite=true; "
+            f"只想追加新表请用 mode=incremental。",
+            status=400,
+        )
+
     try:
-        result = one_click_setup(pair, accept_whitelist, accept_blacklist)
+        result = one_click_setup(pair, accept_whitelist, accept_blacklist, mode=mode)
         total = result["whitelist_count"] + result["blacklist_count"]
         # CUSTOM-MODIFIED: D35-Pending 操作日志埋点 @ 2026-09-09 @ mavis
         ## CUSTOM-MODIFIED: v0.6.0-alpha-1 埋点加 request 拿 IP/UA + 1.2 详情升级 @ 2026-09-10 @ mavis
@@ -165,6 +196,10 @@ def one_click_setup_view(request, pair_id):
                 "whitelist_count": result.get("whitelist_count"),
                 "blacklist_count": result.get("blacklist_count"),
                 "duration_ms": result.get("duration_ms"),
+                ## CUSTOM-MODIFIED: 记 mode / 删除数 / 跳过数 @ 2026-11-20 @ mavis
+                "mode": result.get("mode"),
+                "deleted_count": result.get("deleted_count"),
+                "skipped_count": result.get("skipped_count"),
                 "tables": {
                     "whitelist": accept_whitelist[:50],  # 防止 detail 太大
                     "blacklist": accept_blacklist[:50],
@@ -174,9 +209,20 @@ def one_click_setup_view(request, pair_id):
             },
             request=request,
         )
+        ## CUSTOM-MODIFIED: 消息说清实际做了什么 @ 2026-11-20 @ mavis
+        if mode == MODE_INCREMENTAL:
+            _msg = (
+                f"增量添加 {total} 张完成 "
+                f"(跳过已存在 {result.get('skipped_count', 0)} 张, {result['duration_ms']}ms)"
+            )
+        else:
+            _msg = (
+                f"一键配 {total} 张同步表完成 "
+                f"(已覆盖删除 {result.get('deleted_count', 0)} 条旧配置, {result['duration_ms']}ms)"
+            )
         return _json_success(
             data=result,
-            message=f"一键配 {total} 张同步表完成 ({result['duration_ms']}ms)",
+            message=_msg,
         )
     except OneClickSetupError as e:
         return _json_error(str(e), status=500)

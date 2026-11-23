@@ -268,11 +268,36 @@
   }
 
   function renderOneClickResult() {
-    document.getElementById('one-click-source-count').textContent = oneClickData.whitelist.length + oneClickData.blacklist.length;
-    document.getElementById('one-click-target-count').textContent = oneClickData.whitelist.length + oneClickData.orphans.length;
+    /* CUSTOM-MODIFIED: 用后端给的真实张数 + 显示配置提示 @ 2026-11-20 @ mavis
+     * 关联: docs/changelogs/2026-11-20_ddl-sync-compute-diff-doris.md
+     * 根因: 原来显示的张数是前端自己反推的 (whitelist+blacklist / whitelist+orphans),
+     *       Doris 路线的 orphans 只算本库前缀下的, 反推出来的目标库张数就是错的。
+     *       改成用后端返回的 source_count / target_count 真实张数。
+     */
+    var srcCount = (typeof oneClickData.source_count === 'number')
+      ? oneClickData.source_count
+      : oneClickData.whitelist.length + oneClickData.blacklist.length;
+    var tgtCount = (typeof oneClickData.target_count === 'number')
+      ? oneClickData.target_count
+      : oneClickData.whitelist.length + oneClickData.orphans.length;
+    document.getElementById('one-click-source-count').textContent = srcCount;
+    document.getElementById('one-click-target-count').textContent = tgtCount;
     document.getElementById('one-click-whitelist-count').textContent = oneClickData.whitelist.length;
     document.getElementById('one-click-blacklist-count').textContent = oneClickData.blacklist.length;
     document.getElementById('one-click-orphans-count').textContent = oneClickData.orphans.length;
+
+    /* 配置异常提示 (Doris 简称没配 / 一张都没命中) */
+    var hintEl = document.getElementById('one-click-hint');
+    if (hintEl) {
+      if (oneClickData.hint) {
+        hintEl.textContent = oneClickData.hint;
+        hintEl.style.display = 'block';
+      } else {
+        hintEl.textContent = '';
+        hintEl.style.display = 'none';
+      }
+    }
+
     document.getElementById('one-click-result').style.display = 'block';
     updateOneClickPreview();
   }
@@ -291,9 +316,37 @@
     const w = Array.from(oneClickSelected.whitelist);
     const b = Array.from(oneClickSelected.blacklist);
     if (w.length === 0 && b.length === 0) return;
+
+    /* CUSTOM-MODIFIED: 读 mode + 覆盖模式二次确认 @ 2026-11-20 @ mavis
+     * 关联: docs/changelogs/2026-11-20_ddl-sync-one-click-overwrite-guard.md
+     * 根因 1: 弹窗里的「增量添加」单选项前端 JS 从来不读, 后端也没有 mode 参数,
+     *        不管选哪个都是覆盖 —— 界面上给了个「非破坏性」选项, 实际行为却是破坏性的。
+     * 根因 2: 覆盖模式第一步就 DELETE 现有清单, 但没有二次确认,
+     *        DBA 误点一次, 已配好的 144 张白名单直接没了 (生产 id=22 就是这个风险)。
+     * 修法: 真正读 mode 传给后端; 覆盖模式 + 库对已有配置时弹确认框,
+     *        明确写出「将删除现有 N 条」。
+     */
+    const modeEl = document.querySelector('input[name="one-click-mode"]:checked');
+    const mode = modeEl ? modeEl.value : 'overwrite';
+    const btn = document.getElementById('btn-one-click-setup');
+    const existing = parseInt(
+      (btn && btn.getAttribute('data-existing-count')) || '0', 10) || 0;
+
+    if (mode === 'overwrite' && existing > 0) {
+      const msg = '当前库对已有 ' + existing + ' 张同步表配置。\n\n' +
+        '一键配【覆盖模式】会先删除现有 ' + existing + ' 条配置, ' +
+        '再写入白名单 ' + w.length + ' 张 + 黑名单 ' + b.length + ' 张。\n\n' +
+        '确认覆盖？';
+      if (!window.confirm(msg)) {
+        return;
+      }
+    }
+
     postJSON('/ddl_sync/pair/' + pairId + '/one_click_setup/', {
       accept_whitelist: w,
       accept_blacklist: b,
+      mode: mode,
+      confirm_overwrite: true,
     }).then(({ status, data }) => {
       if (status === 200 && data.ok) {
         showToast(data.msg, 'success');

@@ -145,7 +145,10 @@
   <div class="ddlsync-detail-actions">
     {% if perms.ddl_sync.change_ddlsyncpair %}
     <button type="button" id="btn-bulk-import" class="btn-act ddlsync-btn-bulk-import">📥 批量导入</button>
-    <button type="button" id="btn-one-click-setup" class="btn-act ddlsync-btn-one-click">🎯 一键配</button>
+    <!-- CUSTOM-MODIFIED: 按钮带上现有配置条数 (一键配覆盖二次确认要用) @ 2026-11-20 @ mavis -->
+    <!-- 关联: docs/changelogs/2026-11-20_ddl-sync-one-click-overwrite-guard.md -->
+    <button type="button" id="btn-one-click-setup" class="btn-act ddlsync-btn-one-click"
+            data-existing-count="{{ table_count }}">🎯 一键配</button>
     {% endif %}
     {% if perms.ddl_sync.add_ddlsynctable %}
     <button type="button" id="btn-add-table" class="btn-act ddlsync-btn-add-table">+ 添加同步表</button>

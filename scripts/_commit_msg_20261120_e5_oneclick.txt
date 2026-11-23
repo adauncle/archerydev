@@ -1,0 +1,45 @@
+fix(sql): 一键配差集计算补 Doris 分支 + 覆盖模式二次确认闸口
+
+两个关联缺陷, 一并修:
+
+【缺陷 1】compute_diff 不认 Doris 表名映射 —— 差集方向完全反了
+  现象: Doris 库对点「一键配 (按历史库)」, 建议白名单恒为 0 张,
+        建议黑名单 = 全部源表 (生产 id=22: 白 0 / 黑 640, 其中 144 张
+        恰恰是 Doris 里确实有对应表的)。
+  根因: compute_diff 用纯表名字符串运算 (source_set & target_set),
+        隐含「源库表名 == 目标库表名」的前提。MySQL->MySQL 成立,
+        Doris 不成立 —— 目标表名是 ods_<库简称>_<源表名>_<后缀>, 永远不相等。
+  修法: services/compute_diff.py 加 Doris 分支, 改用映射规则求交;
+        映射规则直接复用生产代码 sync_trigger._doris_target_candidates,
+        保证「差集算出来的」和「真正同步时用的」是同一份规则。
+        orphans 只算本库简称前缀下的 (ods 库 334 张横跨 12 个业务库)。
+        响应新增 source_count / target_count / hint 三个字段:
+        前端不再靠反推张数; 简称没配 / 一张都没命中时给出提示
+        (生产 id=23 就是简称配错成 ods, 应该配 bill, 有提示当场就能发现)。
+        MySQL 路线行为逐条不变。
+
+【缺陷 2】一键配是覆盖模式但没有二次确认 —— 误点一次就毁掉已配好的清单
+  现象: one_click_setup 第一步就 DELETE 现有 DdlSyncTable, 前端没有二次确认,
+        后端也没闸口。DBA 在 id=22 (144 张白名单) 上误点一次, 清单直接没了。
+  附带发现: 弹窗里的「增量添加 (保留现有, 只 add 新表)」单选项前端 JS
+        从来不读、后端也没有 mode 参数 —— 不管选哪个都是覆盖。
+        界面上给了个「非破坏性」选项, 实际行为却是破坏性的, 比没有更危险。
+  修法: services/one_click_setup.py 加 mode 参数, 增量模式真实现
+        (不删不改现有, 只 add 新的, 已存在跳过);
+        覆盖模式 + 库对已有配置 + 请求没带 confirm_overwrite -> 后端直接 400,
+        错误消息写明「将删除现有 N 条」并提示用 mode=incremental;
+        前端弹二次确认框, 明确写出将删除的条数。
+
+验证:
+- 新增 tests/test_ddl_sync_compute_diff_doris.py (10 项) +
+  tests/test_ddl_sync_one_click_overwrite.py (12 项), 全过
+- ddl_sync 相关全量回归: 128 passed (原 106 + 新增 22)
+- 134 dev 端到端真跑演练 25/25: 连真实 dev MySQL 源库 + 真实 dev Doris,
+  compute_diff 算出来的白/黑名单与「用生产映射函数独立算的真值」完全一致,
+  API 闸口打真实路由验证 (未确认 -> 400 且一行没删 / 增量 -> 不删只加 /
+  已确认 -> 正常覆盖), 演练产物清理干净
+- 生产 id=23 (doris_ods_hly_billing) 简称 ods->bill + 清单重建 29 白 / 77 黑,
+  29 张映射与 ods_bill_* 严格 1:1
+
+CHANGELOG: docs/changelogs/2026-11-20_ddl-sync-compute-diff-doris.md
+CHANGELOG: docs/changelogs/2026-11-20_ddl-sync-one-click-overwrite-guard.md
