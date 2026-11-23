@@ -1,0 +1,26 @@
+docs(sql): 回填 Doris 路线漏识别 DELETE 修复的 110 prod 上线记录
+
+产品负责人拍板: 选项① (只修 Doris 分支, MySQL 路线逐字节不变) + 同意推 110 prod 并复验。
+
+上线:
+- 改动仅 1 个文件: sql/extensions/ddl_sync/services/sync_trigger.py (无数据库迁移)
+- md5: 479e8327af72d6fe978c44f63d272a1b -> 15394ecbab58aee4f5a3b7750ccc153e (与仓库一致)
+- 权限 archery:archery 664; gunicorn + qcluster 两个服务同时重启, 均 active
+- 回滚锚点: _bak_doris_sync_e6_20261123/sync_trigger.py.bak (md5 == 上线前)
+
+上线后复验 14/14 (对着上线前**落盘**的基线比, 不是现读现比):
+- DB 计数逐项相等: 库对 21 / Doris 库对 2 / 清单 1666 / history 50 /
+  审计日志 13 / 镜像工单 34 / 工单 5105 / Doris 镜像工单 0
+- 逐库对明细 (名/白/黑/history, 21 个库对逐项) 全部相等
+- Doris 分支已能识别 wf#5111 的 DELETE (delete pay_pass_set) 与 wf#5040 的两条 DELETE
+- MySQL 路线识别结果与上线前逐条相同 (都是 []), 默认拆法仍等于旧算法
+
+上线前现场留证: 改前 Doris 分支把 wf#5111 判成 ('other', '', False) —— 与生产 hist id=54 完全同款。
+
+服务健康: is-active 两个都 active; 真实 HTTP GET / = 302 / GET /login/ = 200 / GET /sql/ = 302;
+重启后 gunicorn 日志无 ERROR/Traceback (唯一一条 ERROR 是重启时的 SIGTERM, 属正常)。
+
+清理: 110 prod 上本轮用到的 4 个临时脚本与基线 JSON 已删, 134 dev 演练脚本已删,
+回滚锚点目录保留。
+
+CHANGELOG: docs/changelogs/2026-11-23_ddl-sync-doris-comment-semicolon.md

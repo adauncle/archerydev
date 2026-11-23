@@ -114,8 +114,10 @@ Doris 路线产出的 history 记录：
 
 按**选项①**实施（保守）：只启用 Doris 分支的新顺序，MySQL 路线保持现状。
 
-选项②的数据已测出（见 §3.2，实际行为影响 = 0），**若产品负责人要求一并修 MySQL 路线**，
-只需把 `_extract_all_alters` 的调用改成 `comment_first=True` 并补跑回归。
+选项②的数据已测出（见 §3.2，实际行为影响 = 0）；若未来要一并修 MySQL 路线，
+只需把 `_extract_all_alters` 的调用改成 `comment_first=True` 并补跑回归（开关已留好）。
+
+> **2026-11-23 产品负责人拍板确认**：选项①（只修 Doris 分支），MySQL 路线不动；并同意推 110 prod 并复验。
 
 ### 4.3 已知边界（本次不修，如实记录）
 
@@ -190,6 +192,52 @@ history 16 → 16，无 `[e6-drill` 残留。
   与本次改动无关，与 E3 基线记录的完全同款 7 条
 - 数字对账：E3 基线 556 + E5 新增 22 + 本次新增 16 = **594**，完全吻合
 
+
+## 7. 110 prod 上线记录（2026-11-23）
+
+| 项 | 内容 |
+|---|---|
+| 授权 | 产品负责人当轮明确点头「推 110 prod 并复验」 |
+| 改动文件 | `sql/extensions/ddl_sync/services/sync_trigger.py`（**仅此 1 个**） |
+| 数据库迁移 | 无（本次不改 model） |
+| 上线前 md5 | `479e8327af72d6fe978c44f63d272a1b` |
+| 上线后 md5 | `15394ecbab58aee4f5a3b7750ccc153e`（== 仓库一致） |
+| 权限 | `archery:archery` 664（与现网原有保持一致） |
+| 服务重启 | `archery-v114-gunicorn` + `archery-v114-qcluster` **两个都重启** → 均 active |
+| 回滚锚点 | `_bak_doris_sync_e6_20261123/sync_trigger.py.bak`（md5 == 上线前） |
+
+### 7.1 上线后复验（14/14）
+
+**对照上线前基线**（基线是改动**之前**落盘的 JSON，不是现读现比）：
+
+| 断言 | 结果 |
+|---|---|
+| 部署文件 md5 与上线前不同（代码确实换掉了） | ✅ |
+| DB 计数：库对 21 / Doris 库对 2 / 清单 1666 / history 50 / 审计日志 13 / 镜像工单 34 / 工单 5105 / Doris 镜像工单 0 | ✅ 全部逐项相等 |
+| **逐库对明细**（名 / 白 / 黑 / history，21 个库对逐项） | ✅ 全部相等 |
+| Doris 分支已能识别 wf#5111 的 DELETE | ✅ `delete pay_pass_set` |
+| Doris 分支已能识别 wf#5040 的两条 DELETE | ✅ guarantor + order |
+| MySQL 路线识别结果与上线前**逐条相同** | ✅ 都是 `[]` |
+| MySQL 路线默认拆法仍等于旧算法 | ✅ |
+
+上线前现场（留证）：改前 Doris 分支把 wf#5111 判成
+`('other', '', False)` —— 与生产 hist id=54 完全同款。
+
+### 7.2 服务健康
+
+| 检查 | 结果 |
+|---|---|
+| `systemctl is-active` gunicorn / qcluster | ✅ active / active |
+| 真实 HTTP `GET /` | ✅ 302（跳登录） |
+| 真实 HTTP `GET /login/` | ✅ 200 |
+| 真实 HTTP `GET /sql/` | ✅ 302（跳登录） |
+| 重启后 gunicorn 日志 | ✅ 无 ERROR / Traceback（唯一一条 ERROR 是重启时的 SIGTERM，属正常） |
+
+### 7.3 清理
+
+110 prod 上本轮用到的 4 个临时脚本（`_doris_p2_e6_impact.py` / `_doris_p2_e6_impact2.py` /
+`_dump_wf_sql.py` / `_doris_p2_e6_prod_verify.py`）与基线 JSON 已删除；
+134 dev 的演练脚本也已删除。回滚锚点目录**保留**。
 
 ## 6. 关联文件
 
