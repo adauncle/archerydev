@@ -1,0 +1,778 @@
+{
+  "audit_settings_22": [
+    {
+      "audit_auth_groups": "3",
+      "audit_setting_id": 25,
+      "group_id": 22,
+      "group_name": "prod core for 历史库",
+      "workflow_type": 1
+    },
+    {
+      "audit_auth_groups": "3",
+      "audit_setting_id": 23,
+      "group_id": 22,
+      "group_name": "prod core for 历史库",
+      "workflow_type": 2
+    }
+  ],
+  "doris_instance": {
+    "host": "172.20.2.203",
+    "id": 39,
+    "name": "prod for doris",
+    "port": 9030
+  },
+  "doris_table_count": 334,
+  "group22": {
+    "ding_webhook": "https://oapi.dingtalk.com/robot/send?access_token=ff6bc4ec5ef4d6c3d2439c92fc91000057f370a2bf83baee42b958bd7732ac69",
+    "feishu_webhook": "",
+    "group_id": 22,
+    "group_level": 1,
+    "group_name": "prod core for 历史库",
+    "group_parent_id": 0,
+    "group_sort": 1,
+    "is_deleted": 0,
+    "member_count": 20,
+    "member_ids": [
+      39,
+      2,
+      50,
+      52,
+      14,
+      9,
+      7,
+      13,
+      15,
+      10,
+      17,
+      21,
+      4,
+      47,
+      63,
+      61,
+      66,
+      55,
+      65,
+      1
+    ],
+    "qywx_webhook": ""
+  },
+  "libs": {
+    "hly_accesscard": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 640
+    },
+    "hly_activity": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 26
+    },
+    "hly_advertise": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 12
+    },
+    "hly_base_info": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 35
+    },
+    "hly_billing": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 106
+    },
+    "hly_certification": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 14
+    },
+    "hly_crontab": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 21
+    },
+    "hly_doc_model": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 19
+    },
+    "hly_etc_agency": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 75
+    },
+    "hly_factoring": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 17
+    },
+    "hly_flowcenter": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 26
+    },
+    "hly_lockwait_monitor": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 3
+    },
+    "hly_message": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 18
+    },
+    "hly_payment": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 49
+    },
+    "hly_platform": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 26
+    },
+    "hly_usercenter": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 209
+    },
+    "hly_website": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 16
+    },
+    "hly_whitebar": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 111
+    },
+    "hly_wms": {
+      "fetch_error": "",
+      "instance_host": "172.20.2.9",
+      "instance_id": 5,
+      "instance_name": "prod core for etc变更",
+      "instance_port": 6446,
+      "table_count": 29
+    }
+  },
+  "max_group_id": 24,
+  "pair_tpl": [
+    {
+      "created_by": 39,
+      "created_by_username": "mkq",
+      "enabled": true,
+      "id": 22,
+      "name": "doris_ods_hly_accesscard",
+      "prefix": "accard",
+      "rows_with_target_table_name": 0,
+      "source_db": "hly_accesscard",
+      "source_instance_id": 5,
+      "source_instance_name": "prod core for etc变更",
+      "suffixes": "df,di",
+      "sync_mode": "blacklist",
+      "table_rows": 144,
+      "target_db": "ods",
+      "target_group_id": 22,
+      "target_group_name": "prod core for 历史库",
+      "target_instance_id": 39,
+      "transform_rule_sample": [
+        {},
+        {},
+        {}
+      ]
+    },
+    {
+      "created_by": 1,
+      "created_by_username": "archery",
+      "enabled": true,
+      "id": 23,
+      "name": "doris_ods_hly_billing",
+      "prefix": "bill",
+      "rows_with_target_table_name": 0,
+      "source_db": "hly_billing",
+      "source_instance_id": 5,
+      "source_instance_name": "prod core for etc变更",
+      "suffixes": "df,di",
+      "sync_mode": "blacklist",
+      "table_rows": 106,
+      "target_db": "ods",
+      "target_group_id": 22,
+      "target_group_name": "prod core for 历史库",
+      "target_instance_id": 39,
+      "transform_rule_sample": [
+        {},
+        {},
+        {}
+      ]
+    }
+  ],
+  "prefixes": {
+    "accard": {
+      "count": 144,
+      "libs": {
+        "hly_accesscard": 144,
+        "hly_billing": 6,
+        "hly_whitebar": 9
+      },
+      "suffixes": {
+        "df": 80,
+        "di": 64
+      },
+      "tables": {
+        "accesscard_account_agreement": "ods_accard_accesscard_account_agreement_di",
+        "accesscard_account_label": "ods_accard_accesscard_account_label_df",
+        "accesscard_account_label_relation": "ods_accard_accesscard_account_label_relation_df",
+        "accesscard_account_manage_fee": "ods_accard_accesscard_account_manage_fee_df",
+        "accesscard_accountcancelapply": "ods_accard_accesscard_accountcancelapply_df",
+        "accesscard_accountcardinfo": "ods_accard_accesscard_accountcardinfo_di",
+        "accesscard_accountchangelog": "ods_accard_accesscard_accountchangelog_di",
+        "accesscard_accountorderchangeapply": "ods_accard_accesscard_accountorderchangeapply_df",
+        "accesscard_accountorderchangeapply_record": "ods_accard_accesscard_accountorderchangeapply_record_df",
+        "accesscard_accountorderchangeapply_record_card_hist_info": "ods_accard_accesscard_accountorderchangeapply_record_card_hist_info_df",
+        "accesscard_accountvehicle": "ods_accard_accesscard_accountvehicle_di",
+        "accesscard_aftersales_vehiclechange": "ods_accard_accesscard_aftersales_vehiclechange_df",
+        "accesscard_attachfee": "ods_accard_accesscard_attachfee_di",
+        "accesscard_attachfee_account": "ods_accard_accesscard_attachfee_account_di",
+        "accesscard_attachfee_account_custom_item": "ods_accard_accesscard_attachfee_account_custom_item_df",
+        "accesscard_attachfee_account_fee": "ods_accard_accesscard_attachfee_account_fee_di",
+        "accesscard_attachfee_account_refund_record": "ods_accard_accesscard_attachfee_account_refund_record_df",
+        "accesscard_attachfee_bill_assistant_give": "ods_accard_accesscard_attachfee_bill_assistant_give_di",
+        "accesscard_attachfee_bill_assistant_sub": "ods_accard_accesscard_attachfee_bill_assistant_sub_df",
+        "accesscard_attachfee_config": "ods_accard_accesscard_attachfee_config_df",
+        "accesscard_attachfee_etc_protect_sub": "ods_accard_accesscard_attachfee_etc_protect_sub_df",
+        "accesscard_attachfee_item": "ods_accard_accesscard_attachfee_item_df",
+        "accesscard_attachfee_obu": "ods_accard_accesscard_attachfee_obu_df",
+        "accesscard_attachfee_pp_sub": "ods_accard_accesscard_attachfee_pp_sub_df",
+        "accesscard_attachfee_relation": "ods_accard_accesscard_attachfee_relation_di",
+        "accesscard_attachfee_scope": "ods_accard_accesscard_attachfee_scope_df",
+        "accesscard_attachfee_scope_cardchannel": "ods_accard_accesscard_attachfee_scope_cardchannel_df",
+        "accesscard_attachfee_scope_pricing": "ods_accard_accesscard_attachfee_scope_pricing_df",
+        "accesscard_attachfee_vehicle": "ods_accard_accesscard_attachfee_vehicle_di",
+        "accesscard_attachfee_vip_fee_way": "ods_accard_accesscard_attachfee_vip_fee_way_df",
+        "accesscard_attachfee_vip_refund": "ods_accard_accesscard_attachfee_vip_refund_df",
+        "accesscard_attachfee_vip_sub": "ods_accard_accesscard_attachfee_vip_sub_df",
+        "accesscard_attachfee_vip_upgrade": "ods_accard_accesscard_attachfee_vip_upgrade_df",
+        "accesscard_attachfee_white_count": "ods_accard_accesscard_attachfee_white_count_df",
+        "accesscard_attachfee_white_give_list": "ods_accard_accesscard_attachfee_white_give_list_df",
+        "accesscard_autowithhold": "ods_accard_accesscard_autowithhold_di",
+        "accesscard_bankdetail": "ods_accard_accesscard_bankdetail_df",
+        "accesscard_bankinfo": "ods_accard_accesscard_bankinfo_df",
+        "accesscard_black_detail": "ods_accard_accesscard_black_detail_di",
+        "accesscard_black_factor": "ods_accard_accesscard_black_factor_di",
+        "accesscard_black_service": "ods_accard_accesscard_black_service_df",
+        "accesscard_busiaccountattr": "ods_accard_accesscard_busiaccountattr_di",
+        "accesscard_cancel_last_card": "ods_accard_accesscard_cancel_last_card_df",
+        "accesscard_cancelcardapply": "ods_accard_accesscard_cancelcardapply_di",
+        "accesscard_cancelcardapply_detail": "ods_accard_accesscard_cancelcardapply_detail_di",
+        "accesscard_cancelcardapply_dynamicinfo": "ods_accard_accesscard_cancelcardapply_dynamicinfo_df",
+        "accesscard_card_num": "ods_accard_accesscard_card_num_di",
+        "accesscard_cardaccount": "ods_accard_accesscard_cardaccount_di",
+        "accesscard_cardfeeconfig": "ods_accard_accesscard_cardfeeconfig_df",
+        "accesscard_chagedeviceapply": "ods_accard_accesscard_chagedeviceapply_di",
+        "accesscard_chagedeviceapply_fee": "ods_accard_accesscard_chagedeviceapply_fee_df",
+        "accesscard_chagedeviceapply_fee_config": "ods_accard_accesscard_chagedeviceapply_fee_config_df",
+        "accesscard_chagedeviceapply_fee_config_detail": "ods_accard_accesscard_chagedeviceapply_fee_config_detail_df",
+        "accesscard_chagedeviceapply_obuprocess": "ods_accard_accesscard_chagedeviceapply_obuprocess_df",
+        "accesscard_collection_account": "ods_accard_accesscard_collection_account_di",
+        "accesscard_collection_cases": "ods_accard_accesscard_collection_cases_di",
+        "accesscard_collection_cases_main": "ods_accard_accesscard_collection_cases_main_di",
+        "accesscard_collection_cases_main_relation": "ods_accard_accesscard_collection_cases_main_relation_di",
+        "accesscard_collection_cases_pay": "ods_accard_accesscard_collection_cases_pay_di",
+        "accesscard_collection_casesdeal": "ods_accard_accesscard_collection_casesdeal_di",
+        "accesscard_collection_casesdeal_relation": "ods_accard_accesscard_collection_casesdeal_relation_di",
+        "accesscard_collection_casesfollow": "ods_accard_accesscard_collection_casesfollow_di",
+        "accesscard_consume_attr": "ods_accard_accesscard_consume_attr_di",
+        "accesscard_consumetally": "ods_accard_accesscard_consumetally_di",
+        "accesscard_consumetally_detail": "ods_accard_accesscard_consumetally_detail_di",
+        "accesscard_consumetally_disputeorder": "ods_accard_accesscard_consumetally_disputeorder_df",
+        "accesscard_custom_whitelist": "ods_accard_accesscard_custom_whitelist_df",
+        "accesscard_day_cut": "ods_accard_accesscard_day_cut_di",
+        "accesscard_device_upgrades": "ods_accard_accesscard_device_upgrades_df",
+        "accesscard_do_black": "ods_accard_accesscard_do_black_di",
+        "accesscard_dotchannel": "ods_accard_accesscard_dotchannel_df",
+        "accesscard_dynamicaccountinfo": "ods_accard_accesscard_dynamicaccountinfo_di",
+        "accesscard_entityaccount": "ods_accard_accesscard_entityaccount_di",
+        "accesscard_goods": "ods_accard_accesscard_goods_di",
+        "accesscard_grantact": "ods_accard_accesscard_grantact_df",
+        "accesscard_grantactobu": "ods_accard_accesscard_grantactobu_df",
+        "accesscard_group": "ods_accard_accesscard_group_df",
+        "accesscard_groupaccount": "ods_accard_accesscard_groupaccount_df",
+        "accesscard_housekeeper_card": "ods_accard_accesscard_housekeeper_card_di",
+        "accesscard_membership_sub": "ods_accard_accesscard_membership_sub_df",
+        "accesscard_money_strategy_activity": "ods_accard_accesscard_money_strategy_activity_df",
+        "accesscard_money_strategy_activity_sub": "ods_accard_accesscard_money_strategy_activity_sub_df",
+        "accesscard_obuinfo": "ods_accard_accesscard_obuinfo_di",
+        "accesscard_opencardapply_origin": "ods_accard_accesscard_opencardapply_origin_di",
+        "accesscard_opendcardapply": "ods_accard_accesscard_opendcardapply_di",
+        "accesscard_opendcardapply_progress": "ods_accard_accesscard_opendcardapply_progress_di",
+        "accesscard_platform_basic_fee_charge": "ods_accard_accesscard_platform_basic_fee_charge_df",
+        "accesscard_product_apply": "ods_accard_accesscard_product_apply_df",
+        "accesscard_rechargebalance_order": "ods_accard_accesscard_rechargebalance_order_df",
+        "accesscard_recipts": "ods_accard_accesscard_recipts_di",
+        "accesscard_refund_order": "ods_accard_accesscard_refund_order_di",
+        "accesscard_refund_packet": "ods_accard_accesscard_refund_packet_df",
+        "accesscard_reminder": "ods_accard_accesscard_reminder_df",
+        "accesscard_reminder_cost": "ods_accard_accesscard_reminder_cost_df",
+        "accesscard_repaymentprocess_history": "ods_accard_accesscard_repaymentprocess_history_di",
+        "accesscard_repaymentprocess_order": "ods_accard_accesscard_repaymentprocess_order_di",
+        "accesscard_reset_creditunion_order": "ods_accard_accesscard_reset_creditunion_order_df",
+        "accesscard_reset_creditunion_order_account": "ods_accard_accesscard_reset_creditunion_order_account_df",
+        "accesscard_risk_hit_detail_info": "ods_accard_accesscard_risk_hit_detail_info_df",
+        "accesscard_risk_hit_info": "ods_accard_accesscard_risk_hit_info_df",
+        "accesscard_specialmoney": "ods_accard_accesscard_specialmoney_di",
+        "accesscard_specialmoney_amount_limit": "ods_accard_accesscard_specialmoney_amount_limit_df",
+        "accesscard_specialmoney_vehicle_record": "ods_accard_accesscard_specialmoney_vehicle_record_df",
+        "accesscard_stcard_billinfo_fq": "ods_accard_accesscard_stcard_billinfo_fq_di",
+        "accesscard_undoblack_apply": "ods_accard_accesscard_undoblack_apply_df",
+        "accesscard_undoblack_detail": "ods_accard_accesscard_undoblack_detail_df",
+        "accesscard_vehicle_change": "ods_accard_accesscard_vehicle_change_di",
+        "accesscard_vehicle_equity_service_fee": "ods_accard_accesscard_vehicle_equity_service_fee_df",
+        "accesscard_vehicle_retain_fee": "ods_accard_accesscard_vehicle_retain_fee_di",
+        "accesscard_vehicle_retain_fee_detail": "ods_accard_accesscard_vehicle_retain_fee_detail_di",
+        "accesscard_vehicle_review": "ods_accard_accesscard_vehicle_review_di",
+        "accesscard_vehicle_transaccount_list": "ods_accard_accesscard_vehicle_transaccount_list_df",
+        "accesscard_vehicle_transaccount_order": "ods_accard_accesscard_vehicle_transaccount_order_df",
+        "accesscard_vehicleinfo": "ods_accard_accesscard_vehicleinfo_di",
+        "accesscard_whitelist_monitor": "ods_accard_accesscard_whitelist_monitor_di",
+        "billing_accountitem": "ods_accard_billing_accountitem_df",
+        "billing_billinfo": "ods_accard_billing_billinfo_di",
+        "billing_billitem": "ods_accard_billing_billitem_di",
+        "billing_billitem_financial_penalty": "ods_accard_billing_billitem_financial_penalty_di",
+        "billing_busipricingrule": "ods_accard_billing_busipricingrule_df",
+        "billing_orderbusi": "ods_accard_billing_orderbusi_di",
+        "billing_orderbusi_creditline": "ods_accard_billing_orderbusi_creditline_di",
+        "billing_overdue_fine_info": "ods_accard_billing_overdue_fine_info_di",
+        "billing_priceunitdef": "ods_accard_billing_priceunitdef_df",
+        "billing_vehicle_new_liquidated_damages": "ods_accard_billing_vehicle_new_liquidated_damages_df",
+        "billing_vehicle_service_charge": "ods_accard_billing_vehicle_service_charge_di",
+        "billitem_liquidateddamages_detail": "ods_accard_billitem_liquidateddamages_detail_di",
+        "billitem_overduefine_detail": "ods_accard_billitem_overduefine_detail_di",
+        "busi_credit_union": "ods_accard_busi_credit_union_di",
+        "busi_pricing_rule": "ods_accard_busi_pricing_rule_df",
+        "cancel_card_liquidate_config": "ods_accard_cancel_card_liquidate_config_df",
+        "consume_packet": "ods_accard_consume_packet_di",
+        "couponbag_order": "ods_accard_couponbag_order_df",
+        "couponbag_orderdetail": "ods_accard_couponbag_orderdetail_df",
+        "enterprise_price_discount": "ods_accard_enterprise_price_discount_df",
+        "enterprise_price_discount_item": "ods_accard_enterprise_price_discount_item_df",
+        "pricing_price_discount": "ods_accard_pricing_price_discount_df",
+        "pricing_price_discount_config": "ods_accard_pricing_price_discount_config_df",
+        "pricing_price_discount_item": "ods_accard_pricing_price_discount_item_df",
+        "tb_agency_recommend_card": "ods_accard_tb_agency_recommend_card_di",
+        "tb_consumetally_settle_info": "ods_accard_tb_consumetally_settle_info_df",
+        "virtual_discount_product": "ods_accard_virtual_discount_product_df",
+        "virtual_discount_use_detail": "ods_accard_virtual_discount_use_detail_df",
+        "whitelist_discount_config": "ods_accard_whitelist_discount_config_df"
+      }
+    },
+    "act": {
+      "count": 9,
+      "libs": {
+        "hly_accesscard": 5,
+        "hly_activity": 9
+      },
+      "suffixes": {
+        "df": 5,
+        "di": 4
+      },
+      "tables": {
+        "activity_definition": "ods_act_activity_definition_df",
+        "activity_reward": "ods_act_activity_reward_df",
+        "activity_reward_rule": "ods_act_activity_reward_rule_df",
+        "activity_reward_user": "ods_act_activity_reward_user_di",
+        "discount_coupon_rules": "ods_act_discount_coupon_rules_df",
+        "virtual_product": "ods_act_virtual_product_df",
+        "virtualgoods_account": "ods_act_virtualgoods_account_di",
+        "virtualgoods_detail": "ods_act_virtualgoods_detail_di",
+        "virtualgoods_transaction": "ods_act_virtualgoods_transaction_di"
+      }
+    },
+    "adv": {
+      "count": 6,
+      "libs": {
+        "hly_advertise": 6
+      },
+      "suffixes": {
+        "df": 2,
+        "di": 4
+      },
+      "tables": {
+        "advertising_blacklist_relation": "ods_adv_advertising_blacklist_relation_di",
+        "advertising_information": "ods_adv_advertising_information_df",
+        "advertising_position": "ods_adv_advertising_position_df",
+        "advertising_show": "ods_adv_advertising_show_di",
+        "advertising_show_record": "ods_adv_advertising_show_record_di",
+        "advertising_targetuser": "ods_adv_advertising_targetuser_di"
+      }
+    },
+    "agcy": {
+      "count": 20,
+      "libs": {
+        "hly_etc_agency": 20
+      },
+      "suffixes": {
+        "df": 20
+      },
+      "tables": {
+        "agency_account": "ods_agcy_agency_account_df",
+        "agency_account_guarantee_letter": "ods_agcy_agency_account_guarantee_letter_df",
+        "agency_account_user": "ods_agcy_agency_account_user_df",
+        "agency_advance_commission": "ods_agcy_agency_advance_commission_df",
+        "agency_apply": "ods_agcy_agency_apply_df",
+        "agency_banance_account": "ods_agcy_agency_banance_account_df",
+        "agency_bank_info": "ods_agcy_agency_bank_info_df",
+        "agency_commission": "ods_agcy_agency_commission_df",
+        "agency_commission_detail_new": "ods_agcy_agency_commission_detail_new_df",
+        "agency_deposit_change_apply": "ods_agcy_agency_deposit_change_apply_df",
+        "agency_money_advance": "ods_agcy_agency_money_advance_df",
+        "agency_org": "ods_agcy_agency_org_df",
+        "agency_relation": "ods_agcy_agency_relation_df",
+        "agency_reward_detail_new": "ods_agcy_agency_reward_detail_new_df",
+        "agency_ticket_info": "ods_agcy_agency_ticket_info_df",
+        "agency_user": "ods_agcy_agency_user_df",
+        "agency_withdraw_account": "ods_agcy_agency_withdraw_account_df",
+        "equip_allot_record": "ods_agcy_equip_allot_record_df",
+        "equip_apply": "ods_agcy_equip_apply_df",
+        "equip_apply_record": "ods_agcy_equip_apply_record_df"
+      }
+    },
+    "bill": {
+      "count": 29,
+      "libs": {
+        "hly_billing": 29
+      },
+      "suffixes": {
+        "df": 17,
+        "di": 12
+      },
+      "tables": {
+        "consume_flow": "ods_bill_consume_flow_di",
+        "invoice_account": "ods_bill_invoice_account_df",
+        "invoice_apply": "ods_bill_invoice_apply_di",
+        "invoice_apply_detail": "ods_bill_invoice_apply_detail_di",
+        "invoice_apply_invoice": "ods_bill_invoice_apply_invoice_di",
+        "invoice_bill": "ods_bill_invoice_bill_df",
+        "invoice_bill_detail": "ods_bill_invoice_bill_detail_di",
+        "invoice_bill_vehicle": "ods_bill_invoice_bill_vehicle_df",
+        "invoice_bookkeeping_order": "ods_bill_invoice_bookkeeping_order_df",
+        "invoice_buy_service_order": "ods_bill_invoice_buy_service_order_df",
+        "invoice_car_apply": "ods_bill_invoice_car_apply_df",
+        "invoice_car_info": "ods_bill_invoice_car_info_df",
+        "invoice_consume": "ods_bill_invoice_consume_di",
+        "invoice_item_apply": "ods_bill_invoice_item_apply_di",
+        "invoice_taxer": "ods_bill_invoice_taxer_df",
+        "invoice_taxer_apply": "ods_bill_invoice_taxer_apply_df",
+        "invoice_taxer_group": "ods_bill_invoice_taxer_group_df",
+        "invoice_trade_check_detail": "ods_bill_invoice_trade_check_detail_di",
+        "invoice_trade_check_overview": "ods_bill_invoice_trade_check_overview_df",
+        "invoice_vehicle": "ods_bill_invoice_vehicle_df",
+        "invoice_vehicle_apply": "ods_bill_invoice_vehicle_apply_df",
+        "invoice_vehicle_apply_detail": "ods_bill_invoice_vehicle_apply_detail_df",
+        "invoice_waybill": "ods_bill_invoice_waybill_di",
+        "invoice_waybill_consume": "ods_bill_invoice_waybill_consume_di",
+        "invoice_waybill_invoice": "ods_bill_invoice_waybill_invoice_di",
+        "invoice_waybill_order": "ods_bill_invoice_waybill_order_df",
+        "output_fee_config": "ods_bill_output_fee_config_df",
+        "traffic_flow": "ods_bill_traffic_flow_di",
+        "vehicle_info": "ods_bill_vehicle_info_df"
+      }
+    },
+    "cert": {
+      "count": 6,
+      "libs": {
+        "hly_certification": 6
+      },
+      "suffixes": {
+        "df": 1,
+        "di": 5
+      },
+      "tables": {
+        "tbl_certification": "ods_cert_tbl_certification_di",
+        "tbl_entiprise_info": "ods_cert_tbl_entiprise_info_df",
+        "tbl_order_certification": "ods_cert_tbl_order_certification_di",
+        "tbl_personal_cert_result": "ods_cert_tbl_personal_cert_result_di",
+        "tbl_personal_info": "ods_cert_tbl_personal_info_di",
+        "tbl_user_certification": "ods_cert_tbl_user_certification_di"
+      }
+    },
+    "factor": {
+      "count": 11,
+      "libs": {
+        "hly_factoring": 11
+      },
+      "suffixes": {
+        "df": 5,
+        "di": 6
+      },
+      "tables": {
+        "factoring_capital_bill_info": "ods_factor_factoring_capital_bill_info_di",
+        "factoring_capital_bill_info_flow": "ods_factor_factoring_capital_bill_info_flow_di",
+        "factoring_capital_calc_interest": "ods_factor_factoring_capital_calc_interest_di",
+        "factoring_capital_calc_interest_extra": "ods_factor_factoring_capital_calc_interest_extra_di",
+        "factoring_capital_confirm": "ods_factor_factoring_capital_confirm_df",
+        "factoring_capital_loan": "ods_factor_factoring_capital_loan_df",
+        "factoring_capital_pay_settlement": "ods_factor_factoring_capital_pay_settlement_df",
+        "factoring_capital_product_rule_link": "ods_factor_factoring_capital_product_rule_link_df",
+        "factoring_capital_repayment_schedule": "ods_factor_factoring_capital_repayment_schedule_di",
+        "factoring_capital_user_pay": "ods_factor_factoring_capital_user_pay_di",
+        "factoring_captial_statistic": "ods_factor_factoring_captial_statistic_df"
+      }
+    },
+    "msg": {
+      "count": 6,
+      "libs": {
+        "hly_message": 6
+      },
+      "suffixes": {
+        "df": 2,
+        "di": 4
+      },
+      "tables": {
+        "baseinfo_msg": "ods_msg_baseinfo_msg_di",
+        "baseinfo_msg_scene": "ods_msg_baseinfo_msg_scene_df",
+        "baseinfo_msg_temp": "ods_msg_baseinfo_msg_temp_df",
+        "baseinfo_param_instance": "ods_msg_baseinfo_param_instance_di",
+        "baseinfo_receiver_msg": "ods_msg_baseinfo_receiver_msg_di",
+        "baseinfo_send_record": "ods_msg_baseinfo_send_record_di"
+      }
+    },
+    "pay": {
+      "count": 11,
+      "libs": {
+        "hly_payment": 11
+      },
+      "suffixes": {
+        "df": 6,
+        "di": 5
+      },
+      "tables": {
+        "ewallet_account": "ods_pay_ewallet_account_df",
+        "ewallet_card": "ods_pay_ewallet_card_df",
+        "housekeeper_card": "ods_pay_housekeeper_card_di",
+        "internal_settle_trade": "ods_pay_internal_settle_trade_df",
+        "membership_sub_commission": "ods_pay_membership_sub_commission_df",
+        "pay_bankcard_info": "ods_pay_pay_bankcard_info_df",
+        "payment_dynamicaccountinfo": "ods_pay_payment_dynamicaccountinfo_di",
+        "payment_dynamicaccountinfo_extra": "ods_pay_payment_dynamicaccountinfo_extra_di",
+        "public_transfer_flow": "ods_pay_public_transfer_flow_di",
+        "public_transfer_record": "ods_pay_public_transfer_record_di",
+        "settlement_account": "ods_pay_settlement_account_df"
+      }
+    },
+    "plat": {
+      "count": 3,
+      "libs": {
+        "hly_accesscard": 1,
+        "hly_platform": 3,
+        "hly_usercenter": 2
+      },
+      "suffixes": {
+        "df": 3
+      },
+      "tables": {
+        "baseinfo_dictentry": "ods_plat_baseinfo_dictentry_df",
+        "baseinfo_dicttype": "ods_plat_baseinfo_dicttype_df",
+        "hly_organization": "ods_plat_hly_organization_df"
+      }
+    },
+    "user": {
+      "count": 50,
+      "libs": {
+        "hly_accesscard": 1,
+        "hly_usercenter": 50
+      },
+      "suffixes": {
+        "df": 30,
+        "di": 20
+      },
+      "tables": {
+        "accesscard_orgaccount": "ods_user_accesscard_orgaccount_df",
+        "credit_score_account": "ods_user_credit_score_account_di",
+        "credit_score_blacklist": "ods_user_credit_score_blacklist_df",
+        "credit_score_config_econkind": "ods_user_credit_score_config_econkind_df",
+        "credit_score_detail": "ods_user_credit_score_detail_di",
+        "credit_score_order": "ods_user_credit_score_order_di",
+        "credit_score_thirdinter": "ods_user_credit_score_thirdinter_di",
+        "credit_score_thirdinter_br_courtdetail_ajlc": "ods_user_credit_score_thirdinter_br_courtdetail_ajlc_df",
+        "credit_score_thirdinter_br_courtdetail_bgt": "ods_user_credit_score_thirdinter_br_courtdetail_bgt_df",
+        "credit_score_thirdinter_br_courtdetail_cpws": "ods_user_credit_score_thirdinter_br_courtdetail_cpws_di",
+        "credit_score_thirdinter_br_courtdetail_fygg": "ods_user_credit_score_thirdinter_br_courtdetail_fygg_df",
+        "credit_score_thirdinter_br_courtdetail_ktgg": "ods_user_credit_score_thirdinter_br_courtdetail_ktgg_df",
+        "credit_score_thirdinter_br_courtdetail_shixin": "ods_user_credit_score_thirdinter_br_courtdetail_shixin_df",
+        "credit_score_thirdinter_br_courtdetail_zxgg": "ods_user_credit_score_thirdinter_br_courtdetail_zxgg_df",
+        "credit_score_thirdinter_score_afautofin_qlty": "ods_user_credit_score_thirdinter_score_afautofin_qlty_df",
+        "credit_user_level": "ods_user_credit_user_level_df",
+        "credit_user_level_detail": "ods_user_credit_user_level_detail_df",
+        "recharge_cancel_apply": "ods_user_recharge_cancel_apply_df",
+        "risk_control_rule_record": "ods_user_risk_control_rule_record_di",
+        "user_label": "ods_user_user_label_df",
+        "user_label_info": "ods_user_user_label_info_di",
+        "user_label_macthconfig": "ods_user_user_label_macthconfig_df",
+        "user_label_relation": "ods_user_user_label_relation_di",
+        "user_risk_info": "ods_user_user_risk_info_di",
+        "user_risk_info_new": "ods_user_user_risk_info_new_di",
+        "user_risk_info_new_detail": "ods_user_user_risk_info_new_detail_df",
+        "user_risk_info_new_relation": "ods_user_user_risk_info_new_relation_df",
+        "usercenter_account": "ods_user_usercenter_account_di",
+        "usercenter_account_hcard": "ods_user_usercenter_account_hcard_df",
+        "usercenter_autowithhold": "ods_user_usercenter_autowithhold_df",
+        "usercenter_bind_bank": "ods_user_usercenter_bind_bank_di",
+        "usercenter_dynamicaccount": "ods_user_usercenter_dynamicaccount_di",
+        "usercenter_freeze_account": "ods_user_usercenter_freeze_account_di",
+        "usercenter_leveltag": "ods_user_usercenter_leveltag_df",
+        "usercenter_leveltag_user": "ods_user_usercenter_leveltag_user_df",
+        "usercenter_organization": "ods_user_usercenter_organization_df",
+        "usercenter_personlinkaccount": "ods_user_usercenter_personlinkaccount_di",
+        "usercenter_platformorguser": "ods_user_usercenter_platformorguser_df",
+        "usercenter_protocol_guarantor": "ods_user_usercenter_protocol_guarantor_df",
+        "usercenter_protocol_guarantor_file": "ods_user_usercenter_protocol_guarantor_file_df",
+        "usercenter_protocol_monitor": "ods_user_usercenter_protocol_monitor_df",
+        "usercenter_protocol_monitor_rel": "ods_user_usercenter_protocol_monitor_rel_df",
+        "usercenter_protocol_order": "ods_user_usercenter_protocol_order_df",
+        "usercenter_protocol_orderchange": "ods_user_usercenter_protocol_orderchange_df",
+        "usercenter_protocol_template": "ods_user_usercenter_protocol_template_df",
+        "usercenter_spreadcode": "ods_user_usercenter_spreadcode_di",
+        "usercenter_unionquickpay": "ods_user_usercenter_unionquickpay_di",
+        "usercenter_unionquickpay_log": "ods_user_usercenter_unionquickpay_log_di",
+        "usercenter_unionquickpay_protocol": "ods_user_usercenter_unionquickpay_protocol_di",
+        "usercenter_user": "ods_user_usercenter_user_di"
+      }
+    },
+    "wbar": {
+      "count": 27,
+      "libs": {
+        "hly_accesscard": 10,
+        "hly_billing": 6,
+        "hly_whitebar": 27
+      },
+      "suffixes": {
+        "df": 10,
+        "di": 17
+      },
+      "tables": {
+        "billing_billinfo": "ods_wbar_billing_billinfo_di",
+        "billing_billitem": "ods_wbar_billing_billitem_di",
+        "billing_busipricingrule": "ods_wbar_billing_busipricingrule_df",
+        "billing_orderbusi": "ods_wbar_billing_orderbusi_di",
+        "billing_overdue_fine_info": "ods_wbar_billing_overdue_fine_info_di",
+        "billing_pay_record": "ods_wbar_billing_pay_record_di",
+        "billing_price_combine": "ods_wbar_billing_price_combine_df",
+        "billing_pricingunion": "ods_wbar_billing_pricingunion_df",
+        "billing_vehicle_info": "ods_wbar_billing_vehicle_info_di",
+        "billing_vehicle_new_liquidated_damages": "ods_wbar_billing_vehicle_new_liquidated_damages_df",
+        "credit_score_remain": "ods_wbar_credit_score_remain_df",
+        "credit_score_riskdetail": "ods_wbar_credit_score_riskdetail_df",
+        "payment_dynamic_detail": "ods_wbar_payment_dynamic_detail_di",
+        "whitebar_account": "ods_wbar_whitebar_account_di",
+        "whitebar_account_temp_amount": "ods_wbar_whitebar_account_temp_amount_df",
+        "whitebar_apply": "ods_wbar_whitebar_apply_di",
+        "whitebar_autowithhold": "ods_wbar_whitebar_autowithhold_df",
+        "whitebar_black_detail": "ods_wbar_whitebar_black_detail_di",
+        "whitebar_busiaccountattr": "ods_wbar_whitebar_busiaccountattr_di",
+        "whitebar_chgorderbusi_order": "ods_wbar_whitebar_chgorderbusi_order_df",
+        "whitebar_do_black": "ods_wbar_whitebar_do_black_di",
+        "whitebar_dynabill": "ods_wbar_whitebar_dynabill_di",
+        "whitebar_dynamicaccount": "ods_wbar_whitebar_dynamicaccount_di",
+        "whitebar_increase_limit": "ods_wbar_whitebar_increase_limit_df",
+        "whitebar_total_amount": "ods_wbar_whitebar_total_amount_di",
+        "whitebar_transferaccount": "ods_wbar_whitebar_transferaccount_di",
+        "whitebar_userext": "ods_wbar_whitebar_userext_di"
+      }
+    },
+    "wms": {
+      "count": 12,
+      "libs": {
+        "hly_wms": 12
+      },
+      "suffixes": {
+        "df": 7,
+        "di": 5
+      },
+      "tables": {
+        "goods": "ods_wms_goods_di",
+        "goods_back": "ods_wms_goods_back_df",
+        "goods_change_record": "ods_wms_goods_change_record_di",
+        "goods_change_record_detail": "ods_wms_goods_change_record_detail_di",
+        "goods_move_record_count": "ods_wms_goods_move_record_count_df",
+        "goods_move_record_detail": "ods_wms_goods_move_record_detail_di",
+        "inventory_checking": "ods_wms_inventory_checking_df",
+        "inventory_checking_detail": "ods_wms_inventory_checking_detail_df",
+        "inventory_checking_product": "ods_wms_inventory_checking_product_df",
+        "product": "ods_wms_product_df",
+        "store_house": "ods_wms_store_house_df",
+        "store_house_flow": "ods_wms_store_house_flow_di"
+      }
+    }
+  },
+  "suffixes": [
+    "df",
+    "di"
+  ],
+  "superusers": [
+    [
+      1,
+      "archery"
+    ],
+    [
+      5,
+      "dba"
+    ]
+  ],
+  "target_db": "ods",
+  "unparsed": []
+}
