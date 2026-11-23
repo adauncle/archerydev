@@ -449,6 +449,75 @@ def _is_mysql_only_part(part: str) -> bool:
     return any(pat.match(p) for pat in _MYSQL_ONLY_PART_PATTERNS)
 
 
+# ===== 非 ADD COLUMN / DELETE 语句的表名提取 (只给审计展示用) =====
+## CUSTOM-MODIFIED: 2026-11-23 @ mavis
+## 关联: docs/changelogs/2026-11-23_ddl-sync-detail-reason-and-table.md
+##
+## 为什么加: Doris 路线对 UPDATE / DROP / INSERT 等语句一律 skipped, 但之前
+##   table 留空 -> history 落库 "(未识别)" -> DBA 在详情页看到「表 (未识别)」,
+##   完全不知道涉及哪张表 (生产 wf#5113: 4 条 UPDATE, 表明明是
+##   accesscard_cardaccount / accesscard_obuinfo)。
+##   CREATE INDEX 早就补过表名 (2026-09-17), UPDATE 这类没补。
+##
+## ⚠ **只影响审计展示, 不影响同步判定**: 这类语句 supported=False,
+##   `_should_sync` 根本不会被调用, 白/黑名单判定逻辑一行未动。
+##
+## 注: 四个 regex 都带 re.MULTILINE —— 渲染时的「脏数据兜底」要用 search(),
+##   而历史脏数据里中文说明会粘在语句前面 (老代码把注释劈坏), 只有行首匹配
+##   才捞得回来。match() 时 MULTILINE 不改变行为 (match 永远锚在位置 0)。
+_UPDATE_TABLE_RE = re.compile(
+    r"^\s*UPDATE\s+(?:LOW_PRIORITY\s+)?(?:IGNORE\s+)?"
+    r"`?(?P<schema>[^`\s.()]+(?:\.`?[^`\s.()]+`?)?`?\.)?`?"
+    r"(?P<table>[^`\s(]+)`?\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_DROP_TABLE_RE = re.compile(
+    r"^\s*DROP\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+EXISTS\s+)?"
+    r"`?(?P<schema>[^`\s.()]+(?:\.`?[^`\s.()]+`?)?`?\.)?`?"
+    r"(?P<table>[^`\s(]+)`?\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_INSERT_TABLE_RE = re.compile(
+    r"^\s*(?:INSERT|REPLACE)\s+(?:IGNORE\s+|LOW_PRIORITY\s+)*INTO\s+"
+    r"`?(?P<schema>[^`\s.()]+(?:\.`?[^`\s.()]+`?)?`?\.)?`?"
+    r"(?P<table>[^`\s(]+)`?\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_CREATE_TABLE_RE = re.compile(
+    r"^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"`?(?P<schema>[^`\s.()]+(?:\.`?[^`\s.()]+`?)?`?\.)?`?"
+    r"(?P<table>[^`\s(]+)`?\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_OTHER_TABLE_RES = (
+    _UPDATE_TABLE_RE, _DROP_TABLE_RE, _INSERT_TABLE_RE, _CREATE_TABLE_RE,
+)
+
+
+def _extract_statement_table(statement: str, loose: bool = False) -> str:
+    """从任意语句里提取表名 (只给审计展示用, **不参与同步判定**)。
+
+    loose=False (写时): 锚定匹配 —— 语句是清洗过的干净语句。
+    loose=True  (渲染时兜底): 锚定匹配不上再按行首搜索 —— 历史脏数据里
+        老代码把注释劈坏后, 中文说明会粘在语句前面, 只有行首匹配捞得回来。
+
+    Returns:
+        表名 (不带 schema / 反引号); 提取不到返 ""。
+    """
+    if not statement:
+        return ""
+    for pat in _OTHER_TABLE_RES:
+        m = pat.match(statement)
+        if m:
+            return (m.group("table") or "").strip("`")
+    if loose:
+        for pat in _OTHER_TABLE_RES:
+            m = pat.search(statement)
+            if m:
+                return (m.group("table") or "").strip("`")
+    return ""
+
+
 def _extract_doris_statements(sql_content: str) -> list:
     """识别 Doris 分支要同步的语句 (只放行 ADD COLUMN / DELETE)。
 
@@ -529,6 +598,10 @@ def _extract_doris_statements(sql_content: str) -> list:
                 "与 MySQL B-tree 索引语义不同, 已跳过"
             )
         else:
+            # CUSTOM-MODIFIED: 2026-11-23 补表名 (UPDATE/DROP/INSERT/CREATE) @ mavis
+            # 关联: docs/changelogs/2026-11-23_ddl-sync-detail-reason-and-table.md
+            # 只影响审计展示: 这类语句 supported=False, _should_sync 不会被调用
+            item["table"] = _extract_statement_table(cleaned)
             item["reason"] = "Doris 侧只同步 ADD COLUMN 与 DELETE, 该语句已跳过"
         result.append(item)
     return result

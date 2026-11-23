@@ -1,0 +1,71 @@
+fix(sql): 源工单详情页跨库同步块 —— 跳过原因被吞 / wf#None / 文案不准 / 表名未识别
+
+生产 wf#5113 详情页的「DDL 跨库同步 - 已配置」块:
+4 条记录全是 `wf#None () -> /`、状态「跳过 (白名单不含/黑名单含, 不生成镜像工单)」、表「(未识别)」。
+DBA 既不知道**为什么**跳过, 也不知道涉及**哪张表**。
+
+【先澄清: 这不是 E6 修复失效】
+wf#5113 的原始 SQL 是 4 条 UPDATE (不是 DELETE / ALTER)。
+Doris 放行矩阵只放行 ADD COLUMN + DELETE, UPDATE 一律 skipped 是**符合设计**的。
+且这 4 条 history (id=55~58) 的 created_at = 2026-11-23 11:01:11,
+在 E6 修复上线 (10:52 重启) **之后** —— 就是新代码产生的。
+新代码对这段 SQL 拆出 4 条语句、kind 全是 other, 与生产 4 条 history 完全对上。
+
+【4 处缺陷与修法】纯展示层, 不动同步判定
+D1 跳过的真实原因被吞掉 (最严重, 误导 DBA)
+  模板渲染的是 `h.get_sync_status_display` —— 那是 SYNC_STATUS_CHOICES 的
+  **固定中文描述**「跳过 (白名单不含/黑名单含, 不生成镜像工单)」;
+  真实原因在 h.error_message 里, 模板压根没渲染。
+  ⇒ DBA 看到「白名单不含/黑名单含」会去查白名单, 但真实原因根本没走到名单那一步。
+  修法: 状态标签后追加渲染 h.error_message (红色标注)。
+D2 `wf#None () -> /`
+  target_workflow 是 on_delete=SET_NULL 的 FK, skipped/failed 时就是 None;
+  模板无条件渲染 `wf#{{ h.target_workflow_id }}` -> None 渲染成字符串 "None",
+  `{{ h.target_workflow.workflow_name }}` 在 None 时静默渲染成空 -> `()`。
+  修法: 按 `{% if h.target_workflow_id %}` 分支, 没有就显示「未生成镜像工单」。
+D3 「共触发 N 个镜像工单」与事实不符
+  N 取的是 `ddl_sync_as_source|length` = history **记录条数**, 不是镜像工单数。
+  #5113 这 4 条全是 skipped, 实际镜像工单数 = 0。
+  修法: 文案改成「共 N 条同步判定, 其中 M 条已生成镜像工单」(M 由 view 统计);
+        徽标全跳过时从「联动中」改成「已判定」, alert 由 warning 降为 info。
+D4 表名显示「(未识别)」
+  Doris 分支只对 ADD COLUMN / DELETE 提取表名, UPDATE/DROP/INSERT 一律留空
+  -> history 落库 "(未识别)"。CREATE INDEX 早就补过 (2026-09-17), UPDATE 这类没补。
+  修法 (两处, 共用一套 regex, 不另写第二份规则):
+    写时补: _extract_doris_statements 的「其它语句」分支也提表名;
+    渲染时兜底: 历史行的 table_name 已是 "(未识别)", view 渲染前用 h.ddl_text
+                在**内存里**重新解析补上 —— **不写库** (历史数据不用刷)。
+    解析函数 _extract_statement_table(statement, loose=False):
+    写时用锚定匹配 (语句干净), 渲染时用行首搜索 (历史脏数据里老代码把注释劈坏后,
+    中文说明粘在语句前面, 锚定匹配不上, 只有行首搜索捞得回来)。
+
+【同步判定零变化】
+这类语句 supported=False, `_should_sync` 根本不会被调用, 白/黑名单判定一行未动。
+放行矩阵不变 (UPDATE 仍 skipped)。历史数据零改动 (只补内存里的展示值)。
+
+【验证】
+- 新增 tests/test_ddl_sync_detail_reason_and_table.py (17 项), 全过
+  含不变量: UPDATE 仍 unsupported / 跳过原因不变 / kind 仍是 other
+- ddl_sync 相关全量回归: 161 passed (原 144 + 新增 17)
+- 134 dev 端到端真跑 25/25: 造真实源工单 + SqlWorkflowContent + WorkflowAudit +
+  DdlSyncHistory, 用 Django test client 打**真实路由** /detail/<id>/, 断言渲染出来的 HTML
+  场景A (4 条全 skipped, 生产 wf#5113 形态):
+    渲染为「已判定」+「共 4 条同步判定, 其中 0 条已生成镜像工单」,
+    每行「未生成镜像工单」+「· 原因 Doris 侧只同步 ADD COLUMN 与 DELETE, 该语句已跳过」
+    +「· 表 accesscard_x」(真实表名, 不是「(未识别)」), 整页无 wf#None
+  场景B (1 条 syncing + 1 条 skipped):
+    「联动中」+「共 2 条同步判定, 其中 1 条已生成镜像工单」,
+    镜像工单行显示 wf#10154 + 目标 doris / ods, 跳过行显示真实原因
+  演练产物清理干净: history 16 -> 16, 工单 128 -> 128
+- 全仓回归: 611 passed / 7 failed / 11 deselected
+  7 个 failed 全是钉钉 OA 线既有测试夹具 bug (ext_group_dingtalk_auditor 外键 1452),
+  与本次改动无关; 数字对账 E6 基线 594 + 本次新增 17 = 611 吻合
+
+【实战踩坑】HTML 注释不是隐形的
+修 D2 时在模板注释里写了 'wf#None () -> /' —— HTML 注释会**原样输出到页面**,
+渲染结果里有 4 处 wf#None (标题/页头/模板注释/JS 变量),
+断言「整页不再出现 wf#None」反被自己的注释绊住, 第一次演练报 2 个 FAIL (假阴性)。
+定位: 把 wf#None 在整页的出现位置逐个打出来看上下文, 一眼看出是注释和工单名。
+修法: 注释改写不含该字面量, 并补单测 test_template_has_no_wf_none_literal 锁住。
+
+CHANGELOG: docs/changelogs/2026-11-23_ddl-sync-detail-reason-and-table.md
