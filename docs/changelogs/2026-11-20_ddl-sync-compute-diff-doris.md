@@ -102,7 +102,70 @@ Doris 分支在两种情况下给 `hint`：
 
 ## 4. 验证
 
-见 `docs/changelogs/2026-11-20_ddl-sync-one-click-overwrite-guard.md` §4（同批交付）。
+### 4.1 单测（134 dev）
+
+新增 `tests/test_ddl_sync_compute_diff_doris.py`（10 项），全过：
+
+| 用例 | 覆盖 |
+|---|---|
+| `test_doris_whitelist_is_not_empty` | ★ 白名单不再是空集 |
+| `test_doris_blacklist_is_only_tables_without_counterpart` | ★ 黑名单不再��全集 |
+| `test_doris_whitelist_and_blacklist_partition_source` | 白+黑恰好划分源表 |
+| `test_doris_orphans_only_own_prefix` | 别的业务库的表不进孤儿 |
+| `test_doris_orphans_lists_unclaimed_own_prefix_tables` | 真孤儿算得对 |
+| `test_counts_are_real_numbers` | source_count / target_count 是真实张数 |
+| `test_hint_when_prefix_not_configured` | 简称没配 → 有提示 |
+| `test_hint_when_nothing_matched` | 简称配错 → 提示里写出现在配的简称 |
+| `test_no_hint_when_all_good` | 正常时无提示 |
+| `test_mysql_pair_behavior_unchanged` | **MySQL 路线行为逐条不变** |
+
+### 4.2 134 dev 端到端真跑（25/25）
+
+连真实 dev MySQL 源库 + 真实 dev Doris，用平台自己的 `compute_diff`：
+
+| 断言 | 结果 |
+|---|---|
+| compute_diff 白名单 == 用生产映射函数独立算的真值 | ✅ 2 / 2 |
+| compute_diff 黑名单 == 真值 | ✅ 9 / 9 |
+| 白名单非空（老代码恒为 0） | ✅ 2 张 |
+| 黑名单小于源表总数（老代码恒为全集） | ✅ 9 / 11 |
+| source_count / target_count == 真实张数 | ✅ |
+| orphans 只含本库前缀 | ✅ |
+| 两次 compute_diff 结果一致（幂等） | ✅ |
+| 演练产物清理干净（库对/清单/审计日志/镜像工单数全回基线） | ✅ |
+
+### 4.3 110 prod 上线后复验（37/37）
+
+| 组 | 结果 |
+|---|---|
+| id=22 建议白名单 == 真值 == 当前已配白名单（集合相等） | ✅ 144 / 144 / 144 |
+| id=22 建议黑名单 == 真值 | ✅ 496 / 496 |
+| id=23 建议白名单 == 真值 == 当前已配白名单 | ✅ 29 / 29 / 29 |
+| id=23 建议黑名单 == 真值 | ✅ 77 / 77 |
+| 简称配错 → 白名单 0 张 + 给出 hint | ✅ |
+| 库对总数 21（19 MySQL + 2 Doris）、history 50、镜像工单 34 无增 | ✅ |
+
+### 4.4 回归
+
+- **ddl_sync 相关全量**（134 dev）：**128 passed**（原 106 + 新增 22）
+- **真实 HTTP**（打运行中的 gunicorn，9/9）：Doris 库对详情页新文案、
+  `data-existing-count` 携带现有条数（id=22 = 144 / id=23 = 106）、
+  hint 位存在、静态 JS 为新版本；
+  **MySQL 库对详情页文案未被串改**（标题仍是「按历史库」、白名单标签仍是「业务库 ∩ 历史库」）。
+
+### 4.5 连带的生产配置修正
+
+`doris_ods_hly_billing`（id=23）的 `target_table_prefix` 配成了 `ods`（应为 `bill`），
+命中 0/106，该库对一条都同步不了。已按映射规则修正并重建清单：
+
+| 项 | 修正前 | 修正后 |
+|---|---|---|
+| `target_table_prefix` | `ods` | **`bill`** |
+| 白名单 | 0 张 | **29 张**（与 `ods_bill_*` 严格 1:1） |
+| 黑名单 | 106 张（其中 29 张本该同步） | **77 张**（真正无对应表的） |
+
+修正后 `_should_sync` 实判：29 张白名单全部放行、77 张黑名单全部不放行；
+`invoice_account` → `ods_bill_invoice_account_df` ✅。
 
 ## 5. 关联文件
 

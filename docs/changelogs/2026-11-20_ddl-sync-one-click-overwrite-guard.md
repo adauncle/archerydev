@@ -83,7 +83,55 @@ with transaction.atomic():
 
 ## 4. 验证
 
-见 `docs/changelogs/2026-11-20_ddl-sync-compute-diff-doris.md` §4（同批交付）。
+### 4.1 单测（134 dev）
+
+新增 `tests/test_ddl_sync_one_click_overwrite.py`（12 项），全过：
+
+| 用例 | 覆盖 |
+|---|---|
+| `test_overwrite_without_confirm_is_rejected` | ★ 未确认 → 400 且一行没删 |
+| `test_reject_message_states_how_many_will_be_deleted` | ★ 消息写明将删除几条 + 怎么绕过 |
+| `test_overwrite_with_confirm_works` | 带确认 → 正常覆盖 |
+| `test_overwrite_without_existing_config_needs_no_confirm` | 原本没配置时不需要确认（老调用方不受影响） |
+| `test_incremental_does_not_delete_existing` | ★ 增量不删现有 |
+| `test_incremental_skips_existing` | 已存在跳过、计入 skipped |
+| `test_incremental_blacklist_wins` | 同表既白又黑 → 按黑名单 |
+| `test_incremental_does_not_touch_existing_sync_type` | 增量不修改已有行 |
+| `test_invalid_mode_is_rejected` / `test_non_array_input_is_rejected` | 参数校验 |
+| `test_overwrite_is_default_mode` | 不传 mode 默认覆盖（向后兼容） |
+| `test_duplicate_input_does_not_crash` | 重复勾选不撞 unique_together |
+
+### 4.2 134 dev 端到端真跑（打真实路由，25/25）
+
+| 断言 | 结果 |
+|---|---|
+| 覆盖模式未确认 → 400 | ✅ |
+| **未确认时现有配置一行都没删** | ✅ |
+| 未确认时白名单内容没变 | ✅ |
+| 拒绝响应是 JSON（不是错误页）且带业务消息 | ✅ |
+| 增量模式 → 200，`deleted_count = 0` | ✅ |
+| 增量模式保留原有白名单 + 新增新表 | ✅ |
+| 覆盖模式已确认 → 正常覆盖，清单 == 真值 | ✅ |
+| `_should_sync` 与 compute_diff 建议白名单一致 | ✅ |
+| 演练产物清理干净 | ✅ |
+
+### 4.3 110 prod 上线后复验
+
+覆盖闸口的验证**整体包在外层 `transaction.atomic()` 里、测完强制回滚** ——
+万一闸口没生效，DELETE 也只在事务里发生，不会落库。
+
+| 断言 | 结果 |
+|---|---|
+| 闸口响应是 JSON（不是错误页） | ✅ |
+| 覆盖未确认 → 400 | ✅ |
+| 错误消息写明将删除的条数（144 条） | ✅ |
+| 错误消息提示 `confirm_overwrite` / `incremental` | ✅ |
+| 事务回滚后 id=22 清单**逐条一致** | ✅ 144 → 144 |
+| 没有多出探针表名 | ✅ |
+
+### 4.4 回归
+
+ddl_sync 相关全量 **128 passed**（原 106 + 新增 22）；真实 HTTP 打运行中的 gunicorn **9/9**。
 
 ## 5. 关联文件
 
