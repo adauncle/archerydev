@@ -362,6 +362,32 @@ def _apply_transform_rule(sql_content: str, pair: DdlSyncPair, table_name: str) 
 ##   生产 ods 库实测: 334 张表 100% 可解析、100% 反查命中源表、严格 1:1
 _DORIS_TABLE_PREFIX = "ods"
 
+## CUSTOM-MODIFIED: 2026-11-27 varchar/char 列统一放大到 varchar(65533) @ mavis
+## 关联: docs/changelogs/2026-11-27_ddl-sync-doris-varchar-65533.md
+##
+## 业务: 产品负责人要求 —— 源工单新增列是 varchar() / char() 的,
+##   统一生成 Doris 镜像工单为 varchar(65533)。
+##   65533 = Doris 的 VARCHAR 最大长度 (字节); utf8mb4 下一个字符最多 4 字节,
+##   所以实际约 16383 个字符 —— 相对源库的 varchar(n) 是**放宽**, 不会截断源数据。
+##
+## 为什么 char 也转成 varchar:
+##   MySQL 的 CHAR(n) 是「定长补空格」语义, Doris 的 CHAR 语义不同,
+##   两边不一致时同一份数据的尾部空格会对不上。统一落 varchar -> 不补空格, 存源库真实值。
+##
+## 影响面: **只有 Doris 分支** ——
+##   _to_doris_add_column() 只被 _sync_doris_pair() 调用 (Doris 目标库);
+##   MySQL->MySQL 路线走 _apply_transform_rule(), 不经过这里 => MySQL 路线零影响。
+_DORIS_VARCHAR_MAX_LEN = 65533
+
+# 列定义里的「列名 + 类型」: 只认 VARCHAR / CHAR, 且必须是**段首**
+# (段首 = 逗号分段后的每段开头; 防 COMMENT 'varchar(10)' / DEFAULT 'char(1)' 里的字样被误改)
+_DORIS_WIDEN_VARCHAR_RE = re.compile(
+    r"^(?P<head>\s*(?:`[^`]+`|[A-Za-z_][\w$]*)\s+)"
+    r"(?P<type>VARCHAR|CHAR)\s*\(\s*(?P<len>\d+)\s*\)"
+    r"(?P<tail>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
 # ALTER TABLE [db.]tbl ADD [COLUMN] col_def
 _DORIS_ADD_COLUMN_RE = re.compile(
     r"^\s*ALTER\s+TABLE\s+`?(?P<schema>[^`\s.()]+(?:\.`?[^`\s.()]+`?)?`?\.)?`?"
@@ -607,17 +633,53 @@ def _extract_doris_statements(sql_content: str) -> list:
     return result
 
 
+def _widen_varchar_to_doris_max(part: str) -> tuple:
+    """列定义里的 varchar(n) / char(n) -> varchar(65533)。
+
+    只认**段首**的「列名 + 类型」, 只改 VARCHAR / CHAR 两类;
+    COMMENT / DEFAULT 里的字样不动 (那是数据, 不是类型)。
+    DECIMAL(10,2) / ENUM(...) / TEXT / BINARY(16) / VARBINARY(16) / DATETIME 一律不动。
+
+    ## CUSTOM-MODIFIED: 2026-11-27 @ mavis
+    ## 关联: docs/changelogs/2026-11-27_ddl-sync-doris-varchar-65533.md
+
+    Returns:
+        (新片段, 转换说明)  说明为空 = 没改
+    """
+    m = _DORIS_WIDEN_VARCHAR_RE.match(part)
+    if not m:
+        return part, ""
+    old_type = m.group("type").upper()
+    old_len = m.group("len")
+    head, tail = m.group("head"), m.group("tail")
+
+    # CHAR(n) BINARY / VARCHAR(n) BINARY: BINARY 是 MySQL 的 CHAR/VARCHAR 属性
+    # (定长转变长), Doris 没有这个概念 -> 一并剥掉, 否则 Doris 语法错
+    new_tail = re.sub(r"^\s+BINARY\b", "", tail, flags=re.IGNORECASE)
+    dropped_binary = new_tail != tail
+
+    note = "%s(%s) -> VARCHAR(%d)" % (old_type, old_len, _DORIS_VARCHAR_MAX_LEN)
+    if dropped_binary:
+        note += " (并剥掉 MySQL 专有的 BINARY 属性)"
+    return "%sVARCHAR(%d)%s" % (head, _DORIS_VARCHAR_MAX_LEN, new_tail), note
+
+
 def _to_doris_add_column(coldef: str, target_table: str) -> tuple:
     """MySQL ADD COLUMN -> Doris ADD COLUMN。
 
     剥掉 MySQL 专有子句 (ALGORITHM/LOCK/ENGINE/ROW_FORMAT/CHARSET/COLLATE/FIRST ...),
     保留 COMMENT / AFTER / NOT NULL / DEFAULT。
 
+    ## CUSTOM-MODIFIED: 2026-11-27 varchar/char -> varchar(65533) @ mavis
+    ## 关联: docs/changelogs/2026-11-27_ddl-sync-doris-varchar-65533.md
+    ## 业务: 产品负责人要求源工单新增的 varchar()/char() 列, 在 Doris 镜像工单里
+    ##   统一落成 varchar(65533) (Doris 的 VARCHAR 上限)。详见 _widen_varchar_to_doris_max。
+
     Returns:
         (sql, note)  sql 空串 = 转换失败;  note = 转换说明 (写日志用)
     """
     parts = _split_top_level(coldef)
-    kept, dropped = [], []
+    kept, dropped, widened = [], [], []
     for part in parts:
         if _is_mysql_only_part(part):
             dropped.append(part)
@@ -629,6 +691,10 @@ def _to_doris_add_column(coldef: str, target_table: str) -> tuple:
         if new_part != part:
             dropped.append("FIRST")
             part = new_part
+        # ★ varchar(n)/char(n) -> varchar(65533)
+        part, widen_note = _widen_varchar_to_doris_max(part)
+        if widen_note:
+            widened.append(widen_note)
         if part:
             kept.append(part)
     if not kept:
@@ -637,6 +703,8 @@ def _to_doris_add_column(coldef: str, target_table: str) -> tuple:
     note = ""
     if dropped:
         note = "已剥离 MySQL 专有子句: %s" % ", ".join(dropped)
+    if widened:
+        note = (note + "; " if note else "") + "字符列长度统一放大到 Doris 上限: %s" % "; ".join(widened)
     return sql, note
 
 
