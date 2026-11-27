@@ -130,7 +130,7 @@ DBA 在详情页/日志里能看到这次改写，不至于对着源工单和镜
 | 范围 | 结果 |
 |---|---|
 | `tests/` -k "ddl_sync" | **198 passed**（既有 173 + 新增 25） |
-| 全仓 `tests/` | 见 §8 上线记录（沿用既有基线：钉钉 OA 线 7 个历史夹具 bug 不变） |
+| 全仓 `tests/`（`--deselect tests/test_sql_inspect_tasks.py`） | **648 passed / 7 failed** —— 失败的 7 条全是**钉钉 OA 线的既有夹具 bug**（`ext_group_dingtalk_auditor` 外键 1452），与本次改动无关，失败集合与改动前**完全一致**（改动前 623 passed / 7 failed，623 + 25 = 648 吻合） |
 
 ### 6.3 134 dev 端到端真跑：17/17 全绿
 
