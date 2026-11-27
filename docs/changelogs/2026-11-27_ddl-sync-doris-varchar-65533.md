@@ -162,15 +162,47 @@ Doris 不支持，现有的 `_MYSQL_ONLY_PART_PATTERNS` 只匹配 `CHARSET=x` / 
 
 ## 8. 110 prod 上线记录
 
-（待授权后回填）
+**上线时间**：2026-11-27 16:24:22 · **授权**：产品负责人当轮明确同意
+**性质**：只改 1 个 Python 文件 —— 不改数据库结构、不动任何业务库表、不改 MySQL 历史库路线
 
-上线步骤（授权后执行）：
+### 8.1 五步执行记录
 
-1. scp `sql/extensions/ddl_sync/services/sync_trigger.py` 到 110 prod 应用目录（md5 双向校验）
-2. `systemctl restart archery-v114-gunicorn` + `systemctl restart archery-v114-qcluster`（两个必须同时）
-3. 复验：新生成的 Doris 镜像工单里 varchar/char 列 = `varchar(65533)`；
-   MySQL 路线镜像工单 SQL 不变；已有镜像工单与 history 不变
-4. 清理 110 prod 临时文件
+| 步 | 动作 | 结果 |
+|---|---|---|
+| ① | scp `sync_trigger.py` 到 110 prod 应用目录 | md5 双向校验一致：`86ebc23a51db67ade9a53faba901732f`；属主 `archery:archery`、664 |
+| ② | 备份原文件 | `_bak_doris_sync_p4_20261127/sync_trigger.py.bak`，md5 `dad44b10fb88f2f1e65fc71cd516582b`（= 上线前线上文件的 md5） |
+| ③ | 同时重启 `archery-v114-gunicorn` + `archery-v114-qcluster` | 16:24:22 重启 → 16:24:50 两个服务均 `active` |
+| ④ | 复验（见 §8.2） | **17/17 PASS** |
+| ⑤ | 清理 | 110 prod `/tmp` 无本次残留（全程 echo 管道，未传任何文件）；回滚锚点 `_bak_doris_sync_p4_20261127/` **保留** |
+
+### 8.2 生产复验（17/17 PASS）
+
+| 段 | 判据 | 结果 |
+|---|---|---|
+| 1 | **生产上实际加载的代码**的 Doris 分支改写：`VARCHAR(64)`→`VARCHAR(65533)`；`char(10)`→`VARCHAR(65533)`；`varchar ( 64 )`→`VARCHAR(65533)`；`COMMENT 'varchar(10)'` **不被误改**；`DECIMAL(10,2)` / `TEXT` / `INT` 原样 | 8/8 PASS |
+| 2 | **MySQL 历史库路线零影响**：生产上 `_apply_transform_rule()` 处理 `VARCHAR(64)` / `char(10)` 都**原样保留**，不含 65533 | 2/2 PASS |
+| 3 | **部署零副作用**：工单最新一条 `16:05:27`、同步 history 最新 `11:43:09`、操作日志最新 `11:43:03` —— **全部早于部署时刻 16:24:22** ⇒ 部署后没产生任何新数据；库对 32 / 清单行 1827 未动 | 5/5 PASS |
+| 4 | **gunicorn 真实 HTTP**：库对列表页 302、查询页 302（跳登录页 = 路由与 gunicorn 都活着，非 5xx） | 2/2 PASS |
+
+> **第 3 段是本次最关键的部署证据**：计数不能证明「没动过」——
+> 上线前 4 天（11/23 → 11/27）生产自然产生了 29 条工单 / 21 条同步记录 / 3 条操作日志，
+> 拿 11/23 的旧基线比会误判成「数据被改了」。
+> 用**时间戳**比才准：最新一条数据都早于部署时刻 ⇒ 部署没写任何业务数据。
+
+### 8.3 回滚方式
+
+```bash
+# 110 prod 回滚 (文件回退 + 重启两个服务)
+cp /dbdata/archery_v114_c9236a0/_bak_doris_sync_p4_20261127/sync_trigger.py.bak \
+   /dbdata/archery_v114_c9236a0/sql/extensions/ddl_sync/services/sync_trigger.py
+chown archery:archery /dbdata/archery_v114_c9236a0/sql/extensions/ddl_sync/services/sync_trigger.py
+chmod 664 /dbdata/archery_v114_c9236a0/sql/extensions/ddl_sync/services/sync_trigger.py
+systemctl restart archery-v114-gunicorn && systemctl restart archery-v114-qcluster
+```
+
+回滚后行为回到 11/23 的状态（varchar/char 原样同步到 Doris）。
+**注意**：已经按新口径生成的镜像工单**不会**被回滚改回去（工单 SQL 是快照），
+但它们也还没被执行 —— DBA 在页面上看到不对可以直接终止。
 
 ## 9. 本轮踩坑（都是脚本/断言问题，**产品代码零改动**）
 
@@ -181,6 +213,10 @@ Doris 不支持，现有的 `_MYSQL_ONLY_PART_PATTERNS` 只匹配 `CHARSET=x` / 
 | 3 | 演练建表报「表已存在」 | `SHOW CREATE TABLE` 返回的表名**不带库名前缀**，按固定字符串替换没匹配上 | 用正则替换 `CREATE TABLE` 后的表名整段 |
 | 4 | S3 取到的镜像工单 SQL 是 Doris 那条 | 两个演练库对**同源**（源实例+源库相同），一份源工单同时命中两条路线 ⇒ 产出两个**同名**镜像工单 | MySQL 路线改用另一个 MySQL 实例 + 真实表名，并把 dev 上既有的同源库对临时禁用（收尾恢复） |
 | 5 | S4 报「not enough arguments for format string」 | `"残留 %s" % rows`，`rows` 是**元组** ⇒ Python 把整个元组当参数 | 改成 `"残留 %s" % (rows,)` |
+| 6 | 远端脚本 `AssertionError: CODE 里不能出现单引号` | 远端代码被包在单引号里 `echo` 过去，测试用例里写了 `COMMENT 'varchar(10)'` | 用 `Q = chr(39)` 拼出来（项目老坑，第 N 次） |
+| 7 | 复验报 `FieldError: Cannot resolve keyword 'created_at'` | `SqlWorkflow` 的时间字段叫 **`create_time`**，不叫 `created_at`（`DdlSyncHistory`/`DdlSyncAuditLog` 才是 `created_at`） | 按模型分别传字段名 |
+| 8 | 复验报 `localtime() cannot be applied to a naive datetime` | 生产 `USE_TZ=False`，存的是 naive datetime | `timezone.is_aware(dt)` 判断后再 `localtime()` |
+| 9 | 复验拿 11/23 的旧基线比，误判「工单数变了」 | 生产 4 天里自然产生了 29 条工单 / 21 条 history / 3 条操作日志，**跟本次改动无关** | 改用**部署时刻前后对比**（最新数据时间戳 vs 部署时刻），计数只当参考 |
 
 ## 10. 关联文件
 
@@ -188,5 +224,6 @@ Doris 不支持，现有的 `_MYSQL_ONLY_PART_PATTERNS` 只匹配 `CHARSET=x` / 
   `_to_doris_add_column()`（改写接入点）
 - `tests/test_ddl_sync_doris_varchar_widen.py` —— 本次新增单测（25 项）
 - `scripts/_phase4_drill_134dev.py` —— 134 dev 端到端真跑演练（17 项断言，含 A/B 对照）
+- `scripts/_phase4_prod_verify.py` —— 110 prod 只读复验（17 项断言，含部署前后时间戳对比）
 - `scripts/_phase4_probe_doris_varchar.py` —— 110 prod 只读勘查（Doris 版本 / varchar 分布 / 影响面）
 - `docs/changelogs/2026-11-27_ddl-sync-doris-varchar-65533.md` —— 本文件
