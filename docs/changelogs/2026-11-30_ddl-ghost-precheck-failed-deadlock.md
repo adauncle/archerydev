@@ -131,7 +131,7 @@ precheck_failed 存在时，在 gh-ost 面板上方显示红色告警块：
 ## 4. 验证
 
 > 环境：134 dev（`172.20.2.134`，`/opt/archery/prod`，端口 9003）—— 唯一真跑场地。
-> 110 prod **未改动**（发布需产品负责人另行授权）。
+> 110 prod 在产品负责人当轮授权后于 18:01~18:02 发布，复验见 §5.2。
 
 ### 4.1 单测 —— 29/29 通过
 
@@ -218,10 +218,59 @@ python scripts/_pytest134.py "tests/" --deselect tests/test_sql_inspect_tasks.py
 | 属主 / 权限 | `archery:archery` 664 |
 | 重启 | `archery-prod-gunicorn`（9003，4 workers）+ `archery-prod-qcluster`，双服务 `active` |
 
-### 5.2 110 prod（**未发布**）
+### 5.2 110 prod（已发布，2026-11-30 18:01~18:02）
 
-本次改动**未触碰** 110 prod。发布需产品负责人在当轮对话明确授权后再执行，
-上线步骤与回滚命令待授权后补记。
+> 产品负责人当轮明确授权「上生产」后执行。
+
+| 项 | 值 |
+|---|---|
+| 部署路径 | `/dbdata/archery_v114_c9236a0` |
+| 备份锚点 | `/dbdata/archery_v114_c9236a0/_bak_precheck_deadlock_20261130/`（`cp -a` 保留原属主/权限/时间戳） |
+| 覆盖文件 | `sql/views.py`、`sql/templates/detail.html`、`sql/extensions/ddl_gh_ost/views.py`、`sql/extensions/ddl_gh_ost/templates/ddl_gh_ost/progress.html` |
+| 部署前 md5（干净基线） | `81340117e79e3d179f481bce8430ddb4` / `edbaab88b90cec0ec3218de069a15312` / `637939c6aa2ba5bb0be5e0ec580fe07e` / `0bb831c20b539a1129b50a3bacc960f8` |
+| 部署后 md5（双向校验一致） | `b4cbe499cafbd2d72cc9089b02ec0a73` / `cbbb69d35299fd383646759fe936e306` / `849a6e58558e5fbd2653099d4e32da1e` / `fe8d32c279dbd4022223e4e01e4e1117` |
+| 属主 / 权限 | `archery:archery` 664 |
+| 重启 | 18:02:49，`archery-v114-gunicorn`（9123，4 workers）+ `archery-v114-qcluster`，双服务 `active` |
+
+**生产复验 12/12 通过**（脚本 `scripts/_precheck_deadlock_prod_verify.py`）：
+
+- **不写生产数据**：所有临时工单 / ghost task 都在一个事务里造，结束时
+  `transaction.set_rollback(True)` 整体回滚；回滚后核对 `workflow_name LIKE 'pdv%'` = 0、
+  `table_name LIKE '%prod_verify%'` = 0 ⇒ 生产数据零变化
+- **不连业务实例**：大表检测 `build_big_table_alert` 在进程内 mock（本次改动不涉及该路径）
+- 断言：A0 详情页 200 / **A1 `precheck_failed` 出现「立即执行」按钮** / A2a~A2c 告警块 + 失败项 +
+  `table_type` 标红 / **A3 `queued` 仍无「立即执行」**（防双 ALTER 不回归） /
+  **A4a~A4b 存量 native 记录不再渲染表格与绿条** / **A5 进度面板 `retryBtn` + `cancelBtn`** / A6 回滚归零
+
+**形态门不回归复验**（只读，`scripts/_shape_gate_prod_verify.py`，真实实例「物流-好慧运-变更」MySQL 8.0.43
++ 真实工单 #5156 的 6 条语句）：**6/6 全部 `use_ghost=false` / `threshold_source=instant` / `table_gate=true`**
+⇒ 本次改动没有影响形态门分流。
+
+**零副作用对账**（部署前后逐字段对比）：
+
+| 项 | 部署前 | 部署后 | 结论 |
+|---|---|---|---|
+| `DdlGhostTask` 总数 | 70 | 70 | ✅ 一致 |
+| ghost 状态分布 | queued 0 / running 0 / cut_over 0 / precheck_failed 0 / success 54 / failed 7 / cancelled 6 | 完全相同 | ✅ 一致 |
+| `DdlSyncHistory` | 100 | 100 | ✅ 一致 |
+| `DdlSyncAuditLog` | 39 | 39 | ✅ 一致 |
+| wf#5156 `native_alter_results` | 5 条全 success | 5 条全 success | ✅ 一致 |
+| 最新 ghost task | id 73 @16:17:48 success | id 73 @16:17:48 success | ✅ 一致 |
+| `SqlWorkflow` 总数 | 5153 | 5154 | ⚠️ +1 = **业务方在部署窗口内真实提交**的工单 #5166「好慧运上线需要初始化sql数据」（wyh @18:04:05），非演练残留 |
+
+**部署后日志**：`archery-v114-gunicorn` + `archery-v114-qcluster` 自 18:00 起
+**0 条** error / traceback / exception / critical。
+
+**回滚命令**（如需回退）：
+
+```bash
+cd /dbdata/archery_v114_c9236a0
+cp -a _bak_precheck_deadlock_20261130/sql/views.py sql/views.py
+cp -a _bak_precheck_deadlock_20261130/sql/templates/detail.html sql/templates/detail.html
+cp -a _bak_precheck_deadlock_20261130/sql/extensions/ddl_gh_ost/views_dir/views.py sql/extensions/ddl_gh_ost/views.py
+cp -a _bak_precheck_deadlock_20261130/sql/extensions/ddl_gh_ost/templates/ddl_gh_ost/progress.html sql/extensions/ddl_gh_ost/templates/ddl_gh_ost/progress.html
+systemctl restart archery-v114-gunicorn && systemctl restart archery-v114-qcluster
+```
 
 ---
 
@@ -252,3 +301,9 @@ python scripts/_pytest134.py "tests/" --deselect tests/test_sql_inspect_tasks.py
    `_enable_ghost_for_workflow()` 去连实例跑 6 项预检。⇒ monkeypatch
    `ghost_views._enable_ghost_for_workflow` + `table_risk.build_big_table_alert`，
    并把实例指向不可达端口（`127.0.0.1:1`）让漏网连接立刻 refused。
+8. **生产上做「造数据验证」必须显式 `transaction.set_rollback(True)`** ——
+   `with transaction.atomic():` 块**正常结束会提交**！只在块尾写一句「待会回滚」是假的，
+   临时工单会真留在生产库。⇒ 回滚标记要显式打，且回滚后再查一次计数核对归零。
+9. **生产 `SqlWorkflow.workflow_name` 长度上限短**（约 50 字符）——
+   演练工单名带长前缀会 `Data too long for column 'workflow_name'`（1406），
+   临时 tag 用短前缀（如 `pdv-`）。

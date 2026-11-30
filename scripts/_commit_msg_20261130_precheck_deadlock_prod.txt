@@ -1,0 +1,15 @@
+docs(gh-ost): 回填 gh-ost 尾巴修复的 110 prod 上线记录
+
+- 110 prod 已于 2026-11-30 18:01~18:02 发布（产品负责人当轮授权「上生产」）
+- 生产复验 12/12 通过（事务内造数据 + set_rollback 回滚，生产数据零变化）
+- 形态门不回归复验 6/6（真实实例 + 真实工单 #5156 全部走原生）
+- 零副作用对账：DdlGhostTask 70 / DdlSyncHistory 100 / DdlSyncAuditLog 39 /
+  wf#5156 native 5 条全 success —— 部署前后逐字段一致
+- 部署后 journal 0 条 error / traceback / exception / critical
+- 回滚命令已写进 changelog §5.2
+
+另补 2 条踩坑：
+- 生产做「造数据验证」必须显式 transaction.set_rollback(True)（atomic 块正常结束会提交）
+- 生产 SqlWorkflow.workflow_name 长度上限约 50 字符，演练工单名要短
+
+CHANGELOG: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
