@@ -253,7 +253,41 @@ MySQL 8.0 的 `information_schema.TABLES.DATA_LENGTH` 是**持久化统计**
 
 ## 6. 上线记录
 
-（待填：110 prod 发布步骤 + 回滚命令）
+**当前状态：尚未发布到 110 prod**（134 dev 已验证通过；发布需产品负责人当轮明确授权）
+
+### 6.1 发布步骤（授权后执行）
+
+```bash
+# 1) 备份现有文件到回滚锚点
+python scripts\_ssh.py 110 "cd /dbdata/archery_v114_c9236a0 && mkdir -p _bak_shape_gate_20261130 && cp sql/extensions/ddl_gh_ost/services/instant_add_column.py sql/extensions/ddl_gh_ost/services/table_risk.py sql/extensions/ddl_gh_ost/views.py _bak_shape_gate_20261130/"
+
+# 2) scp 3 个文件（md5 双向校验）
+python scripts\_deploy.py "<本地>\sql\extensions\ddl_gh_ost\services\instant_add_column.py" "/dbdata/archery_v114_c9236a0/sql/extensions/ddl_gh_ost/services/instant_add_column.py" 172.20.2.110
+python scripts\_deploy.py "<本地>\sql\extensions\ddl_gh_ost\services\table_risk.py" "/dbdata/archery_v114_c9236a0/sql/extensions/ddl_gh_ost/services/table_risk.py" 172.20.2.110
+python scripts\_deploy.py "<本地>\sql\extensions\ddl_gh_ost\views.py" "/dbdata/archery_v114_c9236a0/sql/extensions/ddl_gh_ost/views.py" 172.20.2.110
+
+# 3) 属主 + 权限 + 重启（两个服务必须同时重启）
+python scripts\_ssh.py 110 "cd /dbdata/archery_v114_c9236a0 && chown archery:archery sql/extensions/ddl_gh_ost/services/instant_add_column.py sql/extensions/ddl_gh_ost/services/table_risk.py sql/extensions/ddl_gh_ost/views.py && chmod 664 sql/extensions/ddl_gh_ost/services/instant_add_column.py sql/extensions/ddl_gh_ost/services/table_risk.py sql/extensions/ddl_gh_ost/views.py && systemctl restart archery-v114-gunicorn && systemctl restart archery-v114-qcluster && sleep 15 && systemctl is-active archery-v114-gunicorn archery-v114-qcluster"
+
+# 4) 复验：生产上跑形态门对照（纯文本函数, 不连库, 不写数据）
+python scripts\_probe_run.py 110 scripts\_probe_shape_gate.py 300
+```
+
+### 6.2 回滚命令
+
+```bash
+python scripts\_ssh.py 110 "cd /dbdata/archery_v114_c9236a0 && cp _bak_shape_gate_20261130/instant_add_column.py sql/extensions/ddl_gh_ost/services/instant_add_column.py && cp _bak_shape_gate_20261130/table_risk.py sql/extensions/ddl_gh_ost/services/table_risk.py && cp _bak_shape_gate_20261130/views.py sql/extensions/ddl_gh_ost/views.py && chown archery:archery sql/extensions/ddl_gh_ost/services/instant_add_column.py sql/extensions/ddl_gh_ost/services/table_risk.py sql/extensions/ddl_gh_ost/views.py && chmod 664 sql/extensions/ddl_gh_ost/services/instant_add_column.py sql/extensions/ddl_gh_ost/services/table_risk.py sql/extensions/ddl_gh_ost/views.py && systemctl restart archery-v114-gunicorn && systemctl restart archery-v114-qcluster && sleep 15 && systemctl is-active archery-v114-gunicorn archery-v114-qcluster"
+```
+
+### 6.3 发布后风险点
+
+1. **大表 ADD COLUMN 从 gh-ost 改走原生 INSTANT** —— 这是本次修复的目的，也是行为变化最大的一点。
+   执行时 MySQL 会按 `ALGORITHM=INSTANT` 跑（形态门判定 → `route_reason=instant` → 自动追加），
+   不满足条件会当场报 1845/1846，不会静默锁表。
+2. **统计陈旧的大表会被保守判成 gh-ost**（缺陷 5 修法）—— 会出现"明明是末尾加列却要建影子表"，
+   属于**安全方向**的误报，可接受。
+3. **门 3 补齐后分区表 / 压缩表不再误判 INSTANT** —— 会多走 gh-ost，属于安全方向。
+4. 门 3 的 60 秒 TTL 缓存只影响性能，不影响判定方向。
 
 ---
 
