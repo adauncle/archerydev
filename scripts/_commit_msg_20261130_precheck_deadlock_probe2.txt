@@ -1,0 +1,8 @@
+chore(scripts): 归档尾巴修复的收尾核对与 ghost task 分布探查
+
+- scripts/_probe_134_cleanup_134.py —— 134 dev 收尾核对（服务状态 + 演练残留 + 存量 active task）
+- scripts/_probe_active_ghost.py —— 只读核对 active / precheck_failed 的 ghost task 分布，
+  用于判断「同类死锁是否真实存在」（134 dev 4 个 8 月僵尸 queued task；
+  110 prod queued/running/cut_over/precheck_failed 全 0）
+
+CHANGELOG: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
