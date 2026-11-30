@@ -1,0 +1,64 @@
+fix(gh-ost): 解除 precheck_failed 死锁 + 消除 native 队列假状态
+
+## 症状
+
+形态门修复（b5ee39c，已上 110 prod）把大表多列 ADD COLUMN 判成走原生 INSTANT 之后，
+暴露两个相邻尾巴：
+
+1. precheck_failed 的 ghost task 永久挡住工单页「立即执行」按钮（死锁）
+2. 全部走 INSTANT 时，页面上的 native_alter_results 是永远 pending 的「假状态」
+
+## 根因
+
+| # | 根因 | 位置 |
+|---|---|---|
+| 1 | precheck_failed 被当成「在跑」 | sql/views.py:1313-1321 |
+| 2 | progress 面板的取消按钮条件漏了 precheck_failed | ddl_gh_ost/templates/ddl_gh_ost/progress.html |
+| 3 | retry 端点 status 白名单漏了 precheck_failed | ddl_gh_ost/views.py retry |
+| 4 | 没有 gh-ost task 时仍然写 native_alter_results | ddl_gh_ost/views.py::_enable_ghost_for_workflow |
+| 5 | can_enable_ghost 没有 not enable_gh_ost 守卫 | sql/views.py:1369-1378 |
+
+precheck_failed 的语义是「死在预检阶段」（没有 gh-ost 进程 / 没有 PID / started_at 为空），
+不是「在跑」。老代码把它算进 active ⇒ is_can_execute 永远 False ⇒ 「立即执行」按钮消失；
+同时前端 cancel 按钮漏了它、retry 白名单也不含它
+⇒ 执行 / 取消 / 重试三条路全被堵死，工单彻底死锁。
+
+native_alter_results 只被 gh-ost 的 start 端点消费（_trigger_native_alters）。
+没有 ghost task 就没有 start ⇒ 这些记录永远 pending，
+页面却渲染「N 条待执行」表格 +「已加入小表原生 ALTER 队列」绿条 —— 承诺了不会发生的事。
+
+## 修法
+
+- precheck_failed 移出 active，新增 has_precheck_failed_ghost_task 上下文
+- 工单页显示预检失败告警块：逐条列出失败项，table_type 额外标红（只有它才有锁表风险）
+- progress 面板补「重新预检并重试」按钮，取消按钮条件加 precheck_failed
+- retry 端点 status 白名单加 precheck_failed，not precheck_passed 拦截对它放行
+  （交给既有的 DBA-bug-54 重跑预检逻辑；预检仍不过是转回 precheck_failed + 明确原因）
+- 没有 ghost task 时不写 native_alter_results（队列必须有消费者）
+- can_enable_ghost 加 not enable_gh_ost 守卫（防止移除 native 守卫后造出新的循环点）
+- native 表格块 + 绿条块加 has_ghost_task 守卫（存量工单也不再显示假状态）
+
+## 不改动
+
+- AFTER / FIRST 仍不走原生（口径不变）
+- gh-ost 的 queued / running / cut_over 仍是 active，「立即执行」仍被挡住（防双 ALTER）
+- Doris 跨库同步路线不受影响
+
+## 验证（134 dev，唯一真跑场地）
+
+- 新增单测 tests/test_ddl_ghost_precheck_failed_deadlock.py：**29/29 通过**
+- 134 dev 端到端（真工单 + 真实例 + 真模板渲染）：**19/19 通过**
+- A/B 对照（换回改动前代码跑同一套脚本）：**7/19 通过** ——
+  「立即执行」按钮消失、告警块全无、进度面板既无 retryBtn 也无 cancelBtn、
+  retry 被白名单拒（当前状态 precheck_failed，只能重试 failed/cancelled），
+  故障被完整复现
+- 全仓回归：**734 passed / 7 failed**（基线 705/7 + 新增 29），
+  7 个 failed 与改动前逐条一致，全是钉钉 OA 线既有夹具 bug ⇒ 零回归
+
+## 上线
+
+- 134 dev：已部署并重启（archery-prod-gunicorn 9003 + archery-prod-qcluster）
+  备份锚点 /opt/archery/prod/_bak_precheck_deadlock_20261130/
+- 110 prod：**未发布**（需产品负责人另行授权）
+
+CHANGELOG: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md

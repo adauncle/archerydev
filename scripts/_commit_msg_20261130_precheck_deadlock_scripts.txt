@@ -1,0 +1,8 @@
+chore(scripts): 归档 gh-ost 尾巴修复的验证脚本
+
+- scripts/_e2e_precheck_deadlock_134.py —— 134 dev 端到端 19 项（A/B 对照用同一套脚本）
+- scripts/_count_pytest_log.py —— 从 pytest -qq 日志统计用例总数（-qq 会隐藏最终统计行）
+- scripts/_probe_mysql_{conn,user,cc,ver,dbs}_134.py —— 134 dev MySQL 只读探查
+  （定位 connection_control 插件把建库连接延迟 600 秒的问题）
+- scripts/_append_memory_precheck_deadlock.py —— 把 3 条踩坑 append 到 agent memory
+- scripts/_commit_msg_20261130_precheck_deadlock.txt —— 本次 commit 消息模板
