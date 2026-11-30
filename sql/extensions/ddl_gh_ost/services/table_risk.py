@@ -29,6 +29,16 @@ MODIFY (锁写) 和 ADD COLUMN (秒级) 用同一个阈值是最大的结构性�
 3. **查不到表信息/版本 → 一律 gh-ost** (保守, 与 DBA-bug 47 一致)
 4. 先 134 dev 验证再上生产
 
+## INSTANT 短路 + 门 3 (2026-11-30 修正)
+## CUSTOM-MODIFIED: 2026-11-30 @ mavis
+## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+## 8.0.12+ 的纯末尾加列走 INSTANT (只改数据字典, 无视表大小) —— DBA-bug-47 拍板。
+## 但 2026-10-21 那版 INSTANT 短路**只接了门 1 (版本) + 门 2 (形态)**,
+## 门 3 (表条件: InnoDB / 非压缩 / 非分区 / 无全文空间索引 / 非临时表) 没接,
+## 注释却声称"已完整包含三重门" —— 分区表 / 压缩表会被误判 INSTANT 走原生,
+## MySQL 实际不支持 -> 静默降级 INPLACE 重写全表。
+## 2026-11-30 补上门 3: 门 3 不过 -> 降级 INPLACE 继续按 50MB 阈值判定。
+
 ## 修正的既有缺陷
 老代码 `ddl_gh_ost/views.py` smart 分流里:
     except Exception: pass      # size_info 失败当小表 → 走原生 ALTER
@@ -66,6 +76,10 @@ DEFAULT_ROW_THRESHOLD = 100000
 DEFAULT_SIZE_THRESHOLD_MB = 100
 
 INSTANT_MIN_VERSION = (8, 0, 12)
+
+# InnoDB 单行的最小物理字节数下界 (行头 + 事务 ID + 回滚指针 + 变长字段长度列表)
+# 用于校验 information_schema 的 DATA_LENGTH 统计是否可信 —— 见 fetch_table_size
+MIN_PLAUSIBLE_ROW_BYTES = 16
 
 
 def _setting_int(name: str, default: int) -> int:
@@ -116,8 +130,13 @@ _INPLACE_PATTERNS = [
         r"\badd\s+(unique\s+|fulltext\s+|spatial\s+)?(index|key)\b", re.IGNORECASE)),
     ("drop_index", re.compile(r"\bdrop\s+(index|key)\b", re.IGNORECASE)),
     ("drop_column", re.compile(r"\bdrop\s+(column\s+)?`?\w+`?", re.IGNORECASE)),
-    ("add_column_after", re.compile(r"\bafter\s+`?\w+`?\s*$", re.IGNORECASE)),
-    ("add_column_first", re.compile(r"\bfirst\s*$", re.IGNORECASE)),
+    ## CUSTOM-MODIFIED: 2026-11-30 after/first 去掉行尾锚定 @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+    ## 业务: "ADD b int AFTER x COMMENT 'y'" 的 AFTER 不在行尾, 锚定会漏检。
+    ##       注: 列名本身叫 after/first 的情况由 check_alter_shape 先判 INSTANT,
+    ##       走不到这里, 所以不误伤。
+    ("add_column_after", re.compile(r"\bafter\s+`?\w+`?", re.IGNORECASE)),
+    ("add_column_first", re.compile(r"\bfirst\b", re.IGNORECASE)),
     ("add_constraint", re.compile(r"\badd\s+(constraint|foreign\s+key)\b",
                                   re.IGNORECASE)),
     ("rename_table", re.compile(r"\brename\s+(to\b|table\b|index|key)", re.IGNORECASE)),
@@ -173,21 +192,37 @@ def classify_alter_operation(alter_sql: str) -> Tuple[str, str]:
         return RISK_UNKNOWN, "ALTER 无子句"
 
     # 先看 INSTANT (8.0.12+ 纯 ADD COLUMN)
-    from .instant_add_column import check_alter_shape, parse_mysql_version  # noqa: F401
+    from .instant_add_column import (  # noqa: F401
+        check_alter_shape,
+        parse_mysql_version,
+        _split_top_level_commas,
+        _strip_string_literals,
+    )
     # 这里只做形态判断, 版本判断交给调用方 (check_alter_shape 不看版本)
-    ok_shape, shape_msg, _ = check_alter_shape(cleaned)
+    ok_shape, shape_msg, ev = check_alter_shape(cleaned)
     if ok_shape:
-        # 纯 ADD COLUMN: 8.0.12+ 走 INSTANT (调用方按版本决定)
-        return RISK_INSTANT, "纯 ADD COLUMN (8.0.12+ 走 INSTANT 秒级)"
+        # 纯 ADD COLUMN (可多列): 8.0.12+ 走 INSTANT (调用方按版本决定)
+        return RISK_INSTANT, "纯 ADD COLUMN ×%d (8.0.12+ 走 INSTANT 秒级)" % (
+            ev.get("column_count", 1),
+        )
 
     # COPY 类优先于INPLACE (COPY 更危险)
+    ## CUSTOM-MODIFIED: 2026-11-30 逐子句扫描 @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+    ## 业务: 老代码对整段 body 裸 search, COMMENT 里出现 'change' / 'drop' 等词会被
+    ##       误判成 COPY/INPLACE; 而且一条 ALTER 多子句时无法定位是哪个子句危险。
+    ## 修法: 顶层逗号切分, 剥掉字符串字面量后逐子句判定。
+    clauses = [_strip_string_literals(c) for c in _split_top_level_commas(body)]
+
     for label, pat in _COPY_PATTERNS:
-        if pat.search(body):
-            return RISK_COPY, label
+        for clause in clauses:
+            if pat.search(clause):
+                return RISK_COPY, label
 
     for label, pat in _INPLACE_PATTERNS:
-        if pat.search(body):
-            return RISK_INPLACE, label
+        for clause in clauses:
+            if pat.search(clause):
+                return RISK_INPLACE, label
 
     # 纯 ADD COLUMN 但带 AFTER/FIRST → 上面 inplace 已覆盖; 带 ALGORITHM/LOCK 等
     if re.match(r"^add\s+(column\s+)?`?\w+`?\s", body, re.IGNORECASE):
@@ -234,6 +269,19 @@ def fetch_table_size(instance, db_name: str, table_name: str) -> Optional[dict]:
 
     字节数 = DATA_LENGTH + INDEX_LENGTH (**精确值**, 非估算), 这是锁表耗时的
     决定因素; TABLE_ROWS 是估算 (实测偏差 11%), 仅作展示。
+
+    ## CUSTOM-MODIFIED: 2026-11-30 统计自洽性校验 @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+    ## 业务: MySQL 8.0 的 information_schema.TABLES.DATA_LENGTH 是**持久化统计**
+    ##       (information_schema_stats_expiry 默认 86400 秒 = 24 小时才刷新),
+    ##       刚建表 / 刚灌数据的表读出来是 16KB 而实际几十 MB。
+    ##       134 dev 实测: 25 万行表未 ANALYZE 时 DATA_LENGTH=16384 (16KB),
+    ##       ANALYZE TABLE 之后 = 76,136,448 (72.6MB)。
+    ##       本模块开头就写了"查不到就当小表是危险方向, 必须反过来", 但老代码
+    ##       只防了"查不到行"(None -> 保守走 gh-ost), **没防"读到陈旧统计"** ->
+    ##       大表被当 0 字节小表 -> 走原生 ALTER = 生产锁表事故。
+    ## 修法: 有行但字节数荒谬小 (统计陈旧) -> 当查不到处理 -> 保守走 gh-ost。
+    ##       空表 (rows=0) 不触发 (0 字节是合理的)。
     """
     if not (instance and db_name and table_name):
         return None
@@ -259,6 +307,15 @@ def fetch_table_size(instance, db_name: str, table_name: str) -> Optional[dict]:
             return None
         rows = int(row[0] or 0)
         size_bytes = int((row[1] or 0) + (row[2] or 0))
+        # 统计自洽性校验: 有行却几乎没有字节 -> 统计陈旧, 不可信
+        if rows > 0 and size_bytes < rows * MIN_PLAUSIBLE_ROW_BYTES:
+            logger.warning(
+                "DBA-bug-48: 表 %s.%s 统计疑似陈旧 (rows=%d, size=%d bytes < %d), "
+                "按查不到处理，走 gh-ost（保守）",
+                db_name, table_name, rows, size_bytes,
+                rows * MIN_PLAUSIBLE_ROW_BYTES,
+            )
+            return None
         return {
             "rows": rows,
             "size_bytes": size_bytes,
@@ -308,6 +365,7 @@ def evaluate_ddl_risk(instance, db_name: str, table_name: str,
         "rows": None,
         "version": None,
         "degraded": False,
+        "table_gate": None,   # 门 3 (表条件门) 判定明细, INSTANT 短路时才有
     }
 
     # ---- 1. 查版本 ----
@@ -337,19 +395,39 @@ def evaluate_ddl_risk(instance, db_name: str, table_name: str,
     result["rows"] = size_info["rows"]
 
     # ---- 4. INSTANT 短路 (8.0.12+ 纯 ADD COLUMN) ----
+    ## CUSTOM-MODIFIED: 2026-11-30 补门 3 (表条件门) @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+    ## 业务: 老代码 INSTANT 分支只用了版本门 + 形态门, **没走门 3**
+    ##       (InnoDB / 非 Compressed / 非分区 / 无全文空间索引 / 非临时表),
+    ##       而 views.py 的注释却声称"已完整包含三重门" —— 注释与实现不符。
+    ##       后果: 分区表 / 压缩表 / 带全文索引的表被判 INSTANT 走原生,
+    ##             MySQL 实际不支持 INSTANT -> 静默降级 INPLACE 重写全表。
+    ## 修法: 门 3 不过是**不能 INSTANT**, 不是"直接放行原生" ——
+    ##       降级成 INPLACE 后继续按 50MB 阈值判定 (该走 gh-ost 的仍然走)。
     if risk == RISK_INSTANT:
         if version >= INSTANT_MIN_VERSION:
-            result["use_ghost"] = False
-            result["threshold_source"] = "instant"
-            result["reason"] = (
-                "MySQL %s + %s → INSTANT 秒级原生（表 %.1fMB，无视大小）"
-                % (result["version"], matched, size_info["size_mb"])
+            from .instant_add_column import check_table_conditions_cached
+            ok3, msg3, _ev3 = check_table_conditions_cached(
+                instance, db_name, table_name
             )
-            return result
-        # 版本不够 (5.7 等): ADD COLUMN 走 COPY, 按 COPY 阈值处理
-        risk = RISK_COPY
-        matched = "ADD COLUMN (版本 %s 无 INSTANT, 走 COPY)" % result["version"]
-        result["risk_level"] = risk
+            result["table_gate"] = {"passed": ok3, "message": msg3}
+            if ok3:
+                result["use_ghost"] = False
+                result["threshold_source"] = "instant"
+                result["reason"] = (
+                    "MySQL %s + %s → INSTANT 秒级原生（表 %.1fMB，无视大小）"
+                    % (result["version"], matched, size_info["size_mb"])
+                )
+                return result
+            # 门 3 不过 -> 不能 INSTANT, 按 INPLACE 阈值继续判定
+            risk = RISK_INPLACE
+            matched = "ADD COLUMN (表条件不满足 INSTANT: %s)" % msg3[:60]
+            result["risk_level"] = risk
+        else:
+            # 版本不够 (5.7 等): ADD COLUMN 走 COPY, 按 COPY 阈值处理
+            risk = RISK_COPY
+            matched = "ADD COLUMN (版本 %s 无 INSTANT, 走 COPY)" % result["version"]
+            result["risk_level"] = risk
 
     # ---- 5. 未知类型 → 保守 ----
     if risk in (RISK_UNKNOWN,):

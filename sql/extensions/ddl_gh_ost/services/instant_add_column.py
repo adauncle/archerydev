@@ -41,6 +41,7 @@ INSTANT ADD COLUMN 的存储实现决定了 **只能顺序加列**: instant colu
 
 import logging
 import re
+import time
 from typing import Dict, Optional, Tuple
 
 import pymysql
@@ -137,9 +138,14 @@ _ADD_COLUMN_RE = re.compile(
 )
 
 # ALTER 子句里可能出现的"其他操作"，出现任何一个就不是纯 ADD COLUMN
+## CUSTOM-MODIFIED: 2026-11-30 after/first 去掉行尾锚定 @ mavis
+## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+## 业务: "ADD b int AFTER x COMMENT 'y'" 这种 AFTER 不在行尾 (后面跟了 COMMENT),
+##       原来的 `\s*$` 锚定匹配不到 -> AFTER 漏检 -> 静默降级 INPLACE 重写全表。
+##       扫描前已剥掉字符串字面量 + 已剥掉列名, 不会误伤 COMMENT / 同名列名。
 _NON_PURE_ADD_PATTERNS = [
-    ("after", re.compile(r"\bafter\s+`?\w+`?\s*$", re.IGNORECASE)),
-    ("first", re.compile(r"\bfirst\s*$", re.IGNORECASE)),
+    ("after", re.compile(r"\bafter\s+`?\w+`?", re.IGNORECASE)),
+    ("first", re.compile(r"\bfirst\b", re.IGNORECASE)),
     ("modify", re.compile(r"\bmodify\b", re.IGNORECASE)),
     ("change", re.compile(r"\bchange\b", re.IGNORECASE)),
     ("drop", re.compile(r"\bdrop\b", re.IGNORECASE)),
@@ -175,16 +181,147 @@ _NON_PURE_ADD_PATTERNS = [
     ("sr_/visible", re.compile(r"\b(invisible|visible)\b", re.IGNORECASE)),
 ]
 
-# 逗号分隔的子句：一条 ALTER 里除了 ADD COLUMN 还有别的东西 → 不纯
-_MULTI_CLAUSE_RE = re.compile(r",")
+# ===========================================================================
+# 顶层逗号切分 + 字符串字面量剥离
+# ===========================================================================
+## CUSTOM-MODIFIED: 2026-11-30 新增 @ mavis
+## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+## 根因: 老代码用 `re.search(",")` 判断"这条 ALTER 含多个子句", 但逗号可能出现在
+##       ① 类型定义内部 (decimal(15,2) / enum('a','b') / set(...) / point(x,y))
+##       ② COMMENT 文本里
+##       ③ 多个**合法**的 ADD COLUMN 之间 (8.0.12+ 支持一条语句加多个末尾列)
+##       => 多列 ADD COLUMN / 单列 decimal 全被误判成"非纯", 降级 INPLACE,
+##          大表 (>=50MB) 被推进 gh-ost 队列, 工单页「立即执行」按钮消失。
+## 修法: 用顶层逗号切分 (括号内 / 引号内不算), 逐子句独立判定。
+##       复用 column_diff.py 的 _split_top_level_commas (同 services 层, 无循环依赖)。
+_STRING_LITERAL_RE = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.DOTALL)
 
-# ADD COLUMN 允许的"纯类型"关键字（用于确认 ADD COLUMN 后面跟的是列定义）
-_ADD_COLUMN_HEAD_RE = re.compile(r"^add\s+(column\s+)?`?\w+`?\s+", re.IGNORECASE)
+
+def _strip_string_literals(text: str) -> str:
+    """把字符串字面量 (COMMENT / 默认值) 替换成等长空格。
+
+    目的: 关键字扫描前先剥掉引号内容, 避免 COMMENT 里出现
+    'after' / 'drop' / 'change' 等词被误判成 DDL 子句。
+    等长替换 (而不是删除) 是为了不影响后续正则的位置信息。
+    """
+    if not text:
+        return text
+
+    def _rep(m):
+        return " " * len(m.group(0))
+
+    return _STRING_LITERAL_RE.sub(_rep, text)
+
+
+def _split_top_level_commas(text: str) -> list:
+    """顶层逗号切分 (忽略 () 和 '' 里的逗号)。
+
+    与 column_diff.py:690 的同名函数同款 (DBA-bug-8 实战沉淀)。
+    """
+    parts = []
+    depth = 0
+    in_quote = False
+    quote_char = ""
+    current = []
+    for ch in text:
+        if in_quote:
+            current.append(ch)
+            if ch == quote_char:
+                in_quote = False
+        elif ch in ("'", '"'):
+            in_quote = True
+            quote_char = ch
+            current.append(ch)
+        elif ch == "(":
+            depth += 1
+            current.append(ch)
+        elif ch == ")":
+            depth -= 1
+            current.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    if current:
+        parts.append("".join(current))
+    return parts
+
+
+# ADD 后面的第一个 token 是这些时, 说明是**表级操作**而不是 ADD COLUMN
+_ADD_OPERATION_KEYWORDS = frozenset([
+    "index", "key", "constraint", "primary", "unique", "fulltext",
+    "spatial", "check", "foreign", "partition", "period",
+])
+
+_ADD_HEAD_RE = re.compile(r"^add\s+(?P<rest>.*)$", re.IGNORECASE | re.DOTALL)
+_COL_NAME_RE = re.compile(r"^`?([A-Za-z_][A-Za-z0-9_]*)`?\s*(?P<definition>.*)$",
+                          re.DOTALL)
+
+
+def _check_add_column_clause(clause: str, idx: int) -> Tuple[bool, str, str]:
+    """判定单个子句是不是"纯 ADD COLUMN"。
+
+    Returns:
+        (ok, message, column_name)
+    """
+    prefix = "第 %d 个子句" % (idx + 1)
+    m = _ADD_HEAD_RE.match(clause.strip())
+    if not m:
+        return False, "%s 不是 ADD COLUMN 子句（实际: %s），走 gh-ost" % (
+            prefix, clause[:60]), ""
+    rest = m.group("rest").strip()
+
+    # 显式 "ADD COLUMN xxx" -> 列名后面即使跟保留字也是列名 (如 `ADD COLUMN \`index\` int`)
+    explicit_column = False
+    cm = re.match(r"^column\s+(?P<rest>.*)$", rest, re.IGNORECASE | re.DOTALL)
+    if cm:
+        explicit_column = True
+        rest = cm.group("rest").strip()
+
+    nm = _COL_NAME_RE.match(rest)
+    if not nm:
+        return False, "%s ADD COLUMN 语法不完整: %s" % (prefix, clause[:60]), ""
+    col_name = nm.group(1)
+    definition = (nm.group("definition") or "").strip()
+
+    # 没写 COLUMN 关键字时, 第一个 token 是表级操作关键字 -> 不是 ADD COLUMN
+    if not explicit_column and col_name.lower() in _ADD_OPERATION_KEYWORDS:
+        return False, "%s 是表级操作 (ADD %s)，不是 ADD COLUMN，走 gh-ost" % (
+            prefix, col_name.upper()), ""
+
+    if not definition:
+        return False, "%s ADD COLUMN %s 缺列定义，走 gh-ost" % (prefix, col_name), ""
+
+    # 关键字扫描: 剥字符串字面量 (COMMENT 里的词不算) + 只扫列定义 (不含列名)
+    scan = _strip_string_literals(definition)
+    for label, pat in _NON_PURE_ADD_PATTERNS:
+        if pat.search(scan):
+            return False, "%s 含 %s 子句，INSTANT 不适用，走 gh-ost" % (
+                prefix, label), ""
+
+    # 默认值函数表达式 (NOW() / UUID() 等) -> 不纯
+    default_fn = re.search(
+        r"\bdefault\s+(\(?\s*)?(now|current_timestamp|uuid|rand|curdate|sysdate)\s*\(",
+        scan, re.IGNORECASE,
+    )
+    if default_fn:
+        return False, "%s 默认值是函数表达式（%s），INSTANT 不支持，走 gh-ost" % (
+            prefix, default_fn.group(2)), ""
+
+    return True, "", col_name
 
 
 def check_alter_shape(alter_sql: str) -> Tuple[bool, str, dict]:
     """门 2: 判断 SQL 是否为"纯 ADD COLUMN 且无位置子句"。
 
+    ## CUSTOM-MODIFIED: 2026-11-30 逐子句判定 @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+    ## 业务: 8.0.12+ 支持一条 ALTER 加**多个末尾列** (受 innodb_instant_add_cols
+    ##       默认 64 约束), 业务方最常见的写法就是一条加几列。
+    ##       老代码用裸逗号判"多子句" -> 多列 / 单列 decimal 全部被误拦 -> 降级
+    ##       INPLACE -> 大表被推进 gh-ost 队列。
+    ## 修法: 顶层逗号切分, 逐子句独立判定。
     Returns:
         (passed, message, evidence)
     """
@@ -204,30 +341,26 @@ def check_alter_shape(alter_sql: str) -> Tuple[bool, str, dict]:
     if not body:
         return False, "ALTER 无子句，走 gh-ost（保守）", evidence
 
-    # 必须以 ADD [COLUMN] col 开头
-    if not _ADD_COLUMN_HEAD_RE.match(body):
-        return False, "子句不是 ADD COLUMN 开头（实际: %s），走 gh-ost" % body[:60], evidence
+    # 顶层逗号切分 (忽略 () 和 '' 里的逗号)
+    clauses = [c.strip() for c in _split_top_level_commas(body) if c.strip()]
+    evidence["clause_count"] = len(clauses)
+    if not clauses:
+        return False, "ALTER 无子句，走 gh-ost（保守）", evidence
 
-    # 多子句（逗号分隔）→ 不纯
-    if _MULTI_CLAUSE_RE.search(body):
-        return False, "一条 ALTER 含多个子句（非纯 ADD COLUMN），走 gh-ost", evidence
+    column_names = []
+    for idx, clause in enumerate(clauses):
+        ok, msg, name = _check_add_column_clause(clause, idx)
+        if not ok:
+            evidence["failed_clause"] = clause[:120]
+            return False, msg, evidence
+        column_names.append(name)
 
-    # 逐个检查禁止模式
-    for label, pat in _NON_PURE_ADD_PATTERNS:
-        if pat.search(body):
-            return False, "含 %s 子句，INSTANT 不适用，走 gh-ost" % label, evidence
-
-    # 默认值函数表达式（NOW() / UUID() 等）→ 不纯
-    default_fn = re.search(
-        r"\bdefault\s+(\(?\s*)?(now|current_timestamp|uuid|rand|curdate|sysdate)\s*\(",
-        body, re.IGNORECASE,
-    )
-    if default_fn:
-        return False, "默认值是函数表达式（%s），INSTANT 不支持，走 gh-ost" % \
-            default_fn.group(2), evidence
-
-    # virtual generated column 是允许的（INSTANT 支持），stored 不支持（上面已拦）
-    return True, "纯 ADD COLUMN，无位置/算法/锁子句，符合 INSTANT 形态", evidence
+    evidence["column_count"] = len(column_names)
+    evidence["column_names"] = column_names
+    return True, (
+        "纯 ADD COLUMN ×%d，无位置/算法/锁子句，符合 INSTANT 形态"
+        % len(column_names)
+    ), evidence
 
 
 # ===========================================================================
@@ -324,6 +457,36 @@ def check_table_conditions(instance, db_name: str, table_name: str) -> Tuple[boo
                 pass
 
     return True, "InnoDB / %s / 无全文空间索引 / 非分区表，符合 INSTANT 表条件" % row_format, evidence
+
+
+# ===========================================================================
+# 表条件门缓存 (2026-11-30 新增)
+# ===========================================================================
+## 背景: evaluate_ddl_risk 的 INSTANT 短路现在会调门 3 (check_table_conditions),
+##       而门 3 要跑 4 条 information_schema 查询。一条工单 N 条 ALTER 就要
+##       4N 次查询 —— 提交页 SQL 检测 / 工单详情页每次打开都重来一遍。
+## 做法: 按 (实例, 库, 表) 缓存 60 秒。同一次请求里同一张表的多次判定只查一次。
+## 风险: 表结构在 60 秒内改成分区表 / 加全文索引的概率极低; 且这是"预判",
+##       真正执行时 MySQL 自己的 ALGORITHM=INSTANT 会当场报 1845/1846 兜底。
+_TABLE_COND_CACHE = {}
+_TABLE_COND_CACHE_TTL = 60
+
+
+def check_table_conditions_cached(instance, db_name: str, table_name: str):
+    """带 TTL 缓存的门 3 (见上方缓存说明)。"""
+    key = (getattr(instance, "id", None), db_name, table_name)
+    now = time.time()
+    hit = _TABLE_COND_CACHE.get(key)
+    if hit and (now - hit[0]) < _TABLE_COND_CACHE_TTL:
+        return hit[1], hit[2], hit[3]
+    ok, msg, ev = check_table_conditions(instance, db_name, table_name)
+    _TABLE_COND_CACHE[key] = (now, ok, msg, ev)
+    return ok, msg, ev
+
+
+def clear_table_conditions_cache():
+    """清空门 3 缓存 (测试用 / 长驻进程手动刷新用)。"""
+    _TABLE_COND_CACHE.clear()
 
 
 # ===========================================================================

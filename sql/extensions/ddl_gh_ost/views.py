@@ -431,9 +431,17 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
     ##   3. 查不到表信息/版本 -> **一律 gh-ost** (保守)
     ## 拍板 (2026-10-21 18:51 DBA-bug-47): 8.0.12+ 纯 ADD COLUMN -> INSTANT 秒级原生,
     ##       无视表大小; AFTER/FIRST 一律不走原生 (8.0.12-8.0.28 会静默降级 INPLACE 重写全表)。
-    ## 说明: table_risk.evaluate_ddl_risk 已完整包含 DBA-bug-47 的三重门
-    ##       (版本门 + 形态门 + 表条件门), 所以这里**不再单独跑 can_use_instant_add_column**,
-    ##       避免两套逻辑漂移。
+    ## CUSTOM-MODIFIED: 2026-11-30 修正注释漂移 @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-instant-shape-gate-multicolumn.md
+    ## 业务: 原注释说 "table_risk.evaluate_ddl_risk 已完整包含 DBA-bug-47 的三重门",
+    ##       实际当时**门 3 (表条件门) 根本没接上** —— 只有版本门 + 形态门,
+    ##       can_use_instant_add_column 全项目零调用 (注释 != 实现)。
+    ##       分区表 / 压缩表 / 带全文索引的表因此被判 INSTANT 走原生, MySQL 实际
+    ##       不支持 -> 静默降级 INPLACE 重写全表。
+    ## 现状: 门 3 已在 table_risk.evaluate_ddl_risk 的 INSTANT 分支接上
+    ##       (check_table_conditions_cached), 门 3 不过 -> 降级 INPLACE 继续按
+    ##       50MB 阈值判定, 该走 gh-ost 的仍然走。这里**不单独跑**
+    ##       can_use_instant_add_column, 避免两套逻辑漂移。
     from sql.extensions.ddl_gh_ost.services.table_risk import (
         copy_threshold_mb,
         inplace_threshold_mb,
