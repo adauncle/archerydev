@@ -1311,14 +1311,30 @@ def detail(request, workflow_id):
             all(t.is_terminal for t in ghost_tasks) if ghost_tasks else False
         )
         # active = 至少有一个 task 在跑
+        ## CUSTOM-MODIFIED: 2026-11-30 precheck_failed 不再算 active @ mavis
+        ## 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
+        ## 业务: precheck_failed 的语义是「死在预检阶段」, 不是「在跑」——
+        ##       没有 gh-ost 进程 / 没有 PID / started_at 为空, 它永远不会自己动。
+        ##       老代码把它算进 active ⇒ is_can_execute 永远 False ⇒ 「立即执行」按钮消失,
+        ##       而 cancel 后端支持它、前端按钮却不显示, retry 白名单也不含它
+        ##       ⇒ 工单彻底死锁 (审核通过却谁都执行不了)。
+        ## 修法: 从 active 里摘掉, 单独用 has_precheck_failed_ghost_task 标记,
+        ##       由 detail.html 显示告警块 + 给出「重新预检并重试 / 取消迁移」两个出口。
+        ## 安全: precheck 6 项里只有 table_type 失败时普通 ALTER 才有锁表风险,
+        ##       告警块里对该项单独标红提示。
         has_active_ghost_task = any(
-            t.status in ("queued", "running", "cut_over", "precheck_failed")
+            t.status in ("queued", "running", "cut_over")
             for t in ghost_tasks
         )
         active_ghost_tasks = [
             t for t in ghost_tasks
-            if t.status in ("queued", "running", "cut_over", "precheck_failed")
+            if t.status in ("queued", "running", "cut_over")
         ]
+        # 预检失败 (已终止, 等 DBA 决策: 重试 or 取消走普通执行)
+        precheck_failed_ghost_tasks = [
+            t for t in ghost_tasks if t.status == "precheck_failed"
+        ]
+        has_precheck_failed_ghost_task = bool(precheck_failed_ghost_tasks)
         # 启用条件: superuser / DBA 组 / 工单 submitter
         from django.contrib.auth.models import Group
         user = request.user
@@ -1335,7 +1351,21 @@ def detail(request, workflow_id):
         ## 业务: 已加入 small_alters (smart 模式小表原生) 的工单, 不能再点"启用 gh-ost"按钮
         ##       否则 enable 端点会再次加入 small_alters (重复, 浪费资源)
         ##       + UI 又显示按钮 → 业务方循环点
-        has_native_alter = bool(workflow_detail.native_alter_results)
+        ## CUSTOM-MODIFIED: 2026-11-30 has_native_alter 加 has_ghost_task 守卫 @ mavis
+        ## 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
+        ## 业务: native_alter_results 只被 gh-ost 的 start 端点消费。没有 ghost task
+        ##       就没有 start, 这些记录**永远不会执行** (修复前写入的存量工单同此)。
+        ##       => 只有确实有 gh-ost 任务时, 小表原生队列才算"存在"。
+        has_native_alter = bool(workflow_detail.native_alter_results) and has_ghost_task
+        ## CUSTOM-MODIFIED: 2026-11-30 can_enable_ghost 加 not enable_gh_ost 守卫 @ mavis
+        ## 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
+        ## 业务: enable_gh_ost=True 说明提交人**已经申请过** gh-ost, lazy auto-enable
+        ##       已经处理过 (能建 task 就建, 判成 INSTANT 就不建)。
+        ##       再显示「启用 gh-ost」按钮, 业务方/DBA 点它 -> 重新判一遍 -> 还是
+        ##       INSTANT -> 还是不建 task -> 什么都不会发生 (纯浪费 + 困惑)。
+        ##       改动 5 (没有 ghost task 时不写 native_alter_results) 让 has_native_alter
+        ##       变 False, 不加这道守卫就会重新造出一个循环点。
+        ## 修法: 只在提交人**没勾** gh-ost 时才显示「启用 gh-ost」按钮 (DBA 兜底路径)。
         can_enable_ghost = (
             (user.is_superuser
              or user.has_perm("sql.sql_review")  # DBA 兜底: 有审阅 perm 就能启用
@@ -1344,6 +1374,7 @@ def detail(request, workflow_id):
             and workflow_detail.status in ("workflow_review_pass", "workflow_timingtask")
             and not has_ghost_task
             and not has_native_alter
+            and not getattr(workflow_detail, "enable_gh_ost", False)
         )
 
     # 自动审批不通过的不需要获取下列信息
@@ -1508,6 +1539,10 @@ def detail(request, workflow_id):
         "can_enable_ghost": can_enable_ghost,
         "ghost_task": ghost_task,
         "ghost_task_is_terminal": ghost_task_is_terminal,
+        ## CUSTOM-MODIFIED: 2026-11-30 加 precheck_failed 上下文 @ mavis
+        ## 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
+        "has_precheck_failed_ghost_task": has_precheck_failed_ghost_task,
+        "precheck_failed_ghost_tasks": precheck_failed_ghost_tasks,
         ## CUSTOM-MODIFIED: DBA-bug-13 加 has_native_alter 上下文 @ 2026-09-22 @ mavis
         ## 关联: docs/changelogs/2026-09-22_dba-bug-13-mirror-ef-loop-button.md
         "has_native_alter": has_native_alter,

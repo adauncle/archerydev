@@ -173,7 +173,15 @@
             {% if task.status == "queued" %}
               <button class="btn btn-primary" id="startBtn">启动 gh-ost</button>
             {% endif %}
-            {% if task.status in "running,cut_over,queued" %}
+            {# CUSTOM-MODIFIED: 2026-11-30 加 precheck_failed 分支 @ mavis #}
+            {# 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md #}
+            {# 业务: 预检失败的 task 死在预检阶段, 不会自己动。老代码这里既不给 #}
+            {#       「取消迁移」也不给「重试」=> 用户被堵死 (cancel 后端支持、 #}
+            {#       retry 白名单漏了 precheck_failed), 工单永远执行不了。 #}
+            {% if task.status == "precheck_failed" %}
+              <button class="btn btn-warning" id="retryBtn">重新预检并重试</button>
+            {% endif %}
+            {% if task.status in "running,cut_over,queued,precheck_failed" %}
               <button class="btn btn-danger" id="cancelBtn">取消迁移</button>
             {% endif %}
           {% endif %}
@@ -319,6 +327,16 @@
 
       const startBtn = document.getElementById('startBtn');
       if (startBtn) startBtn.onclick = () => postAction(`/gh_ost/start/${wfId}/`);
+      // CUSTOM-MODIFIED: 2026-11-30 加重试按钮 @ mavis
+      // 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
+      // 业务: 预检未通过时给 DBA 一个「重新预检并重试」出口 (retry 端点会用当前代码
+      //       重跑 6 项预检, 通过才启动 gh-ost; 不过是转回 precheck_failed 并报原因)
+      const retryBtn = document.getElementById('retryBtn');
+      if (retryBtn) retryBtn.onclick = () => {
+        if (confirm('确认重新预检并重试？\n\n将用当前代码重跑 6 项预检，通过后立即启动 gh-ost。')) {
+          postAction(`/gh_ost/retry/${wfId}/`);
+        }
+      };
       const cancelBtn = document.getElementById('cancelBtn');
       if (cancelBtn) cancelBtn.onclick = () => {
         if (confirm('确认取消 gh-ost 迁移？')) {

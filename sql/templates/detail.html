@@ -212,6 +212,44 @@
               / can_enable_ghost=True 显示启用按钮 (之前无 task)
          @ 2026-08-10 @ mavis -->
     {% if has_ghost_task %}
+    {# CUSTOM-MODIFIED: 2026-11-30 预检失败告警块 @ mavis #}
+    {# 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md #}
+    {# 业务: precheck_failed 的 task 死在预检阶段, 不会自己动。以前它被算进 active, #}
+    {#       「立即执行」按钮被藏, 而 cancel 前端按钮没它 / retry 白名单也没它 -> 死锁。 #}
+    {#       现在 precheck_failed 不算 active (按钮回来), 这里把原因和两个出口讲清楚。 #}
+    {% if has_precheck_failed_ghost_task %}
+    <div class="alert alert-danger" id="gh-ost-precheck-failed-block"
+         style="display:flex;align-items:flex-start;gap:12px;">
+        <i class="fa fa-exclamation-triangle" style="font-size:18px;color:#F56C6C;"></i>
+        <div style="flex:1;">
+            <strong>gh-ost 预检未通过 · 本工单已改走普通执行路径</strong>
+            <br><small style="color:#909399;">
+                gh-ost 的 6 项预检没过，gh-ost 进程从未启动，本工单不再占用「立即执行」按钮。
+                请在下方「gh-ost 迁移进度」面板里二选一：
+                <b>①「重新预检并重试」</b>（修正问题后用当前代码重跑预检并启动 gh-ost）
+                或 <b>②「取消迁移」</b>（放弃 gh-ost，用上方「立即执行」按钮走普通 ALTER）。
+            </small>
+            <ul style="margin:8px 0 0 20px;font-size:12px;color:#606266;">
+            {% for t in precheck_failed_ghost_tasks %}
+                {% if t.precheck_report.checks %}
+                {% for c in t.precheck_report.checks %}
+                    {% if not c.passed %}
+                    <li>
+                        <b>{{ c.name }}</b>: {{ c.message }}
+                        {% if c.name == "table_type" %}
+                        <span style="color:#F56C6C;font-weight:600;">
+                            （表引擎/行格式不满足 INSTANT，走普通 ALTER 同样会锁表重建，请先修正）
+                        </span>
+                        {% endif %}
+                    </li>
+                    {% endif %}
+                {% endfor %}
+                {% endif %}
+            {% endfor %}
+            </ul>
+        </div>
+    </div>
+    {% endif %}
     <div class="panel panel-primary" id="gh-ost-panel">
         <div class="panel-heading">
             <i class="fa fa-rocket"></i> gh-ost 无锁变更
@@ -293,7 +331,11 @@
                  关联: docs/changelogs/2026-09-16_v0-gh-ost-smart-mode.md
                  业务: smart/all_native 模式下小表走原生 mysql.execute() ALTER, 这里显示每条结果
                       让 DBA 看到每条小表 ALTER 的状态 (success/failed/skipped) -->
-            {% if workflow_detail.native_alter_results %}
+            {% if workflow_detail.native_alter_results and has_ghost_task %}
+            {# CUSTOM-MODIFIED: 2026-11-30 加 has_ghost_task 守卫 @ mavis #}
+            {# 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md #}
+            {# 业务: native_alter_results 只被 gh-ost 的 start 端点消费; 没有 ghost task #}
+            {#       就没有 start, 这些记录永远 pending —— 显示"待执行"是假状态。 #}
             <div style="padding:16px 24px;background:#f9f9f9;border-top:1px solid #e9e3d6;">
                 <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
                     <i class="fa fa-bolt" style="color:#5a8c6e;"></i>
@@ -411,7 +453,11 @@
     {# 根因: enable 端点判小表 → 加入 small_alters (不创建 DdlGhostTask) → #}
     {#       前端又显示"启用 gh-ost"按钮 → 业务方循环点 #}
     {# 修法: UI 显示"已加入小表原生 ALTER 队列", 不再显示启用按钮 (避免循环) #}
-    {% elif has_native_alter %}
+    {% elif has_native_alter and has_ghost_task %}
+    {# CUSTOM-MODIFIED: 2026-11-30 加 has_ghost_task 守卫 @ mavis #}
+    {# 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md #}
+    {# 业务: "已加入小表原生 ALTER 队列"只在**确实有 gh-ost 任务**时成立 —— #}
+    {#       没有 ghost task 就没有 start, 队列永远不会跑, 显示它等于骗人。 #}
     <div class="alert alert-success" id="gh-ost-native-alter-block" style="display:flex;align-items:center;gap:12px;">
         <i class="fa fa-check-circle" style="font-size:18px;color:#67C23A;"></i>
         <div style="flex:1;">

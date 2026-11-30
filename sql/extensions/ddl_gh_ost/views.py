@@ -543,7 +543,15 @@ def _enable_ghost_for_workflow(workflow: SqlWorkflow, created_by: str) -> dict:
             prev_task = task
 
     ## CUSTOM v0: 把 small_alters 存到 wf.native_alter_results (启动时再跑)
-    if small_alters:
+    ## CUSTOM-MODIFIED: 2026-11-30 没有 ghost task 时不写 @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
+    ## 业务: native_alter_results 只被 gh-ost 的 start 端点消费
+    ##       (_trigger_native_alters 在 start 里调用)。没有 ghost task 就没有 start,
+    ##       写进去的记录**永远 pending** —— 页面却照常渲染「小表原生 ALTER 执行结果
+    ##       N 条待执行」+「已加入小表原生 ALTER 队列 · 提交后会自动跑」绿条,
+    ##       承诺了不会发生的事 (真实执行路径是工单页「立即执行」按钮)。
+    ## 修法: 只有确实建了 ghost task 才写 native 队列。
+    if small_alters and created_tasks:
         workflow.native_alter_results = small_alters
         workflow.save(update_fields=["native_alter_results"])
 
@@ -985,12 +993,21 @@ def start(request: HttpRequest, workflow_id: int) -> JsonResponse:
 @login_required
 @require_POST
 def retry(request: HttpRequest, workflow_id: int) -> JsonResponse:
-    """重试 task：仅当 status in (failed, cancelled) 才能 retry。重新走 start 路径。
+    """重试 task：status in (failed, cancelled, precheck_failed) 才能 retry。重新走 start 路径。
 
     ## CUSTOM-MODIFIED: 端点加 perm 守卫 (change_ddlghosttask) @ 2026-08-13 @ mavis
     ## 关联: docs/changelogs/2026-08-13_gh-ost-action-endpoint-perm.md
     ## 业务: A 方案, 跟 view_ddlghosttask 同样套路, DBA 在 admin 后台分配,
     ##      0 DB 改动, 端点是硬墙 (RD 怎么点都 403)。
+    ## CUSTOM-MODIFIED: 2026-11-30 放开 precheck_failed @ mavis
+    ## 关联: docs/changelogs/2026-11-30_ddl-ghost-precheck-failed-deadlock.md
+    ## 业务: precheck_failed 的正解就是「修好问题后重跑预检」, 而下面本来就有
+    ##       DBA-bug-54 的重跑预检逻辑 —— 但老代码有两道拦截把它挡在外面:
+    ##       ① status 白名单只有 (failed, cancelled)
+    ##       ② `not task.precheck_passed` 直接拒 (precheck_failed 天然是 False)
+    ##       => 预检失败的工单既不能重试也不能取消 (前端还没按钮) = 死锁。
+    ## 修法: 白名单加 precheck_failed; ②对 precheck_failed 放行, 交给重跑预检处理
+    ##       (预检仍不过 -> 转回 precheck_failed + 明确原因, 见下面逻辑)。
     """
     perm_resp = _require_change_perm(request, "retry")
     if perm_resp is not None:
@@ -998,12 +1015,12 @@ def retry(request: HttpRequest, workflow_id: int) -> JsonResponse:
     task = DdlGhostTask.objects.filter(workflow_id=workflow_id).first()
     if not task:
         return JsonResponse({"ok": False, "error": "task 不存在"}, status=404)
-    if task.status not in ("failed", "cancelled"):
+    if task.status not in ("failed", "cancelled", "precheck_failed"):
         return JsonResponse({
             "ok": False,
-            "error": f"当前状态 {task.status}，只能重试 failed/cancelled",
+            "error": f"当前状态 {task.status}，只能重试 failed/cancelled/precheck_failed",
         }, status=409)
-    if not task.precheck_passed:
+    if not task.precheck_passed and task.status != "precheck_failed":
         return JsonResponse({
             "ok": False,
             "error": "预检未通过，不能重试（请重新 enable）",
