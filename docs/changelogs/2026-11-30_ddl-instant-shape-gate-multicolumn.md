@@ -271,7 +271,7 @@ MySQL 8.0 的 `information_schema.TABLES.DATA_LENGTH` 是**持久化统计**
 
 ## 6. 上线记录
 
-**当前状态：尚未发布到 110 prod**（134 dev 已验证通过；发布需产品负责人当轮明确授权）
+**上线状态：已发布到 110 prod**（2026-11-30 17:08:59 ~ 17:09:19，产品负责人当轮明确授权）
 
 ### 6.1 发布步骤（授权后执行）
 
@@ -306,6 +306,58 @@ python scripts\_ssh.py 110 "cd /dbdata/archery_v114_c9236a0 && cp _bak_shape_gat
    属于**安全方向**的误报，可接受。
 3. **门 3 补齐后分区表 / 压缩表不再误判 INSTANT** —— 会多走 gh-ost，属于安全方向。
 4. 门 3 的 60 秒 TTL 缓存只影响性能，不影响判定方向。
+
+### 6.4 实际上线记录
+
+| 项 | 值 |
+|---|---|
+| 发布时刻 | 2026-11-30 **17:08:59** ~ **17:09:19**（CST） |
+| 代码目录 | `/dbdata/archery_v114_c9236a0` |
+| 回滚锚点 | `_bak_shape_gate_20261130/`（3 个文件，备份 md5 与上线前线上文件逐字节一致） |
+| 重启服务 | `archery-v114-gunicorn` + `archery-v114-qcluster`（**两个必须同时**），重启后双 active |
+| 文件属主/权限 | `archery:archery` 664 ✔ |
+
+**上线后 md5（与本地一致）**：
+
+| 文件 | md5 |
+|---|---|
+| `sql/extensions/ddl_gh_ost/services/instant_add_column.py` | `9cab4a07c866f39d7d1b2751f7d915b8` |
+| `sql/extensions/ddl_gh_ost/services/table_risk.py` | `d6d9446ec7900c74cb87bfec1076fa40` |
+| `sql/extensions/ddl_gh_ost/views.py` | `637939c6aa2ba5bb0be5e0ec580fe07e` |
+
+### 6.5 生产复验：用真实工单数据跑判定（只读）
+
+拿生产工单 **#5156** 的 6 条语句 + 生产真实实例「物流-好慧运-变更」（MySQL **8.0.43**）
+跑 `evaluate_ddl_risk`，**6 条全部判为走原生 INSTANT**：
+
+| 表 | 列数 | 表大小 | 修复前 | 修复后 |
+|---|---|---|---|---|
+| `waybill_info` | 4 | 85.2MB | gh-ost（进队列） | **原生 INSTANT** |
+| `waybill_pay` | 2 | 44.1MB | 原生(inplace 误标) | **原生 INSTANT** |
+| `order_info` | 3 | 8.4MB | 原生(inplace 误标) | **原生 INSTANT** |
+| `import_data` | 5 | 28.6MB | 原生(inplace 误标) | **原生 INSTANT** |
+| `team_car_queue` | 2 | 0.0MB | 原生(inplace 误标) | **原生 INSTANT** |
+| `waybill_pay_record` | 2 | 5.9MB | 原生(inplace 误标) | **原生 INSTANT** |
+
+`all_native=true` / `all_instant=true`，门 3 全部通过。
+⇒ 这条工单**如果现在重新提交**，会直接出现在「立即执行」按钮下，不会再进 gh-ost 队列。
+
+### 6.6 零副作用证明（部署前后快照逐字段一致）
+
+| 指标 | 部署前（17:07） | 部署后（17:09） |
+|---|---|---|
+| SqlWorkflow 总数 | 5151 | 5151 |
+| DdlGhostTask 总数 | 70 | 70 |
+| queued / active task | 0 / 0 | 0 / 0 |
+| DdlSyncHistory | 100 | 100 |
+| DdlSyncAuditLog | 39 | 39 |
+| 最新工单 | id=5159 @ 16:22:00 | id=5159 @ 16:22:00 |
+| 最新 ghost task | id=73 @ 16:17:48 success | id=73 @ 16:17:48 success |
+| 工单 #5156 | workflow_finish，5 条原生全 success | workflow_finish，5 条原生全 success |
+
+- 部署后 gunicorn journal（17:08:59 起）**无 error / traceback / exception**
+- `/tmp` **无残留**
+- 回滚锚点 `_bak_shape_gate_20261130/` 保留
 
 ---
 
