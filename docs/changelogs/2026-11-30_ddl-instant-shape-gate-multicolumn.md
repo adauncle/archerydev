@@ -228,7 +228,25 @@ MySQL 8.0 的 `information_schema.TABLES.DATA_LENGTH` 是**持久化统计**
 
 演练产物（2 张测试表 + 2 张工单 + 1 个 ghost task）**全部清理干净**。
 
-### 5.3 全仓回归：零回归
+### 5.3 HTTP 层验证：7/7 PASS（页面级）
+
+走 Django test client（完整 WSGI 栈：middleware + view + template）请求真实 `/detail/<id>/` 页面。
+前置条件：真实造 72.6MB 大表 + `ANALYZE` 刷新统计（否则预检失败会建 `precheck_failed` task）。
+
+| # | 断言 | 结果 |
+|---|---|---|
+| H0 | 前置：测试表 > 50MB 且统计新鲜 | 72.6MB |
+| **H1** | **多列工单详情页出现「立即执行」按钮**（`value="立即执行"`） | ✔ ← **#5156 问题的直接答案** |
+| H2 | 多列工单详情页不出现 gh-ost 面板 | ✔ |
+| H2b | 多列工单没有建 ghost task | `tasks=0` |
+| H3 | AFTER 工单详情页**无**「立即执行」按钮（防呆没被修坏） | ✔ |
+| H4 | AFTER 工单详情页**有** gh-ost 面板 | ✔ |
+| H5 | 清理干净（工单 / task / 表归零） | ✔ |
+
+> 断言写法注意：按钮必须用**元素本身**（`value="立即执行"`）来判定，
+> 不能用 `id="btnExecuteOnly"` —— 模板 JS 里也有 `$("#btnExecuteOnly")` 引用，用 id 会假阳性。
+
+### 5.4 全仓回归：零回归
 
 134 dev：`pytest tests/ --deselect tests/test_sql_inspect_tasks.py`
 （该文件单独跑会卡住，是既有约定）
