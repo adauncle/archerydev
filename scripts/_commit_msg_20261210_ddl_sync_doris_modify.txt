@@ -1,0 +1,54 @@
+fix(ddl-sync): Doris 翻译层剥掉列级子句, 同步历史的错误信息写真实失败原因
+
+生产工单 #5233 (Doris 跨库同步镜像工单) 失败, 页面红字只说「联动切 failed」,
+看不到真正原因。追下去定位到两个缺陷, 一起修。
+
+【缺陷 1】Doris 方言翻译层把 MySQL 的 MODIFY COLUMN 原样发给 Doris
+
+源工单 #5226 一条 ALTER 里既有 ADD COLUMN 又有 MODIFY COLUMN,
+翻译层只剥 MySQL 专有的「表选项」(ALGORITHM/LOCK/ENGINE/FIRST ...),
+不剥「列级子句」, MODIFY COLUMN 原样进了发给 Doris 的 SQL。
+
+Doris 拒收 (errCode=2, value column 不支持 NOT NULL, 跟列里有没有 NULL 值无关),
+而 Doris 的 ALTER 是原子的 -> 同一条 ALTER 里的 5 个 ADD COLUMN 一起回滚。
+
+修法 (产品负责人 2026-12-10 拍板方案 A): 列级子句 (MODIFY/CHANGE/DROP/ALTER
+COLUMN) 与索引/约束 (ADD INDEX/KEY/UNIQUE/PRIMARY/CONSTRAINT/...) 整段剥掉
+不发送, 其余 ADD COLUMN 照发 —— 与本层既有口径「Doris 侧只同步 ADD COLUMN
+与 DELETE」一致。防误伤: 反引号包着的列名 (如 `drop`) 一律保留。
+
+顺带修同一个函数的另一个漏: 多子句 ALTER 里非首段的 ADD INDEX 之前没被剥,
+Doris 会真的建 inverted index (与 MySQL B-tree 语义不同) —— 代码没兑现自己的
+既有口径。
+
+被剥掉的子句会单独留一条 DdlSyncHistory(skipped) 审计, DBA 在库对同步历史里
+能直接看到「这张表有一段没同步到 Doris」。
+
+【缺陷 2】DdlSyncHistory.error_message 装的是联动动作说明, 不是失败原因
+
+D23 联动 handler 写进 error_message 的是
+「镜像工单 #5233 status=workflow_exception → DdlSyncHistory 联动切 failed」——
+描述的是平台自己干了什么, 不是错在哪。D25 (2026-09-03) 只解决了「成功时别写」。
+
+修法 (产品负责人 2026-12-10 拍板): error_message 改装**真实失败原因**
+(从镜像工单 execute_result 里抽第一条引擎原始报错), 联动说明挪到新字段
+sync_note, 页面两者分开显示。存量历史行由一次性回填脚本处理 (幂等, 只 UPDATE)。
+
+【存量影响】源工单 #5226 已执行完成, 镜像工单 #5233 第 1 条 ALTER 失败即中止,
+Doris 侧 3 张目标表共 12 个新列没同步过去 (5 + 6 + 1)。
+补数方案: 平台修好后另提一个 Doris 工单手工补齐 (产品负责人拍板)。
+#5233 本身是 workflow_exception, can_execute() 不放行, 且它的 sql_content 里
+已烙着旧的翻译结果 -> 不能直接重跑。
+
+【验证】134 dev 真跑 (唯一真跑场地), 不是 dry-run
+- 单测: 新增 24 + 15 = 39 项全过; 既有 ddl_sync 198 项零回归
+- 134 dev E2E: 真连 Doris 4.0.8 真执行 -> 23/23
+  (新口径 SQL 执行成功、5 个新列全部落地; 旧口径对照组复现
+   Can not change from nullable to non-nullable 且一个新列都没加上)
+- A/B 对照: 把 134 dev 的 sync_trigger.py 换回改动前版本跑同一套脚本
+  -> 13 PASS / 10 FAIL (E3.2 missing = 5 个新列, 生产 #5233 完整复现)
+- 全仓回归: 747 passed/7 failed -> 786 passed/7 failed, 7 个失败与基线逐条一致
+  (钉钉 OA 线既有夹具 bug), 零回归
+
+CHANGELOG: docs/changelogs/2026-12-10_ddl-sync-doris-modify-column-strip.md
+CHANGELOG: docs/changelogs/2026-12-10_ddl-sync-error-message-real-reason.md
