@@ -176,10 +176,39 @@ DB 侧测试数据在 `transaction.atomic()` 内造，收尾显式 `transaction.
 134 dev 已执行：`Applying ddl_sync.0007_ddlsynchistory_sync_note... OK`，
 `showmigrations ddl_sync` 全部 `[X]`。
 
+110 prod 已执行（2026-12-10 17:15，MySQL 5.7.44 通过）：`Applying ... OK`。
+
 > 踩坑：`pytest --reuse-db` 复用的旧测试库**不会自动加新列**
 > ⇒ 报 `Unknown column 'sync_note' in 'field list'`。
 > ⇒ 补列要照抄 Django 生成的真实定义（MySQL 的 TEXT **不能带 DEFAULT**，
 > 写 `DEFAULT ''` 会报 `BLOB, TEXT, GEOMETRY or JSON column 'sync_note' can't have a default value`）。
+
+### 5.6 上线与历史行回填（110 prod，2026-12-10 17:15~17:16）
+
+> 产品负责人当轮明确授权「发布 + 一起跑历史行回填」。
+> 部署明细与回滚命令见 `docs/changelogs/2026-12-10_ddl-sync-doris-modify-column-strip.md` §6。
+
+**生产复验 26/26 通过**（`scripts/_doris_modify_prod_verify_110.py`，不写任何生产业务数据）：
+
+| 断言 | 结果 |
+|---|---|
+| P3 #452/#453/#454 `error_message` = 真实 Doris 报错、`sync_note` = 联动说明、两者不串 | ✅ |
+| **P4 `/detail/5233/` HTTP 200：「错误信息:」后面是真实报错、「联动说明:」后面是联动文案** | ✅ |
+| P5 零副作用对账（DdlSyncHistory 464 / SqlWorkflow 5224 / DdlSyncAuditLog 39） | ✅ |
+| 部署后 journal 0 条 error / traceback / exception / critical | ✅ |
+
+**历史行回填**（`scripts/_backfill_sync_note_110.py`，**幂等、只 UPDATE、不删行**）：
+共命中 **6 行**（#5233 的 3 行 + #34 / #35 / #42 三行同样是老文案），真实原因全部成功抽出：
+
+| history id | 回填后的真实失败原因 |
+|---|---|
+| 34 | `列 'factoring_capital_user_pay.rebate_service_base' 已存在.` |
+| 35 | `列 'factoring_capital_repayment_schedule.hly_rebate_service_base' 已存在.` |
+| 42 | `表 'hly_whitebar.deduct_way_change_record' 不存在.` |
+| 452 / 453 / 454 | `异常信息：(1105, 'errCode = 2, detailMessage = Can not change from nullable to non-nullable')` |
+
+回填后复核：`remaining_old_style_failed_rows` = **0**；
+`DdlSyncHistory` 总数 464 **不变**（只 UPDATE，不 INSERT / 不 DELETE）。
 
 ---
 

@@ -247,7 +247,111 @@ python scripts/_ssh.py 134 "cd /opt/archery/prod && timeout 3000 venv/bin/python
 
 ---
 
-## 6. 踩坑
+## 6. 上线记录
+
+### 6.1 134 dev（已完成）
+
+| 项 | 值 |
+|---|---|
+| 部署路径 | `/opt/archery/prod` |
+| 备份锚点 | `/opt/archery/prod/_bak_doris_modify_column_20261210/`（改动前 3 个文件，`cp -a`） |
+| 覆盖文件 | `sql/extensions/ddl_sync/services/sync_trigger.py`、`sql/extensions/ddl_sync/models.py`、`sql/extensions/ddl_sync/migrations/0007_ddlsynchistory_sync_note.py`、`sql/templates/detail.html` |
+| 迁移 | `Applying ddl_sync.0007_ddlsynchistory_sync_note... OK`，`showmigrations ddl_sync` 全部 `[X]` |
+| md5（部署后） | `0c3636e600290ae5e412e39448c107d3` / `68b0df83a76a9e29208e1af3cd93201c` / `1559d78e84e731764dfac65c5951fbf4` / `5cab4b7b3fc6567341a60e5fb696f9f1` |
+| 属主 / 权限 | `archery:archery` 664 |
+| 重启 | `archery-prod-gunicorn`（9003）+ `archery-prod-qcluster`，双服务 `active` |
+
+### 6.2 110 prod（已发布，2026-12-10 17:15~17:16）
+
+> 产品负责人当轮明确授权「发布 + 一起跑历史行回填」。
+
+| 项 | 值 |
+|---|---|
+| 部署路径 | `/dbdata/archery_v114_c9236a0` |
+| 备份锚点 | `/dbdata/archery_v114_c9236a0/_bak_doris_modify_column_20261210/`（`cp -a` 保留原属主/权限/时间戳） |
+| 覆盖文件 | 同 134 dev 的 4 个文件 |
+| 部署前 md5（干净基线） | `86ebc23a51db67ade9a53faba901732f` / `f4df1a6a08b8fe9c4b891d916c00fa61` / — / `ed780b7f293f2e3c680f93de7ce598a2` |
+| 部署后 md5（双向校验一致） | `0c3636e600290ae5e412e39448c107d3` / `68b0df83a76a9e29208e1af3cd93201c` / `1559d78e84e731764dfac65c5951fbf4` / `5cab4b7b3fc6567341a60e5fb696f9f1` |
+| 属主 / 权限 | `archery:archery` 664 |
+| 迁移 | `Applying ddl_sync.0007_ddlsynchistory_sync_note... OK`（生产 MySQL 5.7.44 通过） |
+| 重启 | 17:16:28，`archery-v114-gunicorn`（9123）+ `archery-v114-qcluster`，双服务 `active` |
+
+**生产复验 26/26 通过**（`scripts/_doris_modify_prod_verify_110.py`，**不写任何生产业务数据**）：
+
+- **P1 翻译层（用生产真实源工单 #5226 的 SQL）**：解析出 5 条可同步的 ADD COLUMN；
+  生成的 Doris SQL **不含 MODIFY / settle_status**，5 个新列全在；3 处被剥的子句报出来了，
+  原因点明「value column 不支持 NOT NULL」
+- **P2 实证**：生产真实镜像工单 **#5233** 的 `sql_content` 里**确实烙着**
+  `MODIFY COLUMN \`settle_status\``（旧翻译结果），`execute_result` 里确实是
+  `Can not change from nullable to non-nullable` ⇒ 与根因完全对上
+- **P3 历史行回填**：#452 / #453 / #454 的 `error_message` = 真实 Doris 报错、
+  `sync_note` = 联动说明、`error_message` 里不再有联动说明
+- **P4 详情页**：`/detail/5233/` HTTP 200，「错误信息:」后面是真实报错、
+  「联动说明:」后面是联动文案，两者不串位
+- **P5 零副作用对账**：`DdlSyncHistory` 464 / `SqlWorkflow` 5224 / `DdlSyncAuditLog` 39，
+  与部署前基线**逐项一致**
+
+**历史行回填**（脚本 `scripts/_backfill_sync_note_110.py`，**幂等、只 UPDATE、不删行**）：
+共命中 **6 行**（不只 #5233 的 3 行，还有 #34 / #35 / #42 三行同样是老文案），
+6 行的真实原因全部成功抽出并写入：
+
+| history id | 真实失败原因（回填后） |
+|---|---|
+| 34 | `列 'factoring_capital_user_pay.rebate_service_base' 已存在.` |
+| 35 | `列 'factoring_capital_repayment_schedule.hly_rebate_service_base' 已存在.` |
+| 42 | `表 'hly_whitebar.deduct_way_change_record' 不存在.` |
+| 452 / 453 / 454 | `异常信息：(1105, 'errCode = 2, detailMessage = Can not change from nullable to non-nullable')` |
+
+回填后复核：`remaining_old_style_failed_rows` = **0**。
+
+**部署后日志**：双服务自 17:16 起 **0 条** error / traceback / exception / critical；
+`/login/` 200、`/detail/5233/` 302（未登录跳登录，正常）。
+
+**终局对账**（`scripts/_prod_reconcile_110.py`）：
+
+| 项 | 部署前 | 部署后 | 结论 |
+|---|---|---|---|
+| `SqlWorkflow` 总数 | 5224 | 5225 | ✅ +1 = 补数工单 #5238 |
+| `SqlWorkflowContent` 总数 | 5224 | 5225 | ✅ 一致 |
+| `DdlSyncHistory` 总数 | 464 | 464 | ✅ 一致（回填只 UPDATE） |
+| `DdlSyncAuditLog` 总数 | 39 | 39 | ✅ 一致 |
+| `DdlSyncPair` 总数 | 32 | 32 | ✅ 一致 |
+| 补数工单数 | 0 | **1**（#5238） | ✅ 没重复提 |
+
+**回滚命令**（如需回退）：
+
+```bash
+cd /dbdata/archery_v114_c9236a0
+cp -a _bak_doris_modify_column_20261210/sql/extensions/ddl_sync/services/sync_trigger.py sql/extensions/ddl_sync/services/sync_trigger.py
+cp -a _bak_doris_modify_column_20261210/sql/extensions/ddl_sync/models.py sql/extensions/ddl_sync/models.py
+cp -a _bak_doris_modify_column_20261210/sql/templates/detail.html sql/templates/detail.html
+venv/bin/python manage.py migrate ddl_sync 0006   # 反向迁移掉 0007
+systemctl restart archery-v114-gunicorn && systemctl restart archery-v114-qcluster
+```
+
+### 6.3 Doris 侧 12 个新列补数工单（已提单，等 DBA 审核执行）
+
+| 项 | 值 |
+|---|---|
+| 工单号 | **#5238**（`[补数] wf#5226 跨库同步补齐 Doris 侧 12 个新列`） |
+| 创建时间 | 2026-12-10 17:22:00 |
+| 目标实例 / 库 | `prod for doris`（172.20.2.203:9030，type=master）/ `ods` |
+| 审批组 | `prod core for Doris`（group_id=25），审批流已生成 1 个节点（`audit_auth_groups='3'`） |
+| 状态 | `workflow_manreviewing` —— **只提单，不代审、不代执行** |
+| SQL | 3 条 ALTER / 12 个 ADD COLUMN；**不含** `MODIFY COLUMN`、**不含** `ADD INDEX` |
+
+补数 SQL 已先在 **134 dev Doris** 上用同构临时表**真跑验证 12/12 通过**
+（3 条 ALTER 全部执行成功、12 个新列全部落地、`AFTER commission_id` 通过，临时库收尾删净）。
+
+**已知且接受的两边不一致**（跨库同步既有口径，不是缺陷）：
+
+- `settle_status` 的 **NOT NULL 约束**同步不过去 —— Doris 的 value column 不支持 NOT NULL
+- 源工单的 `ADD INDEX idx_settle_config_create` 不同步 —— Doris 建的是 inverted index，
+  与 MySQL B-tree 索引语义不同
+
+---
+
+## 7. 踩坑
 
 1. **「不支持的子句」不能靠整条语句跳过** —— 整条跳过会连带丢掉同一条 ALTER 里
    本来能成功的 `ADD COLUMN`。⇒ 要**按片段剥**，不要按语句丢。
