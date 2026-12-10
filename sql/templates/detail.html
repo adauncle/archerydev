@@ -64,6 +64,17 @@
         </p>
       {% endif %}
     {% endif %}
+    {# CUSTOM-MODIFIED: 2026-12-10 联动说明与失败原因分开显示 @ mavis #}
+    {# 关联: docs/changelogs/2026-12-10_ddl-sync-error-message-real-reason.md #}
+    {# 业务: 「错误信息」原来装的是「联动动作说明」(镜像工单 #5233 status=... → 联动切 failed), #}
+    {#       不是失败原因。现在 error_message 装真实原因, 联动说明挪到 sync_note。 #}
+    {% if ddl_sync_as_target.sync_note %}
+      {% if ddl_sync_as_target.sync_status == 'failed' or ddl_sync_as_target.sync_status == 'skipped' or ddl_sync_as_target.sync_status == 'rolled_back' %}
+        <p style="margin-bottom: 0; color: #a94442;">
+            <strong>联动说明:</strong> {{ ddl_sync_as_target.sync_note }}
+        </p>
+      {% endif %}
+    {% endif %}
 </div>
 {% endif %}
 
@@ -99,6 +110,13 @@
             {% if h.error_message %}
                 {% if h.sync_status == 'failed' or h.sync_status == 'rolled_back' or h.sync_status == 'skipped' %}
             · 原因 <span style="color:#a94442;">{{ h.error_message }}</span>
+                {% endif %}
+            {% endif %}
+            {# CUSTOM-MODIFIED: 2026-12-10 联动说明另起一行 @ mavis #}
+            {# 关联: docs/changelogs/2026-12-10_ddl-sync-error-message-real-reason.md #}
+            {% if h.sync_note %}
+                {% if h.sync_status == 'failed' or h.sync_status == 'rolled_back' or h.sync_status == 'skipped' %}
+            · 联动说明 <span style="color:#a94442;">{{ h.sync_note }}</span>
                 {% endif %}
             {% endif %}
             · 表 <code>{{ h.table_name }}</code>

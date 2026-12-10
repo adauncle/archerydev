@@ -292,6 +292,17 @@ class DdlSyncHistory(models.Model):
     )
     # 失败信息 (sync_status=failed 时填)
     error_message = models.TextField(_("失败信息"), blank=True, default="")
+    ## CUSTOM-MODIFIED: 2026-12-10 新增 sync_note (联动说明) @ mavis
+    ## 关联: docs/changelogs/2026-12-10_ddl-sync-error-message-real-reason.md
+    ## 业务: error_message 装的是「联动动作说明」(镜像工单 #5233 status=workflow_exception
+    ##       → DdlSyncHistory 联动切 failed), 不是真正的失败原因 ——
+    ##       DBA 看到的红字是平台自己干了什么, 看不到错在哪。
+    ## 修法: error_message 改装**真实失败原因** (引擎原始报错),
+    ##       联动说明挪到本字段, 页面两者分开显示。
+    sync_note = models.TextField(
+        _("联动说明"), blank=True, default="",
+        help_text="同步状态联动的动作说明 (与失败原因分开放)",
+    )
     created_at = models.DateTimeField(_("创建时间"), auto_now_add=True, db_index=True)
     finished_at = models.DateTimeField(_("完成时间"), null=True, blank=True)
 
