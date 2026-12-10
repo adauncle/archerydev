@@ -474,26 +474,92 @@ def evaluate_ddl_risk(instance, db_name: str, table_name: str,
     return result
 
 
+## CUSTOM-MODIFIED: 2026-12-10 加判定口径的人话描述 @ mavis
+## 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
+## 业务: 12/10 生产 wf#5226 报「表没到阈值为什么说大表」——
+##       判定用的是 DBA-bug-48 的分档阈值 (COPY 30MB / INPLACE 50MB / INSTANT 无视),
+##       而告警字典回给页面的 row_threshold / size_threshold_mb 仍是**旧全局阈值**
+##       (10万行 / 100MB) —— 显示的那两个数**根本没参与判定**, 页面自相矛盾。
+## 修法: 这里只描述**判定实际用的**那套口径, 显示层直接用它, 不再让前端拼数字。
+def _describe_threshold(decision: Dict) -> str:
+    """把**实际生效**的判定口径翻译成人话 (页面直接显示这串)。
+
+    必须与 evaluate_ddl_risk 的判定逻辑一一对应, 不允许出现"没参与判定的数字"。
+    """
+    src = decision.get("threshold_source") or ""
+    thr = decision.get("threshold_mb") or 0
+    size_mb = decision.get("size_mb")
+    rows = decision.get("rows")
+
+    # 查不到表信息 / MySQL 版本 -> 保守走 gh-ost, 本来就没有阈值可言
+    if decision.get("degraded"):
+        return "无法预判（查不到表信息或 MySQL 版本），按保守走 gh-ost"
+
+    if src == RISK_INSTANT:
+        return "INSTANT 类操作（8.0.12+ 纯末尾加列，秒级原生，无视表大小）"
+
+    if src == "legacy":
+        row_thr = _setting_int("CUSTOM_BIG_TABLE_ROW_THRESHOLD",
+                                DEFAULT_ROW_THRESHOLD)
+        size_thr = _setting_int("CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB",
+                                 DEFAULT_SIZE_THRESHOLD_MB)
+        return "旧阈值口径：%d 行 或 %d MB；本表 %s 行 / %s MB" % (
+            row_thr, size_thr, rows, size_mb)
+
+    if src == RISK_COPY:
+        base = "COPY 类操作（MODIFY/CHANGE 会重建整表并锁写阻塞业务）"
+    elif src == RISK_INPLACE:
+        base = "INPLACE 类操作（不锁 DML，但耗时随表大小增长）"
+    else:
+        return decision.get("reason") or "无法预判，按保守处理"
+
+    tail = ""
+    if size_mb is not None:
+        tail = "；本表 %s MB %s %s MB" % (
+            size_mb, ">=" if size_mb >= thr else "<", thr)
+    return "%s，阈值 %d MB%s" % (base, thr, tail)
+
+
 def build_big_table_alert(instance, db_name: str, table_name: str,
                          alter_sql: str) -> Optional[Dict]:
     """给详情页 / 提交页的大表红色 alert 用。
 
     与 evaluate_ddl_risk 同源, 保证 alert 与实际分流一致。
     返回 alert dict, 或者"不该 alert"时返回 None。
+
+    ## CUSTOM-MODIFIED: 2026-12-10 阈值字段改成**实际生效**的口径 @ mavis
+    ## 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
+    ## 业务: row_threshold / size_threshold_mb 原来固定取旧全局阈值 (10万行 / 100MB),
+    ##       跟分档阈值判定对不上 -> 页面显示的数不是判定的数, 用户看不懂。
+    ## 修法: legacy 口径才给行数阈值, 其余口径行数阈值置 0 (不按行数判),
+    ##       字节阈值一律取 decision["threshold_mb"] (= 实际用的那个);
+    ##       再加 threshold_desc 人话串, 页面显示它, 不再拼数字。
     """
     decision = evaluate_ddl_risk(instance, db_name, table_name, alter_sql)
     if not decision["use_ghost"]:
         return None
+
+    src = decision.get("threshold_source") or ""
+    if src == "legacy":
+        eff_row = _setting_int("CUSTOM_BIG_TABLE_ROW_THRESHOLD",
+                                DEFAULT_ROW_THRESHOLD)
+        eff_size = decision.get("threshold_mb") or _setting_int(
+            "CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB", DEFAULT_SIZE_THRESHOLD_MB)
+    else:
+        # 非 legacy 口径只按字节判, 行数阈值不适用
+        eff_row = 0
+        eff_size = decision.get("threshold_mb") or 0
 
     return {
         # 向后兼容字段 (老模板/detail.html 依赖)
         "table_name": table_name,
         "rows": decision.get("rows") or 0,
         "size_mb": decision.get("size_mb") or 0.0,
-        "row_threshold": _setting_int("CUSTOM_BIG_TABLE_ROW_THRESHOLD",
-                                      DEFAULT_ROW_THRESHOLD),
-        "size_threshold_mb": _setting_int("CUSTOM_BIG_TABLE_SIZE_THRESHOLD_MB",
-                                          DEFAULT_SIZE_THRESHOLD_MB),
+        # ★ 实际生效的阈值 (2026-12-10)
+        "row_threshold": eff_row,
+        "size_threshold_mb": eff_size,
+        # ★ 人话口径, 页面直接显示 (2026-12-10)
+        "threshold_desc": _describe_threshold(decision),
         # 新字段
         "risk_level": decision["risk_level"],
         "threshold_mb": decision["threshold_mb"],

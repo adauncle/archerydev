@@ -835,7 +835,11 @@
                                 '<strong style="font-size:16px;color:#5a3a3a;">⚠️ 检测到 <code style="color:#b06367;background:rgba(176,99,103,0.1);padding:1px 6px;border-radius:3px;">' + escapeHtml(bta.table_name) + '</code> 是大表 DDL</strong>' +
                                 '<div style="margin-top:6px;color:#5a3a3a;font-size:14px;">' +
                                     '行数 <strong>' + bta.rows + '</strong> / 数据大小 <strong>' + bta.size_mb + ' MB</strong>' +
-                                    ' (阈值: ' + bta.row_threshold + ' 行 或 ' + bta.size_threshold_mb + ' MB)' +
+                                    // CUSTOM-MODIFIED: 2026-12-10 显示**实际生效**的判定口径 @ mavis
+                                    // 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
+                                    // 业务: 原来显示旧全局阈值 (10万行 / 100MB), 不参与判定, 与实际分流对不上。
+                                    //       threshold_desc 是人话口径; 老 dict 兜底回旧拼法。
+                                    ' (判定依据: ' + (bta.threshold_desc || ('阈值: ' + bta.row_threshold + ' 行 或 ' + bta.size_threshold_mb + ' MB')) + ')' +
                                 '</div>' +
                                 '<div style="margin-top:10px;color:#5a3a3a;font-size:14px;line-height:1.55;">' +
                                     '<strong>当前 SQL 不含字段变更 (没 MODIFY/ADD/DROP COLUMN), 但仍是大表 DDL。</strong>' +
@@ -860,7 +864,9 @@
                             '<strong style="font-size:15px;color:#5a3a3a;">⚠️ 检测到 <code style="color:#b06367;background:rgba(176,99,103,0.1);padding:1px 6px;border-radius:3px;">' + escapeHtml(bta.table_name) + '</code> 是大表 DDL</strong>' +
                             '<div style="margin-top:6px;color:#5a3a3a;font-size:13px;">' +
                                 '行数 <strong>' + bta.rows + '</strong> / 数据大小 <strong>' + bta.size_mb + ' MB</strong>' +
-                                ' (阈值: ' + bta.row_threshold + ' 行 或 ' + bta.size_threshold_mb + ' MB)' +
+                                // CUSTOM-MODIFIED: 2026-12-10 显示**实际生效**的判定口径 @ mavis
+                                // 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
+                                ' (判定依据: ' + (bta.threshold_desc || ('阈值: ' + bta.row_threshold + ' 行 或 ' + bta.size_threshold_mb + ' MB')) + ')' +
                             '</div>' +
                             '<div style="margin-top:8px;color:#5a3a3a;font-size:13px;line-height:1.55;">' +
                                 '大表 DDL 走原路径"立即执行"会<strong>锁表</strong> (业务写入阻塞几秒到几分钟)。' +

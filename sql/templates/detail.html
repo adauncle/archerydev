@@ -622,7 +622,12 @@
                 <strong style="font-size:15px;">⚠️ 检测到 <code>{{ big_table_alert.table_name }}</code> 是大表 DDL</strong>
                 <div style="margin-top:6px;color:#5a3a3a;font-size:13px;">
                     行数 <strong>{{ big_table_alert.rows|default:0 }}</strong> / 数据大小 <strong>{{ big_table_alert.size_mb }} MB</strong>
-                    （阈值: {{ big_table_alert.row_threshold }} 行 或 {{ big_table_alert.size_threshold_mb }} MB）
+                    <!-- CUSTOM-MODIFIED: 2026-12-10 显示**实际生效**的判定口径 @ mavis -->
+                    <!-- 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md -->
+                    <!-- 业务: 原来显示的是旧全局阈值 (10万行 / 100MB), 根本没参与判定 ——
+                     <!--       实际判定用分档阈值 (COPY 30MB / INPLACE 50MB / INSTANT 无视),
+                     <!--       页面显示的数字跟判定的数字对不上, 用户看不懂。 -->
+                    （判定依据: {{ big_table_alert.threshold_desc }}）
                 </div>
                 <div style="margin-top:8px;color:#5a3a3a;font-size:13px;line-height:1.55;">
                     大表 DDL 走原路径"立即执行"会<strong>锁表</strong>（业务写入阻塞几秒到几分钟）。
@@ -687,6 +692,12 @@
                     <div style="margin-top:4px;padding:6px 10px;background:rgba(176,99,103,0.06);border-radius:4px;">
                         <code style="background:rgba(176,99,103,0.1);padding:1px 6px;border-radius:3px;color:#b06367;">{{ bt.table_name }}</code>
                         行数 <strong>{{ bt.rows|default:0 }}</strong> / 大小 <strong>{{ bt.size_mb }} MB</strong>
+                        <!-- CUSTOM-MODIFIED: 2026-12-10 每张表带自己的判定口径 @ mavis -->
+                        <!-- 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md -->
+                        <!-- 业务: 多表工单里不同表可能一条 COPY 一条 INPLACE, 口径不一样。 -->
+                        {% if bt.threshold_desc %}
+                        <div style="margin-top:2px;font-size:12px;color:#8a6a6c;">判定依据: {{ bt.threshold_desc }}</div>
+                        {% endif %}
                     </div>
                     {% endfor %}
                 </div>

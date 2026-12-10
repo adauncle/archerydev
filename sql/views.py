@@ -1214,6 +1214,12 @@ def detail(request, workflow_id):
     ## 改法: 扫所有 ALTER, 每张表都查大小, 顶层 big_table_alert 取第一张触发 (兼容老 detail.html),
     ##       big_tables 列表含所有大表 (前端 detail.html 循环展示)
     big_tables = []  # list of dict{rows, size_mb, table_name}
+    ## CUSTOM-MODIFIED: 2026-12-10 加 alter_count @ mavis
+    ## 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
+    ## 业务: detail.html 的多表告警块写的是 "{{ alter_count|default:"多" }} 条 ALTER",
+    ##       但 alter_count 从来没进过 context -> 永远显示"共 多条 ALTER" (12/10 wf#5226 实测)。
+    ## 修法: 把扫到的 ALTER 条数传进 context。
+    alter_count = 0
     ## CUSTOM-MODIFIED: 9/11 DBA-bug-1 状态限制放宽 (审批中 + 审批通过 + 已完成 都检测) @ 2026-09-11 @ mavis
     ## 业务: 审批人在 workflow_manreviewing 状态就要看到大表提示 (而不是审批通过后才看到)
     ## 8/11 v0.3.0-beta 设计初心是 DBA 兜底 (审批通过后 DBA 执行前才提示), 漏了审批人防呆
@@ -1238,6 +1244,7 @@ def detail(request, workflow_id):
             sql_text = _workflow_sql_text(workflow_detail)
             # DBA-bug-9.5: 扫所有 ALTER, 不是只第一张
             all_alters = _parse_all_alters(sql_text)
+            alter_count = len(all_alters)
             for stmt in all_alters:
                 if not stmt.get("table"):
                     continue
@@ -1554,6 +1561,10 @@ def detail(request, workflow_id):
         "enable_gh_ost_marked": bool(getattr(workflow_detail, "enable_gh_ost", False)),
         # CUSTOM: 大表 DDL 防呆 (None = 不触发, dict = 触发红色 alert)
         "big_table_alert": big_table_alert,
+        ## CUSTOM-MODIFIED: 2026-12-10 加 alter_count @ mavis
+        ## 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
+        ## 业务: detail.html 多表告警块要显示真实 ALTER 条数, 不再永远显示"多条"。
+        "alter_count": alter_count,
         ## CUSTOM-MODIFIED: DBA-bug-9.5 加 big_tables 列表 + non_alter_stmts @ 2026-09-16 @ mavis
         ## 关联: docs/changelogs/2026-09-16_dba-bug-9-ghost-multi-statement.md
         "big_tables": big_tables,

@@ -336,6 +336,13 @@ def _build_big_table_alert(size_info: dict, instance=None, db_name: str = "",
             "size_mb": size_info["size_mb"],
             "row_threshold": row_threshold,
             "size_threshold_mb": size_threshold_mb,
+            ## CUSTOM-MODIFIED: 2026-12-10 补人话口径 @ mavis
+            ## 关联: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
+            ## 业务: table_risk 不可用时走这个 fallback, 模板要显示 threshold_desc,
+            ##       不补的话页面会显示空的口径描述。
+            "threshold_desc": "旧阈值口径：%d 行 或 %d MB；本表 %s 行 / %s MB" % (
+                row_threshold, size_threshold_mb,
+                size_info["rows"], size_info["size_mb"]),
         }
     return None
 
