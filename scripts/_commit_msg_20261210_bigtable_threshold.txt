@@ -1,0 +1,60 @@
+fix(gh-ost): 大表告警显示的阈值必须与实际判定口径一致
+
+## 症状
+
+生产工单 #5226「新产线代理结算需求上线」详情页：
+「行数 85674 / 数据大小 34.6 MB（阈值: 100000 行 或 100 MB）」——
+两个阈值都没到, 页面却说"是大表 DDL"。用户完全看不懂按什么标准判的。
+
+## 根因
+
+判定**是对的**, 显示**是错的**:
+
+- 这条 ALTER 含 `MODIFY COLUMN settle_status` → `classify_alter_operation` 判 **COPY 类**
+  (MySQL 对一条 ALTER 的所有子句用同一个算法, 取最严格的; MODIFY = ALGORITHM=COPY,
+  重建整表并锁写)
+- `evaluate_ddl_risk` 用的是 **DBA-bug-48 拍板的风险分档阈值**:
+  COPY 30MB / INPLACE 50MB / INSTANT 无视大小 → 34.6MB ≥ 30MB → 走 gh-ost ✅
+- 但 `table_risk.build_big_table_alert` 回给页面的 `row_threshold` / `size_threshold_mb`
+  取的是 **DBA-bug-48 之前的旧全局阈值** (10万行 / 100MB)
+  ⇒ **显示的那两个数根本没参与判定** → 页面自相矛盾
+
+三处模板都在显示这组错阈值: detail.html:625、sqlsubmit.html:838、sqlsubmit.html:863。
+
+## 修法 (判定一行没动, 只改"告诉用户按什么标准判")
+
+- `table_risk.py`: 新增 `threshold_desc` 人话口径描述 (COPY/INPLACE/INSTANT/legacy/degraded
+  各自的实际阈值 + 本表实测值); `row_threshold` / `size_threshold_mb` 改成**实际生效**的值
+  (legacy 才给行数阈值, 其余置 0; 字节阈值一律取 decision["threshold_mb"])
+- `column_diff.py`: fallback 分支补 `threshold_desc`
+- `detail.html` / `sqlsubmit.html` ×2: 「（阈值: X 行 或 Y MB）」→「（判定依据: ...）」
+  (JS 侧保留老字段兜底, 防老 dict)
+- `detail.html` 多表告警块: 每张表带自己的判定依据 (不同表可能一条 COPY 一条 INPLACE)
+- `sql/views.py`: `alter_count` 传进 context —— 原来模板写 `{{ alter_count|default:"多" }}`
+  但这个 key 从来没进过 context, 永远显示「共 多条 ALTER」
+
+## 不改动
+
+- 判定逻辑完全不动: COPY 30MB / INPLACE 50MB / INSTANT 无视大小 (2026-10-21 拍板)
+- 大表防呆继续有效, 提交页「检测到大表自动勾 gh-ost」行为不变
+- Doris 跨库同步路线不受影响
+
+## 验证 (134 dev, 唯一真跑场地)
+
+- 新增单测 tests/test_ddl_bigtable_threshold_display.py: **13/13 通过**
+  (含回归护栏: 告警显示的阈值 == evaluate_ddl_risk 实际用的阈值)
+- 134 dev 端到端 (真造 35.6MB / 59.6MB 两张表 + 真模板渲染): **23/23 通过**
+- A/B 对照 (换回改动前代码跑同一套脚本): **3/5 后 fatal** ——
+  E1a「判定判 COPY 并产告警」两边都 ✅ (**判定没变**),
+  E1b 字节阈值实际返回 **100** (就是页面上那个旧阈值), E1c 行数阈值返回 **100000**,
+  E1d 因缺 `threshold_desc` 直接报错
+- 全仓回归: **747 passed / 7 failed** (基线 734/7 + 新增 13),
+  7 个 failed 与改动前逐条一致 (钉钉 OA 线既有夹具 bug) ⇒ 零回归
+
+## 上线
+
+- 134 dev: 已部署并重启 (archery-prod-gunicorn 9003 + archery-prod-qcluster)
+  备份锚点 /opt/archery/prod/_bak_bigtable_threshold_20261210/
+- 110 prod: **未发布** (需产品负责人另行授权)
+
+CHANGELOG: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md
