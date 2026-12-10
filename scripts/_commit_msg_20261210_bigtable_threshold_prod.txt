@@ -1,0 +1,16 @@
+docs(gh-ost): 回填大表告警阈值显示修复的 110 prod 上线记录
+
+- 110 prod 已于 2026-12-10 14:40~14:41 发布（产品负责人当轮授权，并确认 COPY 类 30MB 阈值不动）
+- 生产复验 18/18 通过（真实工单 #5226 + 真实实例，事务内造数据 + set_rollback 回滚，生产数据零变化）
+- 形态门不回归复验 6/6（真实实例 + 真实工单 #5156 全部走原生）
+- 零副作用对账：SqlWorkflow 5216 / DdlGhostTask 74 / ghost 状态分布 / DdlSyncHistory 439 /
+  DdlSyncAuditLog 39 / wf#5156 native 5 条全 success —— 部署前后逐字段一致
+- 部署后 journal 0 条 error / traceback / exception / critical
+- 回滚命令已写进 changelog §5.2
+- 附带记录：生产唯一 precheck_failed task #80（分区表，对应工单 #5180 已 workflow_finish）
+
+另补 2 条踩坑：
+- manage.py shell 里 response.context 是 None，要手动 setup_test_environment()
+- 改显示口径时，判定侧字段也别留旧值（否则下一个消费方继续看到错数字）
+
+CHANGELOG: docs/changelogs/2026-12-10_big-table-alert-threshold-display-mismatch.md

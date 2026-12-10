@@ -225,9 +225,74 @@ python scripts/_pytest134.py "tests/" --deselect tests/test_sql_inspect_tasks.py
 | 属主 / 权限 | `archery:archery` 664 |
 | 重启 | `archery-prod-gunicorn`（9003）+ `archery-prod-qcluster`，双服务 `active` |
 
-### 5.2 110 prod（**待授权发布**）
+### 5.2 110 prod（已发布，2026-12-10 14:40~14:41）
 
-本次改动**未触碰** 110 prod。发布需产品负责人在当轮对话明确授权。
+> 产品负责人当轮明确授权「发布到 110 prod」，并确认 **COPY 类 30MB 阈值不动**（判定口径保持）。
+
+| 项 | 值 |
+|---|---|
+| 部署路径 | `/dbdata/archery_v114_c9236a0` |
+| 备份锚点 | `/dbdata/archery_v114_c9236a0/_bak_bigtable_threshold_20261210/`（`cp -a` 保留原属主/权限/时间戳） |
+| 覆盖文件 | `sql/extensions/ddl_gh_ost/services/table_risk.py`、`.../column_diff.py`、`sql/templates/detail.html`、`sql/templates/sqlsubmit.html`、`sql/views.py` |
+| 部署前 md5（干净基线） | `d6d9446ec7900c74cb87bfec1076fa40` / `74ed25bf8cfa2191ccb68be5f0e958d3` / `cbbb69d35299fd383646759fe936e306` / `b466d4417a6290417c6ef3ebb363960a` / `b4cbe499cafbd2d72cc9089b02ec0a73` |
+| 部署后 md5（双向校验一致） | `20758a290fda38dc3ddc228cd30bd5d5` / `c6df56bec1b697760da30c643df37628` / `ed780b7f293f2e3c680f93de7ce598a2` / `3273242774ee063de9177b64837e03b0` / `c76ead983ae4335107a925d8201087cb` |
+| 属主 / 权限 | `archery:archery` 664 |
+| 重启 | 14:41:33，`archery-v114-gunicorn`（9123，4 workers）+ `archery-v114-qcluster`，双服务 `active` |
+
+**生产复验 18/18 通过**（脚本 `scripts/_bigtable_threshold_prod_verify.py`）：
+
+- **不写生产数据**：临时工单在事务里造，结束前显式 `transaction.set_rollback(True)`；
+  回滚后核对 `workflow_name LIKE 'pdv-bt%'` = 0、`table_name LIKE '%agency_commission_detail_new%'` 的临时 task = 0
+- **不删任何库表**；**不改任何真实业务表**（只读 `information_schema` 拿表大小）
+- **P1 用生产真实工单 #5226 的真实 SQL + 真实实例**：
+  `agency_commission_detail_new` → COPY 类 → 告警阈值 **30**（不是旧的 100）、行数阈值 **0**、
+  口径描述 `COPY 类操作（MODIFY/CHANGE 会重建整表并锁写阻塞业务），阈值 30 MB；本表 34.6 MB >= 30 MB`，
+  且**不含**旧的「100 MB / 100000 行」
+- **P2~P4 页面层**：详情页出现「判定依据:」、**不出现**「阈值: 100000 行 或 100 MB」、
+  显示「阈值 30 MB」与「34.6 MB」；多表块显示「共 2 条 ALTER」（不再是「共 多条 ALTER」），
+  `alter_count` = 2；提交页 `column_diff` 端点返回的 `big_table_alert` 带 `threshold_desc`、阈值 = 30
+- **P5** 回滚后临时数据归零 ⇒ 生产数据零变化
+
+**形态门不回归复验**（只读，`scripts/_shape_gate_prod_verify.py`，真实实例「物流-好慧运-变更」MySQL 8.0.43
++ 真实工单 #5156 的 6 条语句）：**6/6 `all_native=true` / `all_instant=true` / `table_gate=true`**。
+
+**零副作用对账**（部署前后逐字段对比）：
+
+| 项 | 部署前 | 部署后 | 结论 |
+|---|---|---|---|
+| `SqlWorkflow` 总数 | 5216 | 5216 | ✅ 一致 |
+| `DdlGhostTask` 总数 | 74 | 74 | ✅ 一致 |
+| ghost 状态分布 | queued 0 / running 0 / cut_over 0 / precheck_failed 1 / success 57 / failed 7 / cancelled 6 | 完全相同 | ✅ 一致 |
+| `DdlSyncHistory` | 439 | 439 | ✅ 一致 |
+| `DdlSyncAuditLog` | 39 | 39 | ✅ 一致 |
+| 最新工单 | id 5228 @14:28:38 | id 5228 @14:28:38 | ✅ 一致 |
+| 最新 ghost task | id 80 @12-03 precheck_failed | 同上 | ✅ 一致 |
+| wf#5156 `native_alter_results` | 5 条全 success | 5 条全 success | ✅ 一致 |
+
+**部署后日志**：双服务自 14:40 起 **0 条** error / traceback / exception / critical；
+`/login/` 200、`/detail/5226/` 302（未登录跳登录，正常）。
+
+**回滚命令**（如需回退）：
+
+```bash
+cd /dbdata/archery_v114_c9236a0
+cp -a _bak_bigtable_threshold_20261210/sql/extensions/ddl_gh_ost/services/table_risk.py sql/extensions/ddl_gh_ost/services/table_risk.py
+cp -a _bak_bigtable_threshold_20261210/sql/extensions/ddl_gh_ost/services/column_diff.py sql/extensions/ddl_gh_ost/services/column_diff.py
+cp -a _bak_bigtable_threshold_20261210/sql/templates/detail.html sql/templates/detail.html
+cp -a _bak_bigtable_threshold_20261210/sql/templates/sqlsubmit.html sql/templates/sqlsubmit.html
+cp -a _bak_bigtable_threshold_20261210/sql/views.py sql/views.py
+systemctl restart archery-v114-gunicorn && systemctl restart archery-v114-qcluster
+```
+
+### 5.3 附带发现（不在本次修复范围，仅记录）
+
+110 prod 上唯一的 `precheck_failed` task 是 **#80**（2026-12-03 创建，库 `hly_accesscard`，
+表 `tb_consumetally_settle_info`），失败原因：**「表是分区表，gh-ost 不支持」**。
+对应工单 #5180「#23496 拉卡拉分账需求上线DDL2」已是 `workflow_finish`（业务方已自行走普通路径处理完），
+**不构成死锁**。
+
+> 这条印证了 11-30 上线的「precheck_failed 死锁修复」在生产是真实会发生的场景
+> （分区表 → gh-ost 预检必失败）。修复后这类工单仍有「立即执行」按钮 + 明确原因提示。
 
 ---
 
