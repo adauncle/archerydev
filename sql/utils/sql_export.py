@@ -22,6 +22,8 @@ import traceback
 import tempfile
 import shutil
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.utils import timezone
 
@@ -207,15 +209,94 @@ def _save_csv(file_path: str, result, columns) -> int:
     return os.path.getsize(file_path)
 
 
+# ===========================================================================
+# XLSX 单元格取值 —— 防大整数精度丢失
+# ===========================================================================
+#
+## CUSTOM-MODIFIED: 2026-12-11 @ mavis
+## 关联: docs/changelogs/2026-12-11_sql-export-xlsx-long-int-precision.md
+##
+## 根因 (生产数据导出工单 #63):
+##   openpyxl 写数值时用 "%.16g" % value (openpyxl.compat.safe_string),
+##   超过 16 位有效数字的整数会被**截断**:
+##       380418490495991810 -> '3.804184904959918e+17'
+##   Excel 读回来就是 380418490495991800 —— 末几位变成 0。
+##   CSV 走 csv.writer -> str(v), 所以 CSV 一直是准的 (用户对比 CSV 发现没问题)。
+##
+## 修法:
+##   超出 Excel 数值精度的整数/Decimal 一律以**文本**写入 (文本 Excel 一个字符都不改);
+##   其余值维持数值 —— 单价/次数/日期仍然可以求和。
+##
+## 阈值取 10**15 的理由:
+##   Excel 单元格 General 格式只显示 **15 位十进制有效数字**,
+##   10**15 以下存成数值既能精确表示也能精确显示;
+##   再往上必须用文本 —— 否则光 Excel 的显示就会把末位舍成 0。
+##
+## Decimal 另按「有效数字位数」判定 (不能只看量级):
+##   DECIMAL(20,4) 的 12345678901234.5678 量级只有 1.2e13 (小于 10**15),
+##   但有效数字有 18 位 —— 存成数值照样会被 %.16g 截成 12345678901234.57,
+##   4 位小数直接丢 2 位。⇒ Decimal 一律按有效数字位数判。
+
+_EXCEL_EXACT_INT_LIMIT = 10 ** 15
+_EXCEL_MAX_SIGNIFICANT_DIGITS = 15
+
+
+def _decimal_significant_digits(value: Decimal) -> int:
+    """Decimal 的有效数字位数 (去掉末尾无意义的 0)。
+
+    ## CUSTOM-MODIFIED: 2026-12-11 @ mavis
+    ## 关联: docs/changelogs/2026-12-11_sql-export-xlsx-long-int-precision.md
+    """
+    try:
+        # normalize() 去掉末尾无意义的 0: 15.50 -> 15.5 (3 位), 100 -> 1E+2 (1 位)
+        return len(value.normalize().as_tuple().digits)
+    except Exception:
+        return len(value.as_tuple().digits)
+
+
+def _xlsx_cell_value(value):
+    """把要写进 XLSX 单元格的值转成「Excel 读回来不会改写」的形态。
+
+    ## CUSTOM-MODIFIED: 2026-12-11 @ mavis
+    ## 关联: docs/changelogs/2026-12-11_sql-export-xlsx-long-int-precision.md
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        # bool 是 int 的子类, 必须先判, 否则 True/False 会被当整数处理
+        return value
+    if isinstance(value, int):
+        return str(value) if abs(value) >= _EXCEL_EXACT_INT_LIMIT else value
+    if isinstance(value, Decimal):
+        # Decimal 本身是精确的, 但 openpyxl 写数值时同样会 %.16g 截断
+        # 判据是「有效数字位数」而不是量级 —— 小金额 + 多位小数一样存不下
+        if _decimal_significant_digits(value) > _EXCEL_MAX_SIGNIFICANT_DIGITS:
+            return str(value)
+        return value
+    if isinstance(value, float):
+        # float 在读库时就可能已经丢精度; 超限的转文本, 至少不再被 openpyxl 二次截断
+        if abs(value) >= _EXCEL_EXACT_INT_LIMIT:
+            if value.is_integer():
+                # 用 str(int()) 避免科学计数法 (1e16 -> '10000000000000000')
+                return str(int(value))
+            return repr(value)
+        return value
+    return value
+
+
 def _save_xlsx(file_path: str, result, columns) -> int:
-    """写 XLSX (用 openpyxl). 复用 offlinedownload.py save_xlsx 风格."""
+    """写 XLSX (用 openpyxl). 复用 offlinedownload.py save_xlsx 风格.
+
+    ## CUSTOM-MODIFIED: 2026-12-11 超限整数写文本, 防精度丢失 @ mavis
+    ## 关联: docs/changelogs/2026-12-11_sql-export-xlsx-long-int-precision.md
+    """
     from openpyxl import Workbook
     wb = Workbook()
     ws = wb.active
     if columns:
         ws.append(columns)
     for row in result:
-        ws.append(["" if v is None else v for v in row])
+        ws.append([_xlsx_cell_value(v) for v in row])
     wb.save(file_path)
     return os.path.getsize(file_path)
 
