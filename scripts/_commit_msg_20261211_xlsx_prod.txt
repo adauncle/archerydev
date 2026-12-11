@@ -1,0 +1,17 @@
+docs(sql-export): 回填 XLSX 精度修复的 110 prod 上线记录
+
+110 prod 发布 (2026-12-11 10:22~10:24, 产品负责人当轮授权):
+  备份锚点 _bak_xlsx_precision_20261211/sql_export.py (md5 a67dc46c… = 改动前版本)
+  md5 双向校验 a67dc46c… -> 8cdf6ed…, archery:archery 664
+  gunicorn + qcluster 10:22:59 同时重启, 均 active, journal 0 报错
+  生产验证 scripts/_rerun_export63_110.py 16/16 通过
+    P4 端到端: 解开新 zip 读 xlsx, 车辆id/卡片id/账户id 三列与 DB 原始值
+               逐行逐列比对 —— 8358 个单元格, 差异 0
+  #63 重跑 (通知打桩, 未向申请人发邮件/钉钉):
+    新文件 exports/hly_accesscard_20261211102407_b032cf5a.zip (701190 bytes / 2786 行)
+    旧文件 hly_accesscard_20261211092641_62a991f9.zip 保留未删
+  零副作用对账: DdlSyncAuditLog 39 / DdlSyncPair 32 与基线一致;
+    SqlWorkflow 5230 与 DdlSyncHistory 473 的增量均来自 12-10~12-11 业务工单, 与本改动无关
+    本次在生产的全部痕迹 = 1 个文件替换 + 1 行工单字段更新 + 1 个新导出文件
+
+CHANGELOG: docs/changelogs/2026-12-11_sql-export-xlsx-long-int-precision.md
