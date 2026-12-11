@@ -1,0 +1,12 @@
+chore(scripts): 归档 XLSX 精度修复的诊断/验证脚本
+
+- _probe_export63_raw_110.py     : 110 prod 只读探查 #63 的 DB 原始值 (大整数)
+- _probe_export63_xlsx_110.py     : 110 prod 只读探查 #63 导出文件里的 XLSX XML
+- _probe_openpyxl_134.py         : 134 dev 实测 openpyxl safe_string 的 %.16g 行为
+- _probe_xlsx_e2e_env_134.py     : 134 dev 实例/openpyxl 版本探查
+- _probe_decimal_type_134.py     : 引擎读回来的 DECIMAL 类型 (精确 Decimal) + openpyxl 行为
+- _probe_decimal_branch_134.py   : 直查 _xlsx_cell_value 对 Decimal 的实际行为
+- _probe_xlsx_xml_134.py         : 抓 xlsx 内部 sheet1.xml 的原始 <v> (A/B 证据)
+- _e2e_xlsx_precision_134.py     : 134 dev 端到端 (真实工单路径) + A/B 对照脚本
+- _cleanup_xlsx_e2e_134.py       : 清理 E2E 残留 (测试库/工单行/导出文件/备份)
+- _archive/_sql_export_OLD_ab.py : 改动前版本快照 (A/B 对照时换回 134 dev 用)

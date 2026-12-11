@@ -1,0 +1,31 @@
+fix(sql): 数据导出工单 XLSX 大整数被截断（末几位变 0）
+
+生产导出工单 #63 报「导出字段后三位都变成0, csv格式导出字段数据没问题」。
+根因: openpyxl 写数值时用 "%.16g" % value (openpyxl.compat.safe_string),
+超过 16 位有效数字的整数被截断, 文件里存的就是错的
+(生产 #63 导出文件 XML: <v>3.804184904959918e+17</v>, 真值 380418490495991810);
+CSV 走 csv.writer -> str(v), 所以 CSV 一直是准的。
+
+修法: 新增 _xlsx_cell_value(), 只把「Excel 存不下」的改写成文本 ——
+  int     : abs(v) >= 10**15
+  Decimal : 有效数字位数 > 15 (与量级无关: DECIMAL(20,4) 的 12345678901234.5678
+            量级只有 1.2e13 但 18 位有效数字, 存数值会被截成 12345678901234.57)
+  float   : abs(v) >= 10**15 (刻意不按有效数字位数判, 否则 0.30000000000000004
+            这类普通浮点列会变文本而不能求和)
+  bool 先判 (int 子类), None -> ""
+_save_xlsx() 改用 _xlsx_cell_value(); CSV 路径一行未动;
+其余 XLSX 出口 (offlinedownload / 导出工单列表 / ddl_sync) 本来就免疫, 未动。
+
+验证 (134 dev, 唯一真跑场地):
+  单测   tests/test_sql_export_xlsx_precision.py 26/26 通过
+  E2E    真实工单路径 (建表造数 -> SqlExportWorkflow -> do_sql_export -> 解 zip 读 xlsx)
+         14/14 通过; 12 个大整数单元格逐字相同, 差异 0
+  A/B    换回改动前代码跑同一套脚本 -> 11 PASS / 3 FAIL
+         (E3.1 大整数差异 24 处 / E4.3 金额小数丢位 / E5.3 XLSX 与 CSV 不一致)
+         XML 实证: 改前 <v>3.804184904959918e+17</v> (与生产 #63 同形)
+                   改后 <is><t>380418490495991810</t></is>
+  回归   全量 pytest 812 passed / 7 failed (基线 786/7, +26 新增全过;
+         7 个失败与基线逐条一致, 均为钉钉 OA 既有夹具 FK 1452)
+  清理   E2E 产出的测试库/工单行/导出文件/备份全部删除, 复查残留 0
+
+CHANGELOG: docs/changelogs/2026-12-11_sql-export-xlsx-long-int-precision.md
