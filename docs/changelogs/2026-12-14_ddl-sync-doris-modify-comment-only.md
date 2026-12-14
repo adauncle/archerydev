@@ -171,9 +171,14 @@ ALTER TABLE `<目标表>` MODIFY COLUMN `<列>` <Doris 目标列当前类型>
 - **类型变更**（如 `int` → `bigint`）：本次只同步 comment，类型变更不生效 →
   审计文案里明确写「类型变更未同步」。
 - **`CHANGE COLUMN`**（改列名）：Doris 改列名语义不同，仍整段丢弃。
-- 源工单里 `ADD COLUMN` 与 `MODIFY COLUMN` 是**两条独立 ALTER** 时，
+- **源工单里 `ADD COLUMN` 与 `MODIFY COLUMN` 是**两条独立 ALTER** 时，
   Doris 侧会变成两条语句、两次 schema change → 第二次可能撞 `SCHEMA_CHANGE` 状态被拒。
   真实生产案例（wf#5226）是**同一条 ALTER**，已合并。
+- **跨 schema 的表名**：判定用的源表取自「库对配的源库名 + 语句里的裸表名」，
+  若工单写的是别的 schema 的限定名（`ALTER TABLE \`otherdb\`.\`t1\` ...`），
+  查不到该表 → 判不了 → 保守整段剥离（不会误同步, 但注释也同步不过去）。
+  与 `_should_sync()` 的既有口径（用裸表名判名单）保持一致。
+- **源工单里带库名前缀且该库不在库对配置里**：同上，判不了 → 整段剥离。
 
 ---
 
