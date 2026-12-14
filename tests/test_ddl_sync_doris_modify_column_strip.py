@@ -351,14 +351,21 @@ def test_convert_all_mysql_only_fails():
     assert note
 
 
-def test_convert_statement_level_only_modify_still_skipped():
-    """整条只有 MODIFY COLUMN 的 ALTER 依旧按语句级口径跳过 (既有行为不变)。"""
+def test_convert_statement_level_only_modify_now_routed_to_column_level():
+    """★ 2026-12-14 行为变更: 整条只有 MODIFY COLUMN 的 ALTER 不再在语句级一刀切跳过,
+    而是进到**列级分流** —— 注释变了就只同步注释, 没变就整条丢弃 (不产生 Doris 变更)。
+
+    关联: docs/changelogs/2026-12-14_ddl-sync-doris-modify-comment-only.md
+    (2026-12-10 的方案 A 把它当「不支持的语句」整条跳过 -> 注释的变更一起丢了)
+    """
     stmts = sync_trigger._extract_doris_statements(
         "ALTER TABLE `t1` MODIFY COLUMN `c1` INT NOT NULL;"
     )
     assert len(stmts) == 1
-    assert stmts[0]["supported"] is False
-    assert "只同步 ADD COLUMN 与 DELETE" in stmts[0]["reason"]
+    assert stmts[0]["supported"] is True, "现在要进到列级分流, 由分流决定"
+    assert stmts[0]["kind"] == "add_column"
+    assert stmts[0]["table"] == "t1"
+    assert "MODIFY COLUMN `c1` INT NOT NULL" in stmts[0]["coldef"]
 
 
 # ===========================================================================
