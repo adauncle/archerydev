@@ -250,8 +250,44 @@ A 侧改成按源库当前（改动前）注释判定后，该场景被正确过
 
 ### 5.5 全仓回归
 
-改动前基线 **812 passed / 7 failed** ⇒ 改动后应为 **825 passed / 7 failed**
+改动前基线 **812 passed / 7 failed** ⇒ 改动后 **865 passed / 7 failed**
 （本轮 +13 单测），7 个 failed 与改动前**逐条一致**（钉钉 OA 线既有夹具 FK 1452）。
+同一子集（排除本特性新测试文件）在改动前后都是 **823 passed / 7 failed** ⇒ 零回归。
+
+### 5.6 110 prod 上线记录（2026-12-14 12:33，产品负责人当轮授权）
+
+| 项 | 值 |
+|---|---|
+| 备份锚点 | `/dbdata/archery_v114_c9236a0/_bak_doris_modify_comment_20261214/sql/extensions/ddl_sync/services/sync_trigger.py` |
+| 备份 md5 | `0c3636e600290ae5e412e39448c107d3`（= 改动前版本） |
+| 发布前 md5 | `0c3636e600290ae5e412e39448c107d3` |
+| 发布后 md5 | `c9a37644fd9ad3a6ebafb1a21641548c`（md5 双向校验一致） |
+| 属主 / 权限 | `archery:archery` / `664` |
+| 重启 | `archery-v114-gunicorn` + `archery-v114-qcluster`，12:33:21 同时重启，均 `active` |
+| journal | gunicorn 0 报错、qcluster 0 报错 |
+| HTTP | 9123 `/accounts/login/` → 302（健康） |
+
+**发布前核对**：线上 `sync_trigger.py` 与仓库 HEAD 版本**逐字节一致**（diff 0 处）
+⇒ 无生产独有补丁，可直接覆盖。
+
+**生产只读 dry-run 验证**（不建镜像工单 / 不写审计 / 不执行任何 DDL）：
+
+| 用例 | 结果 |
+|---|---|
+| 真实库对 `doris_ods_hly_etc_agency`（pair 26）+ 真实源工单 wf#5226 的 SQL | 语句识别 5 条 add_column |
+| 源库当前（改动前）`agency_commission_detail_new.settle_status` | 注释 = `结算状态：…3已提现`，与工单声明**相同** |
+| Doris 目标列现值 `ods_agcy_agency_commission_detail_new_df` | tinyint / 无默认值 / 注释同上 |
+| 注释没变 → `MODIFY COLUMN` 子句 | **被剔除**，生成 SQL 只含 5 个 `ADD COLUMN`，**不含 MODIFY** |
+| 剔除原因 | 「本次 COMMENT 未变更（源库当前注释与工单声明一致）-> 该子句不产生 Doris 变更」 |
+| 假设注释改了（只在内存构造，不落库不执行） | 生成 `MODIFY COLUMN \`settle_status\` tinyint COMMENT '<新注释>'` —— 带 Doris 现值类型、**不含 NOT NULL**、无 DEFAULT（Doris 侧本就没有默认值） |
+| dry-run 写库检查 | SqlWorkflow 5244 → 5244、DdlSyncHistory 5625 → 5625 ⇒ **未写库** |
+
+⇒ 生产这条 wf#5226 属于「注释没变、只是 null → not null」这一类
+⇒ 新口径下**不产生 Doris 镜像工单**（整条剥空 → kept 为空 → 不建工单，与改动前一致）。
+
+> dry-run 脚本把每条语句都指向 `agency_commission_detail_new` 对应的目标表做对比，
+> 方便看翻译结果；**逐表目标表映射**（`_doris_target_candidates` / `_doris_existing_tables`）
+> 本次**一行未改**，生产行为不受影响。
 
 ---
 

@@ -1,0 +1,8 @@
+docs(ddl-sync): 回填 Doris MODIFY COLUMN 只同步 comment 的 110 prod 上线记录
+
+上线: 2026-12-14 12:33 (产品负责人当轮授权)
+备份锚点: _bak_doris_modify_comment_20261214/
+md5: 0c3636e6... (改动前) -> c9a37644... (发布后, 双向校验一致)
+重启: archery-v114-gunicorn + archery-v114-qcluster, 均 active, journal 0 报错
+生产只读 dry-run: 注释没变 -> MODIFY 被剔除; 假设注释改了 -> 生成不带 NOT NULL 的
+只改注释语句; dry-run 零写库 (工单 5244->5244 / 审计 5625->5625)
