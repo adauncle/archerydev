@@ -1,0 +1,11 @@
+chore(scripts): 归档 Doris MODIFY COLUMN 只同步 comment 的诊断/验证脚本
+
+含:
+- 补丁脚本 (判据改回「源库当前 comment」+ A/B 旧版本生成器)
+- 134 dev E2E (真连 Doris 4.0.8 + MySQL 8.0.22, 源表真建)
+- Doris 能力探查 (只改 comment / 默认值引号 / SHOW COLUMNS) 与生产只读探查
+- 残留清理与复查脚本
+- A/B 与全仓回归日志
+
+scripts/_archive/_sync_trigger_OLD_ab_doris_comment.py = 本轮改动前那版
+(拿 Doris 侧当前注释当判据), 仅供 A/B 对照, 不参与发布。

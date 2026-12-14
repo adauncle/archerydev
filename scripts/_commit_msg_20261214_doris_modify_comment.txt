@@ -1,0 +1,31 @@
+feat(ddl-sync): Doris MODIFY COLUMN 只同步 comment, 注释没变就过滤
+
+背景: 生产 wf#5226 -> 镜像 wf#5233 的 MODIFY COLUMN settle_status 同时做了两件事:
+「字段由 NULL 改 NOT NULL」+「改字段注释」。Doris 的 value column 不支持 NOT NULL
+(134 dev 实测 Can not change from nullable to non-nullable), 但支持只改 comment;
+2026-12-10 的方案 A 把整段 MODIFY 剥掉 -> 注释的变更也一起丢了。
+
+修法:
+- 判定基准 = 源库当前 (改动前) 的注释 —— 判定的是「这条 ALTER 改没改注释」。
+  注释变了 -> 只同步 comment (语句带 Doris 目标列现值类型与现值默认值, 绝不输出
+  NOT NULL, 省略 DEFAULT 等于改默认值 Doris 会拒); 注释没变 (实质只改了
+  null -> not null) -> 该子句不产生任何 Doris 变更, 整条剥空 -> 既有的
+  「不建镜像工单」生效, 只留一条 skipped 审计写明原因。
+- 叠一道目标侧去重: Doris 侧已是目标注释就不发 (Doris 会拒 Nothing is changed)。
+- ADD COLUMN 与只改注释的 MODIFY 合并成同一条 ALTER (Doris schema change 是异步的)。
+- 整条只有 MODIFY 的 ALTER 之前在语句级就被一刀切跳过 -> 新增语句级识别, 让它能
+  进到列级分流。
+- 判不了 (源库查不动 / 表查不到) 一律回落到整段剥离, 不猜。
+
+验证:
+- 单测: 新增 tests/test_ddl_sync_doris_modify_comment.py (42 项) ;
+  ddl_sync 子集 279 passed。
+- 134 dev E2E (真连 Doris 4.0.8 + MySQL 8.0.22, 源表真建, 源列注释=改动前值):
+  34 PASS / 0 FAIL —— 含「生成的语句真在 Doris 执行成功 + DESC 确认注释落地」
+  与「镜像工单 SQL 真在 Doris 跑通」。
+- A/B 对照: 改动前那版 (拿 Doris 侧当前注释当判据) 跑同一套脚本, 「注释没变」
+  反而产生了镜像工单 (#10249) -> 语义反转坐实; 改动后该场景正确过滤成 0 工单。
+- 全仓回归: 865 passed / 7 failed, 7 个失败与基线逐条一致 (钉钉 OA 既有夹具 FK 1452)。
+- 134 dev 残留复查: 工单 / 库对 / 白名单 / 资源组 / 审计 / 源表 / Doris 临时表全部 0。
+
+CHANGELOG: docs/changelogs/2026-12-14_ddl-sync-doris-modify-comment-only.md
