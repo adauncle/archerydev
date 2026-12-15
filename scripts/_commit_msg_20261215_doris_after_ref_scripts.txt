@@ -1,0 +1,23 @@
+chore(scripts): 归档 Doris AFTER 引用检测的诊断/验证脚本
+
+本轮 (fix(ddl-sync): Doris 翻译层加 ADD COLUMN 的 AFTER 引用检测) 用到的脚本, 留档备查:
+
+- _probe_110_wf5218_after_order.py
+  110 prod **只读**排查: 捞 wf#5218 源工单原 SQL 与镜像工单 #5275 的现状。
+
+- _probe_110_doris_target_cols.py / _probe_110_doris_target_cols2.py / _probe_110_col_diff.py
+  110 prod **只读**核对: 源表 vs Doris 目标表的列名集合 / 顺序 / 类型 / 注释。
+  结论: 两张表的 23 列**完全一致** (仅 varchar 按 2026-11-27 决策放大到 65533),
+  `equity_servicefee_id` 列早就在目标表里了 —— 重新触发同步反而会撞
+  "Can not add column which already exists in base table"。
+
+- _probe_doris_after_ref_134.py
+  134 dev 真 Doris 的 AFTER 行为矩阵 T1~T7:
+  后面才 ADD / 目标表没有 / 不带 AFTER / 已存在 / 前面才 ADD / ADD 已存在列 / MODIFY 带 AFTER。
+
+- _fix_doris_after_ref.py / _fix_doris_after_ref2.py
+  二进制补丁脚本 (sync_trigger.py 是 CRLF, 必须二进制读写):
+  前者加检测辅助函数 + 翻译层接入 + 审计行, 后者给词扫描加中文保护。
+
+- _e2e_doris_after_ref_ab_134.py
+  A/B 对照: 旧版翻译层 (备份锚点) vs 新版翻译层, 同一句打到 134 dev 真 Doris。
