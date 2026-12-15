@@ -1,0 +1,25 @@
+chore(scripts): 归档 Doris ADD COLUMN 拼两遍的诊断/验证脚本
+
+本轮 (f1cd107) 用到的脚本, 留档备查:
+- _probe_110_doris_add_column_dup.py
+  110 prod **只读**排查: 捞 wf#5218 源工单原 SQL 与镜像工单 #5275 的 SQL,
+  在本地跑一遍翻译层, 定位到 "ADD COLUMN ADD COLUMN"。
+- _ab_doris_add_column_dup.py / _export_ab_sync_trigger.py
+  A/B 对照: 导出 809e565^ (改动前) 与 809e565 (改动后=生产版) 两版
+  sync_trigger.py 的原始字节 (git cat-file, 不经管道改行尾),
+  确认 MODIFY 分支是 2026-12-14 新加的 —— 改动前这类 ALTER 整条跳过,
+  改动后进入 add_column 转换路径 -> kept 片段带字面量 ADD COLUMN -> 拼两遍。
+- _ab_sync_trigger_A0.py / _ab_sync_trigger_B_prod.py
+  上面导出的两个历史版本 (放 134 dev 包内, 相对导入才可用)。
+- _fix_doris_add_column_dup.py / _fix_doris_add_column_dup2.py
+  二进制补丁脚本 (sync_trigger.py 是 CRLF, 必须二进制读写):
+  前者加片段归一化 (剥掉片段自带的 "ADD [COLUMN]"),
+  后者改拼装处为 "ADD COLUMN " + ", ADD COLUMN ".join(kept) —— 两处缺一不可。
+- _e2e_doris_add_column_dup_134.py
+  134 dev 端到端: 同一份生产原语句过三版本翻译, 再把生成的语句发给
+  134 dev 的真 Doris (db_test 库) —— 生产版被拒 (复现 no viable alternative
+  at input 'ADD COLUMN ADD'), 修复版被接受且 SHOW COLUMNS 复核列落地。
+- _probe_doris_dbs_134.py / _verify_134_doris_dup_cleanup.py
+  查 Doris 库表 / 跑完复查残留 (Doris 测试表 + A/B 文件都归零)。
+
+CHANGELOG: docs/changelogs/2026-12-15_ddl-sync-doris-add-column-duplicated.md
