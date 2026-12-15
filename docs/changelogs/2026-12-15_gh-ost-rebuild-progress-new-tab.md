@@ -231,3 +231,65 @@ rebuild 场景 `target_table` 本来就是 `db.table`，`default` 过滤器**不
    `X-CSRFToken` 提交就能真过 CSRF ⇒ 全程可做**零桩真链路** E2E。
 10. **占位页认领 task 的口径** —— `created_at >= 渲染时刻 − 10s` 且优先 `created_by == 当前用户`，
     取 `-id` 最新 ⇒ 不会把「上一次触发」的旧 task 当成本次。
+
+## 6. 110 prod 上线记录
+
+> 授权：产品负责人当轮明确同意「发布到 110 prod」。
+> 目标：`/dbdata/archery_v114_c9236a0`（v1.14.0 + 6 MR patch，Django 4.2.30，MySQL 5.7.44）。
+> 服务：`archery-v114-gunicorn.service`（9123）/ `archery-v114-qcluster.service`。
+
+### 6.1 发布前体检（避免覆盖线上独有改动）
+
+线上 5 个待覆盖文件的 md5 与**改动前基线 `3d2956b` 逐字节一致**：
+
+| 文件 | 线上 md5 = 基线 md5 |
+|---|---|
+| `views.py` | `849a6e58558e5fbd2653099d4e32da1e` ✅ |
+| `urls.py` | `e42ca7074b36be6d4dd331e99cc5acbd` ✅ |
+| `rebuild_select.html` | `1051fca8bf5bee536560808059c12f19` ✅ |
+| `progress_rebuild.html` | `34b001345074220bedf234b4e8745d98` ✅ |
+| `task_list.html` | `f8d7c5aaa3f3d31845ebfd45c634701a` ✅ |
+| `progress_rebuild_pending.html` | 线上不存在（新文件）✅ |
+
+⇒ **整文件覆盖完全等价于只落本次改动**，线上没有独有改动被覆盖。
+
+### 6.2 备份锚点
+
+`/dbdata/archery_v114_c9236a0/_bak_gh_ost_rebuild_newtab_20261215/`
+（保留 5 个被替换文件的原件，md5 与上表一致；回滚 = 把这 5 个文件拷回原位 + 重启 gunicorn）。
+
+### 6.3 推送与校验
+
+6 个文件（5 覆盖 + 1 新增）scp 推送，**双向 md5 全部 MATCH**；
+属主还原 `archery:archery`，权限按各文件原值还原
+（`views.py` 644 / `urls.py` 664 / `rebuild_select.html` 664 / `progress_rebuild.html` 666 /
+`task_list.html` 666 / 新模板 664）；
+`py_compile` 通过。
+
+### 6.4 重启前只读干跑（零写库）
+
+| 检查 | 结果 |
+|---|---|
+| 环境 | Django 4.2.30 / `USE_TZ=False` / `CUSTOM_GH_OST_ENABLED=True` / `CUSTOM_GH_OST_REBUILD_ENABLED=True` |
+| 路由解析 | 6 条全对；`/gh_ost/rebuild/progress/123/` → `rebuild_progress_page`（**未被 `pending` 遮蔽**） |
+| 模板渲染 | 4 个模板全 OK（含新模板 `progress_rebuild_pending.html`） |
+| 断言 | 14 项全 PASS（选表页 6 / 进度页 4 / 占位页 3 / 任务列表 1） |
+| `pending_status` | naive / aware / 无 `since` 三种入参**均 HTTP 200**（aware 不炸，`USE_TZ=False` 的坑在 4.2 上同样成立） |
+| 写库 | **0 次 INSERT/UPDATE/DELETE**（全程只做 SELECT 与渲染） |
+
+### 6.5 重启与发布后核验
+
+- `archery-v114-gunicorn` **18:05:30** 重启 → active（Main PID 7728）
+- `archery-v114-qcluster` **18:05:46** 重启 → active（Main PID 9275）
+  —— 一并重启的原因：`services/poller.py` 在运行时**懒加载** `ddl_gh_ost.views`，
+  两个进程必须跑同一份代码，避免新旧版本混用
+- 两个服务 journal（近 10 分钟）**0 报错**
+- 发布后 6 个文件 md5 仍**全部匹配**
+- 内网 `127.0.0.1:9123` 与公网 `prodarchery.ahggwl.com:9123` 的
+  `pending` / `pending_status` / `select` / `admin_list` **全部 302（而非 404）** ⇒ 新路由已在运行进程生效
+- 顺带：重启回收了 2 个 `[gh-ost] <defunct>` 僵尸进程（父进程是 gunicorn worker）
+
+### 6.6 未做的事（按红线）
+
+- 110 prod **不真跑 rebuild**（110 只 dry-run 留证据），真实业务库不碰；
+- 未触发任何工单 / 审计 / 业务表写入。

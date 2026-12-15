@@ -1,0 +1,19 @@
+docs(gh-ost): 回填碎片回收进度页新标签页的 110 prod 上线记录
+
+发布 f9249d9 到 110 prod (/dbdata/archery_v114_c9236a0, 18:05 重启)。
+
+要点:
+- 发布前体检: 线上 5 个待覆盖文件 md5 与改动前基线 3d2956b 逐字节一致
+  -> 整文件覆盖等价于只落本次改动, 无覆盖线上独有改动的风险。
+- 备份锚点 _bak_gh_ost_rebuild_newtab_20261215/ (5 个原件, md5 已记录)。
+- 6 个文件 (5 覆盖 + 1 新增) 双向 md5 全 MATCH; 属主/权限按原值还原; py_compile 通过。
+- 重启前只读干跑零写库: 6 条路由解析全对 (progress/<int> 未被 pending 遮蔽) /
+  4 个模板渲染 OK / 14 项断言全 PASS / pending_status 三种入参均 200。
+- 重启: gunicorn 18:05:30 + qcluster 18:05:46 均 active, journal 0 报错
+  (poller 运行时懒加载 views.py, 两个进程一起重启保证代码版本一致)。
+- 发布后核验: 6 个文件 md5 仍全 MATCH; 内网与公网 prodarchery.ahggwl.com:9123
+  的 pending / pending_status / select / admin_list 全部 302 (非 404)。
+- 顺带回收了 2 个 [gh-ost] <defunct> 僵尸进程。
+- 未做: 110 prod 不真跑 rebuild, 未触发任何工单/审计/业务表写入。
+
+CHANGELOG: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md
