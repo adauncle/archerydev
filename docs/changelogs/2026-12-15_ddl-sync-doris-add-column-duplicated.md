@@ -224,3 +224,54 @@ ALTER TABLE `ods_accard_enterprise_price_discount_item_df`
   的 `equity_servicefee_id` 列补上。
 - 同源工单 wf#5218 的第 1 条语句已成功同步（`ods_accard_pricing_price_discount_item_df`
   的 3 个列都加上了），无需重做。
+
+## 7. 110 prod 上线记录
+
+> 授权：产品负责人当轮明确同意「发布到 110 prod」。
+> 目标：`/dbdata/archery_v114_c9236a0`（v1.14.0 + 6 MR patch，Django 4.2.30，MySQL 5.7.44）。
+> 服务：`archery-v114-gunicorn.service`（9123）/ `archery-v114-qcluster.service`。
+
+### 7.1 发布前体检
+
+线上 `sync_trigger.py` 的 md5 = `c9a37644fd9ad3a6ebafb1a21641548c`
+= 本地修复前的版本（= 2026-12-14 发布上去的 B 版）⇒ 线上没有本仓库之外的独有改动，
+**整文件覆盖完全等价于只落本次修复**。
+
+### 7.2 备份锚点
+
+`/dbdata/archery_v114_c9236a0/_bak_doris_add_column_dup_20261215/sql/extensions/ddl_sync/services/sync_trigger.py`
+（md5 `c9a37644fd9ad3a6ebafb1a21641548c`；回滚 = 拷回原位 + 重启两个服务）。
+
+### 7.3 推送与校验
+
+- 1 个文件 scp 推送，**双向 md5 MATCH**：发布前 `c9a37644…` → 发布后 `7695e1e8…`
+- 属主还原 `archery:archery`，权限 664（与原文件一致）
+- `py_compile` 通过
+
+### 7.4 重启与发布后核验
+
+- `archery-v114-gunicorn` **19:52:13** 重启 → active；`archery-v114-qcluster` **19:52:26** 重启 → active
+  —— 一并重启的原因：`sync_trigger.py` 里注册了 `post_save` 信号监听器
+  （`workflow_passed` -> 触发跨库同步），qcluster 进程也持有这份模块，
+  两个进程必须跑同一份代码
+- journal：过滤掉 gunicorn 正常关停日志（`Worker ... was sent SIGTERM!`）后**0 报错**；
+  重启后真实业务流量正常处理（`POST /api/v1/sqlquery/execute/ 200`）
+- 发布后 md5 复查 = `7695e1e8…`（一致）
+- 内网 127.0.0.1 与公网 `prodarchery.ahggwl.com:9123`：`/` / `/gh_ost/admin_list/` /
+  `/gh_ost/rebuild/progress/pending/` 全部 302
+
+### 7.5 重启前只读干跑（零写库）
+
+用**生产原语句**过 110 prod 上的翻译层：
+
+| 输入 | 结果 |
+|---|---|
+| 语句 2（MODIFY 混合） | ``ADD COLUMN `equity_servicefee_id` ...`` —— `ADD COLUMN` **只出现 1 次**，逐字节等于期望值 ✅ |
+| 语句 1（纯 ADD COLUMN 多列） | 3 个 `ADD COLUMN`；第 3 个 varchar 列已放大到 `VARCHAR(65533)` ✅ |
+| 镜像工单 #5275 已存的 SQL | 仍是拼坏的那条（本脚本只读不改，**需 DBA 重新触发同步**） |
+| 写库 | **0 次 INSERT/UPDATE/DELETE**（全程只做纯函数翻译 + SELECT） |
+
+### 7.6 未做的事（按红线）
+
+- 110 prod **不真跑镜像同步**（110 只 dry-run 留证据），真实业务库不碰；
+- 未改镜像工单 #5275 的任何数据，未触发任何工单 / 审计写入。
