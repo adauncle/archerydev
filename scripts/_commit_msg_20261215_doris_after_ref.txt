@@ -1,0 +1,25 @@
+fix(ddl-sync): Doris 翻译层加 ADD COLUMN 的 AFTER 引用检测
+
+一条 ALTER 里 AFTER 引用的列, 若在该子句执行时还不存在 (本语句**后面**才新增,
+或目标表根本没有), Doris 会拒 "Column[x] does not found" —— 而 Doris 的 ALTER
+是原子的, 整条回滚, 一个列都加不上 (134 dev 真 Doris 4.0.8 实测)。
+
+判据: AFTER 引用的列必须在「该子句执行时」已存在
+  = 目标表已有 ∪ 本语句前面子句已 ADD ∪ 本镜像工单前面语句已 ADD。
+
+违规时**剥掉 AFTER** (列照加, 追加到末尾), 原因写进转换说明与 history 审计;
+不整条跳过 —— 列必须加上, 否则下游缺列; ODS 镜像表的列顺序不影响数据正确性。
+
+顺带解决跨语句引用: 同一镜像工单多条 ALTER 顺序执行, 而目标表结构快照是
+转换时刻的 -> 由 known_columns 累加器补上前面语句已 ADD 的列。
+
+Doris 查不动目标表结构时不做无法证实的改动 (保留 AFTER), 宁可让 Doris 报错。
+
+验证:
+- 新增单测 20 项全绿 (tests/test_ddl_sync_doris_after_ref.py)
+- tests/ --reuse-db -k ddl_sync: 309 passed / 0 failed
+- 134 dev 真 Doris A/B: 改动前被拒 "Column[equity_servicefee_id] does not found"
+  且整条回滚 (列没落地), 改动后被接受且两个列都落地
+- 全仓: 921 收集 / 914 passed / 7 failed (7 项为既有钉钉 OA 夹具问题, 与基线一致)
+
+CHANGELOG: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md

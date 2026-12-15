@@ -1117,6 +1117,168 @@ def _extract_doris_statements(sql_content: str) -> list:
     return result
 
 
+# ===== Doris ADD COLUMN 的 AFTER 引用检测 =====
+## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+## 业务: 产品负责人指出 —— 一条 ALTER 里 "ADD COLUMN `equity_servicefee_id` ..." 后面
+##       "modify COLUMN `service_fee_discount` ... AFTER `equity_servicefee_id`",
+##       被引用的列在**该子句执行时**还不存在 (本语句后面才新增, 或目标表压根没有)。
+##       MySQL 允许这种写法, Doris 不允许 (134 dev 真 Doris 4.0.8 实测):
+##         AFTER 指向后面子句才 ADD 的列 -> "Column[c2] does not found"
+##         AFTER 指向目标表没有的列     -> "Column[no_such_col] does not found"
+##       而 Doris 的 ALTER 是**原子**的 -> 整条回滚, 一个列都加不上。
+## 判据: AFTER 引用的列必须在**该子句执行时**已存在
+##       = 目标表已有 ∪ 本语句**前面**子句已 ADD ∪ 本镜像工单**前面语句**已 ADD。
+## 违规时的动作: 剥掉 AFTER (列追加到末尾, Doris 实测接受), 原因写进转换说明。
+##               **不整条跳过** —— 列必须加上, 否则下游缺列;
+##               ODS 镜像表的**列顺序**不影响数据正确性。
+
+_DORIS_AFTER_ORDER_REASON = (
+    "AFTER 引用的列 `%s` 是本语句**后面**的子句才新增的 —— "
+    "Doris 按顺序应用子句, 执行到本子句时该列还不存在"
+)
+
+_DORIS_AFTER_MISSING_REASON = (
+    "AFTER 引用的列 `%s` 在 Doris 目标表 `%s` 里不存在"
+)
+
+
+def _doris_clause_column(part: str):
+    """裸列定义 -> 列名 (取不到返回 None)。
+
+    ## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+    """
+    m = re.match(r"^\s*`?(?P<name>[A-Za-z_][\w$]*)`?(?![A-Za-z0-9_$])", part or "")
+    return m.group("name") if m else None
+
+
+def _doris_after_clause(part: str):
+    """列定义**末尾**的 AFTER <列名> -> (列名, 起始下标); 没有则 None。
+
+    ## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+    ##
+    ## 只认**顶层** (不在引号里、不在括号里) 且在**末尾**的 AFTER:
+    ##   - COMMENT 'xxx AFTER yyy' / DEFAULT 'AFTER' 是字样, 不是列位置引用;
+    ##   - MySQL 语法里 AFTER 就在列定义末尾, 后面还跟东西的一律不认。
+    """
+    text = part or ""
+    quote = None
+    depth = 0
+    positions = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth -= 1
+            i += 1
+            continue
+        if depth == 0 and (ch.isalpha() or ch == "_"):
+            # ⚠ ch.isalpha() 对**中文字符**也成立 -> 正则可能匹配不到 (只认 ASCII 词)
+            m = re.match(r"[A-Za-z_][\w$]*", text[i:])
+            if m:
+                word = m.group(0)
+                if word.upper() == "AFTER":
+                    positions.append(i)
+                i += len(word)
+                continue
+        i += 1
+    if not positions:
+        return None
+    pos = positions[-1]
+    m = re.match(
+        r"AFTER\s+(?P<col>`[^`]+`|[A-Za-z_][\w$]*)\s*$", text[pos:], re.IGNORECASE
+    )
+    if not m:
+        return None
+    return m.group("col").strip("`"), pos
+
+
+def _strip_doris_after(part: str) -> str:
+    """剥掉列定义末尾的 AFTER <列名> -> 新片段 (没有 AFTER 原样返回)。"""
+    info = _doris_after_clause(part)
+    if not info:
+        return part
+    return part[: info[1]].rstrip()
+
+
+def _doris_after_ref_plan(parts, target_table: str, meta_fetcher=None,
+                          known_columns=None):
+    """判定每个「新增列」子句的 AFTER 引用是否合法。
+
+    ## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+    ##
+    ## 合法 = 引用列在该子句**执行时**已存在:
+    ##   1. 本语句**前面**的子句已经 ADD (Doris 按顺序应用子句, 实测接受);
+    ##   2. 目标 Doris 表已有;
+    ##   3. 本镜像工单**前面语句**已经 ADD (同一工单多条 ALTER 顺序执行) ->
+    ##      由 known_columns 传入 (Doris 目标表结构快照是转换时刻的,
+    ##      查不到还没执行的语句刚加的列);
+    ##   4. known_columns —— 调用方告知「本工单前面语句已 ADD 的列」。
+    ##
+    ## Returns:
+    ##     {子句序号: (引用列, 原因)}  有值的 = 非法 (要剥掉 AFTER)
+    """
+    plan = {}
+    adds = []          # [(子句序号, 新增列名, AFTER 引用)]
+    for idx, part in enumerate(parts):
+        if _doris_unsupported_part(part) or _is_mysql_only_part(part):
+            continue
+        norm = re.sub(r"^ADD\b\s+(?:COLUMN\b\s+)?", "", part,
+                      flags=re.IGNORECASE).strip()
+        if not norm:
+            continue
+        col = _doris_clause_column(norm)
+        if not col:
+            continue
+        adds.append((idx, col, _doris_after_clause(norm)))
+    known = set(known_columns or ())
+    for pos, (idx, col, after) in enumerate(adds):
+        if not after:
+            continue
+        ref = after[0]
+        earlier = set(c for (_i, c, _a) in adds[:pos])
+        later = set(c for (_i, c, _a) in adds[pos + 1:])
+        if ref in earlier or ref in known:
+            continue                       # 执行到本子句时该列已存在 -> 合法
+        exists = None
+        if meta_fetcher is not None:
+            try:
+                exists = meta_fetcher(target_table, ref)
+            except Exception:  # noqa: BLE001
+                exists = None
+        if exists is None:
+            # Doris 查不动目标表结构 -> 只按语句级顺序判;
+            # 无法证实非法就**不动** (宁可让 Doris 报错, 也不做无法证实的改动)
+            if ref in later:
+                plan[idx] = (ref, _DORIS_AFTER_ORDER_REASON % ref)
+            continue
+        if exists is False:
+            if ref in later:
+                plan[idx] = (ref, _DORIS_AFTER_ORDER_REASON % ref)
+            else:
+                plan[idx] = (ref, _DORIS_AFTER_MISSING_REASON % (ref, target_table))
+            continue
+        # exists 是 dict -> 目标表已有该列 -> 合法
+    return plan
+
+
 def _widen_varchar_to_doris_max(part: str) -> tuple:
     """列定义里的 varchar(n) / char(n) -> varchar(65533)。
 
@@ -1149,7 +1311,8 @@ def _widen_varchar_to_doris_max(part: str) -> tuple:
 
 
 def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
-                              source_comment_fetcher=None, source_table: str = "") -> dict:
+                              source_comment_fetcher=None, source_table: str = "",
+                              known_columns=None) -> dict:
     """MySQL ADD COLUMN -> Doris ADD COLUMN (结构化结果)。
 
     ## CUSTOM-MODIFIED: 2026-12-14 MODIFY COLUMN 只同步 comment @ mavis
@@ -1175,6 +1338,14 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
     ## 业务: 产品负责人要求源工单新增的 varchar()/char() 列, 在 Doris 镜像工单里
     ##   统一落成 varchar(65533) (Doris 的 VARCHAR 上限)。详见 _widen_varchar_to_doris_max。
 
+    ## CUSTOM-MODIFIED: 2026-12-15 AFTER 引用检测 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+    ## known_columns: 本镜像工单**前面语句**已经 ADD 的列 (同一工单多条 ALTER 顺序执行,
+    ##   而 Doris 目标表结构快照是转换时刻的 -> 查不到还没执行的语句刚加的列)。
+    ## AFTER 引用的列若在**该子句执行时**还不存在 -> Doris 拒 "Column[x] does not found",
+    ##   而 Doris 的 ALTER 是原子的 -> 整条回滚, 一个列都加不上。
+    ##   这种情况**剥掉 AFTER** (列照加, 追加到末尾), 原因写进 note + after_fixed。
+
     Returns:
         {
           "sql": str,             # 发给 Doris 的 ALTER (空串 = 转换失败)
@@ -1187,7 +1358,15 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
     dropped_parts = []
     modify_parts = []
     modify_notes = []
-    for part in parts:
+    after_fixed = []
+    added_columns = []
+    ## ★ AFTER 引用检测 (2026-12-15): 要判断「引用的列是不是本语句**后面**才 ADD 的」,
+    ##   必须先知道后面有哪些子句 -> 先预扫一遍, 再进主循环。
+    ##   CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ##   关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+    after_plan = _doris_after_ref_plan(
+        parts, target_table, meta_fetcher=meta_fetcher, known_columns=known_columns)
+    for part_idx, part in enumerate(parts):
         # ★ 列级子句 (MODIFY/CHANGE/DROP/ALTER COLUMN, ADD INDEX/KEY/...) 整段剥掉
         unsupported = _doris_unsupported_part(part)
         if unsupported:
@@ -1240,12 +1419,26 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
         if new_part != part:
             dropped.append("FIRST")
             part = new_part
+        # ★ AFTER 引用无效 -> 剥掉 AFTER (列照加, 追加到末尾)
+        #   CUSTOM-MODIFIED: 2026-12-15 @ mavis
+        #   关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+        #   134 dev 真 Doris 实测: 引用执行时还不存在的列 -> Doris 拒
+        #   "Column[x] does not found", 而 Doris 的 ALTER 是原子的 -> 整条回滚。
+        #   **不整条跳过**: 列必须加上, 否则下游缺列;
+        #   ODS 镜像表的**列顺序**不影响数据正确性。
+        if part_idx in after_plan:
+            ref_col, why = after_plan[part_idx]
+            after_fixed.append((_doris_clause_column(part) or "", ref_col, why))
+            part = _strip_doris_after(part)
         # ★ varchar(n)/char(n) -> varchar(65533)
         part, widen_note = _widen_varchar_to_doris_max(part)
         if widen_note:
             widened.append(widen_note)
         if part:
             kept.append(part)
+            _added = _doris_clause_column(part)
+            if _added:
+                added_columns.append(_added)
     if not kept and not modify_parts:
         note = "列定义全是 MySQL 专有/不支持的子句"
         if dropped:
@@ -1258,6 +1451,8 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
             "sql": "",
             "note": note,
             "dropped_parts": dropped_parts,
+            "after_fixed": after_fixed,
+            "added_columns": added_columns,
         }
     # ★ ADD COLUMN 与只改注释的 MODIFY COLUMN 合成**同一条** ALTER:
     #   Doris 的 schema change 是异步的, 变更期间表状态是 SCHEMA_CHANGE,
@@ -1282,11 +1477,23 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
         note = (note + "; " if note else "") + "; ".join(modify_notes)
     if widened:
         note = (note + "; " if note else "") + "字符列长度统一放大到 Doris 上限: %s" % "; ".join(widened)
-    return {"sql": sql, "note": note, "dropped_parts": dropped_parts}
+    if after_fixed:
+        note = (note + "; " if note else "") + (
+            "已忽略无效的 AFTER 列位置引用 (列已同步, 但列顺序与源库不同): %s"
+            % "; ".join("列 `%s` AFTER `%s` —— %s" % (c, r, w) for c, r, w in after_fixed)
+        )
+    return {
+        "sql": sql,
+        "note": note,
+        "dropped_parts": dropped_parts,
+        "after_fixed": after_fixed,
+        "added_columns": added_columns,
+    }
 
 
 def _to_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
-                         source_comment_fetcher=None, source_table: str = "") -> tuple:
+                         source_comment_fetcher=None, source_table: str = "",
+                         known_columns=None) -> tuple:
     """MySQL ADD COLUMN -> Doris ADD COLUMN (兼容入口, 只返回 (sql, note))。
 
     剥掉 MySQL 专有子句 (ALGORITHM/LOCK/ENGINE/ROW_FORMAT/CHARSET/COLLATE/FIRST ...)
@@ -1303,6 +1510,7 @@ def _to_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
         meta_fetcher=meta_fetcher,
         source_comment_fetcher=source_comment_fetcher,
         source_table=source_table,
+        known_columns=known_columns,
     )
     return result["sql"], result["note"]
 
@@ -1429,6 +1637,11 @@ def _sync_doris_pair(instance, pair, statements: list) -> None:
     ## CUSTOM-MODIFIED: 2026-12-14 @ mavis
     ## 关联: docs/changelogs/2026-12-14_ddl-sync-doris-modify-comment-only.md
     source_comment_fetcher = _make_source_column_comment_fetcher(pair)
+    ## ★ 同一镜像工单里多条 ALTER 顺序执行 -> 前面语句已 ADD 的列, 对后面的语句来说「已存在」
+    ##   (Doris 目标表结构快照是**转换时刻**的, 查不到还没执行的语句刚加的列)
+    ##   CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ##   关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+    known_added = {}
 
     for stmt in statements:
         table = stmt.get("table") or ""
@@ -1458,6 +1671,8 @@ def _sync_doris_pair(instance, pair, statements: list) -> None:
 
         for target_table in existing:
             dropped_parts = []
+            after_fixed = []
+            added_columns = []
             if stmt["kind"] == "add_column":
                 ## CUSTOM-MODIFIED: 2026-12-10 用结构化转换结果 @ mavis
                 ## 关联: docs/changelogs/2026-12-10_ddl-sync-doris-modify-column-strip.md
@@ -1468,15 +1683,30 @@ def _sync_doris_pair(instance, pair, statements: list) -> None:
                     stmt["coldef"], target_table,
                     meta_fetcher=meta_fetcher,
                     source_comment_fetcher=source_comment_fetcher,
-                    source_table=table)
+                    source_table=table,
+                    known_columns=known_added.get(target_table))
                 sql, note = _conv["sql"], _conv["note"]
                 dropped_parts = _conv["dropped_parts"]
+                after_fixed = _conv["after_fixed"]
+                added_columns = _conv["added_columns"]
             else:
                 sql, note = _to_doris_delete(stmt.get("rest", ""), target_table)
             if not sql:
                 skipped.append((table, stmt.get("full", ""), note or "语句转换失败"))
                 continue
+            ## 本条语句新增的列 -> 记进累加器 (同一工单后面的语句可以引用)
+            known_added.setdefault(target_table, set()).update(added_columns)
             kept.append((table, target_table, sql, stmt.get("full", ""), note))
+            ## ★ AFTER 列位置引用无效 -> 单独留一条审计 (DBA 要能看到
+            ##   「这一列的列顺序与源库不同」, 而不是只看到 synced 就以为两边完全一致)
+            ##   CUSTOM-MODIFIED: 2026-12-15 @ mavis
+            ##   关联: docs/changelogs/2026-12-15_ddl-sync-doris-after-ref-check.md
+            if after_fixed:
+                skipped.append((
+                    table, stmt.get("full", ""),
+                    "以下 AFTER 列位置引用无效, 已忽略 (列已同步到 Doris, 列顺序与源库不同): %s" % "; ".join(
+                        "列 `%s` AFTER `%s` —— %s" % (c, r, w) for c, r, w in after_fixed),
+                ))
             ## CUSTOM-MODIFIED: 2026-12-10 被剥掉的列级子句单独留审计 @ mavis
             ## 关联: docs/changelogs/2026-12-10_ddl-sync-doris-modify-column-strip.md
             if dropped_parts:
