@@ -230,3 +230,55 @@ Doris 的 ALTER 又是原子的 ⇒ 整条镜像工单失败。
 
 ⇒ 「新增一个已存在的列」的**幂等处理**（目标表已有该列就跳过它）是另一个独立缺口，
 本次**不做**（超出「加一个 AFTER 检测」的范围），单独立项。
+
+## 9. 110 prod 上线记录
+
+> 授权：产品负责人当轮明确同意「发布到 110 prod」。
+> 目标：`/dbdata/archery_v114_c9236a0`（v1.14.0 + 6 MR patch，Django 4.2.30，MySQL 5.7.44）。
+> 服务：`archery-v114-gunicorn.service`（9123）/ `archery-v114-qcluster.service`。
+
+### 9.1 发布前体检
+
+线上 `sync_trigger.py` 的 md5 = `7695e1e80bf9e18f4b0f712c89356f73`
+= 同日发布的「ADD COLUMN 拼两遍」修复版 ⇒ 线上没有本仓库之外的独有改动，
+**整文件覆盖完全等价于只落本次修复**。
+
+### 9.2 备份锚点
+
+`/dbdata/archery_v114_c9236a0/_bak_doris_after_ref_20261215/sql/extensions/ddl_sync/services/sync_trigger.py`
+（md5 `7695e1e80bf9e18f4b0f712c89356f73`；回滚 = 拷回原位 + 重启两个服务）。
+
+### 9.3 推送与校验
+
+- 1 个文件 scp 推送，**双向 md5 MATCH**：发布前 `7695e1e8…` → 发布后 `81a50748…`
+- 属主还原 `archery:archery`，权限 664（与原文件一致）
+- `py_compile` 通过
+
+### 9.4 重启与发布后核验
+
+- `archery-v114-gunicorn` **20:13:59** 重启 → active；`archery-v114-qcluster` **20:13:59** 重启 → active
+  —— 一并重启的原因：`sync_trigger.py` 里注册了 `post_save` 信号监听器
+  （`workflow_passed` -> 触发跨库同步），qcluster 进程也持有这份模块，
+  两个进程必须跑同一份代码
+- journal：过滤掉 gunicorn 正常关停日志（`Worker ... was sent SIGTERM!`）后**0 报错**；
+  qcluster 同样 0 报错
+- 发布后 md5 复查 = `81a50748…`（一致）
+- 公网 `prodarchery.ahggwl.com:9123`：`/` / `/gh_ost/admin_list/` / `/ddl_sync/` /
+  `/gh_ost/rebuild/progress/pending/` 全部 302
+
+### 9.5 重启前只读干跑（零写库）
+
+用**生产原语句**过 110 prod 上的翻译层：
+
+| 输入 | 结果 |
+|---|---|
+| 语句 1（纯 ADD COLUMN 多列） | 3 个 `ADD COLUMN`；AFTER 全部保留（引用的是**前面**才 ADD 的列 -> 合法）；第 3 个 varchar 列已放大到 `VARCHAR(65533)` ✅ |
+| 语句 2（MODIFY 混合） | `ADD COLUMN` 只出现 1 次；AFTER `service_strategy_id` 保留 ✅ |
+| 顺序违规形态（AFTER 引用**后面**才 ADD 的列） | AFTER 被剥掉，原因写进说明与 `after_fixed` ✅ |
+| 写库 | **0 次 INSERT/UPDATE/DELETE**（全程只做纯函数翻译 + SELECT） |
+
+### 9.6 未做的事（按红线）
+
+- 110 prod **不真跑镜像同步**（110 只 dry-run 留证据），真实业务库不碰；
+- 未触发任何工单 / 审计写入，未改镜像工单 #5275 的任何数据；
+- §8 提到的「新增一个已存在的列」幂等处理**未包含在本次发布里**（另立一轮做）。
