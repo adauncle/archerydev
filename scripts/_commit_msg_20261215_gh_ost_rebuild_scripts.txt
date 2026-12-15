@@ -1,0 +1,25 @@
+chore(scripts): 归档碎片回收进度页新标签页的诊断/验证脚本
+
+本轮 (f9249d9) 用到的脚本, 留档备查:
+- _fix_gh_ost_rebuild_pending.py / _fix_gh_ost_pending_tz.py
+  视图二进制补丁 (views.py 是 CRLF, 必须二进制读写):
+  前者加 rebuild_progress_pending / rebuild_pending_status 两个视图,
+  后者修 pending_status 的 since 在 USE_TZ=False 下造出 aware datetime 导致
+  MySQL 抛 ValueError 的问题。
+- _e2e_rebuild_user_134.py / _e2e_rebuild_setup_134.py
+  134 dev 造一次性账号 e2e_rebuild_user + 测试表 archery.e2e_rebuild_t1
+  (3000 行插 / 删 2400 / 剩 600 行, 碎片率 99.8%)。
+- _e2e_rebuild_login_harness_134.py
+  生成带真 session 的浏览器入口页: Django test client 的 force_login 会往真
+  session 后端写 session, 把 sessionid 写进同源静态页, 浏览器访问即带登录态;
+  配合 Django 对任意 GET 响应下发的 masked csrftoken cookie, 页面 JS 读它当
+  X-CSRFToken 提交就能真过 CSRF —— 全程不需要手填密码, 可做零桩真链路 E2E。
+- _e2e_rebuild_harness_134.py
+  上一版行为测试页 (真实渲染 + 桩 fetch), 用于验「新标签页打开 + 当前页不跳转」。
+- _probe_rebuild_list_134.py / _probe_rebuild_tasks_134.py / _probe_rebuild_ready_134.py
+  查 e2e 测试表在真实接口里的呈现 / 查最近 rebuild task / 查 gh-ost 就绪状态。
+- _e2e_rebuild_cleanup_134.py
+  清理本轮全部残留: task 行 / session 行 / 账号 / 测试表 + 影子表 /
+  静态入口页 / gh-ost 日志, 并逐项复查归零。
+
+CHANGELOG: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md

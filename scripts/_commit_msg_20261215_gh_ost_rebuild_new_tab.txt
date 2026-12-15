@@ -1,0 +1,40 @@
+feat(gh-ost): 碎片回收进度页改新标签页打开, 当前页不跳转
+
+碎片回收选表页点「开始回收」后, 原来用 window.location.href 整页跳到
+/gh_ost/rebuild/progress/<task_id>/ —— 选表页的 instance / 筛选 / 勾选状态全丢,
+一次勾 N 张表只看得见第一个 task 的进度, 且进度页唯一出口是 Django admin
+详情页 (要另登 admin, 生产上还直接 403 CSRF)。
+
+改动:
+- 选表页: 点「开始回收」时**同步** window.open('/gh_ost/rebuild/progress/pending/',
+  '_blank') 开**同源服务端占位页**; 当前页不跳转, 留「本次提交结果」面板
+  (每 task 一条「查看进度 ↗」新标签页链接 + 平台任务列表入口);
+  成功的表自动取消勾选, 失败的保留勾选。
+- 新增占位页 progress_rebuild_pending.html: 自己轮询 /gh_ost/rebuild/pending_status/
+  找到刚建的 task 后 location.replace 跳进度页。
+  ⚠ 不依赖 window.open 的返回值 —— 134 dev 内置浏览器 (Electron) 实测返回 null,
+    标签页被宿主开出来了但页面拿不到句柄, 事后改 location 改不动;
+    且 about:blank 占位窗不继承 opener 源, 赋 location 抛跨域 SecurityError。
+- 进度页: 主出口改成平台自己的 /gh_ost/admin_list/?task_type=rebuild (Archery 登录
+  即可看, 不再是 admin 登录页 403 死路); admin 详情降级为次要按钮 + target=_blank。
+- 任务列表: 操作列改三分支 —— rebuild 出「查看进度」按钮 (走 rebuild 进度页),
+  ghost 走原工单进度页。根因是原来整块包在 {% if t.workflow %} 里, 而回收 task
+  的 workflow 是 NULL, 模板里写好的 rebuild 分支永远走不到, 回收任务操作列全是「—」。
+- 进度页目标表名去重: 原来 target_table|default:db_name|add:"."|add:table_name 拼成
+  db.table.table (rebuild 场景 target_table 本就是 db.table, default 不生效)。
+- pending_status 的 since 按 settings.USE_TZ 归一化 (项目 USE_TZ=False,
+  MySQL 后端不接受 aware datetime, 原来 make_aware 会抛 ValueError)。
+
+验证:
+- 单测: tests/test_gh_ost_rebuild_progress_new_tab.py 19 项全绿。
+- 134 dev 端到端 (真实浏览器 + 真实登录态 + 零桩): 点「开始回收」-> 新标签页
+  开占位页 -> 自动跳 /gh_ost/rebuild/progress/145/ (标题「碎片回收进度」);
+  当前页 URL 仍是 /gh_ost/rebuild/select/ 未跳转, 出现本次提交结果面板;
+  真实 gh-ost 跑完 task #144/#145 status=success, 进度页显示 100% 成功;
+  任务列表页回收任务操作列出现 rebuild 进度链接。
+- 全仓回归: 888 收集 / 881 passed / 7 failed, 7 个失败全是改动前就存在的
+  钉钉 OA 夹具问题 (ext_group_dingtalk_auditor 外键 1452 + 2 条
+  test_dingtalk_oa_integration 断言), 失败集合与基线完全一致, 零回归。
+- 134 dev 残留已清零 (测试表 / 账号 / task 行 / 静态页 / gh-ost 日志)。
+
+CHANGELOG: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md
