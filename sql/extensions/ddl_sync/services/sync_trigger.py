@@ -1279,6 +1279,61 @@ def _doris_after_ref_plan(parts, target_table: str, meta_fetcher=None,
     return plan
 
 
+# ===== Doris ADD COLUMN: 目标表「已有该列」的幂等处理 =====
+## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-existing-column.md
+## 业务: 镜像表不是源表结构的影子, 是**独立演进**的实体 ——
+##       可以在源工单过审之后才被创建 / 同一源工单重新触发同步 / 同一镜像工单里
+##       多条语句重复 ADD 同一列。翻译层对此**没有任何检查** -> 无条件发 ADD COLUMN
+##       -> Doris 拒 "Can not add column which already exists in base table: xxx",
+##       而 Doris 的 ALTER 是**原子**的 -> 同一条 ALTER 里的其它列也一起加不上。
+## 动作: 目标表已有该列时
+##       1. 类型一致 + 注释一致       -> 跳过该列 (幂等, 无需变更)
+##       2. 类型一致 + 注释不一致     -> 只同步注释 (复用 2026-12-14 的 comment-only 路径)
+##       3. 类型不一致               -> 跳过 + 留痕 (Doris 的类型变更受限, 不自动改)
+##       4. Doris 查不动目标表结构   -> 正常 ADD (不做无法证实的改动)
+
+
+def _doris_declared_type(part: str):
+    """列定义里声明的类型 (取不到返回 "")。
+
+    ## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-existing-column.md
+    """
+    m = re.match(
+        r"^\s*`?(?:[A-Za-z_][\w$]*)`?\s+(?P<type>[A-Za-z]+(?:\s*\(\s*[^)]*\))?)",
+        part or "")
+    return re.sub(r"\s+", "", m.group("type")) if m else ""
+
+
+def _doris_declared_comment(part: str):
+    """列定义里声明的注释 (**没声明**返回 None —— 与「声明了空注释」要区分开)。
+
+    ## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-existing-column.md
+    """
+    m = _DORIS_COL_COMMENT_RE.search(part or "")
+    if not m:
+        return None
+    raw = m.group("s")
+    if raw is None:
+        raw = m.group("d") or ""
+    return raw.replace("''", "'")
+
+
+def _doris_type_equal(a: str, b: str) -> bool:
+    """两个类型是否一致 —— 只比小写 + 去空白, **保留**括号里的长度/精度。
+
+    ## CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-existing-column.md
+    ## ⚠ 不能用现成的 _normalize_type —— 它把括号里的内容整个剥掉,
+    ##   会把 varchar(20) 和 varchar(65533) 判成同一个 -> 掩盖截断风险。
+    """
+    return (re.sub(r"\s+", "", (a or "").lower())
+            == re.sub(r"\s+", "", (b or "").lower()))
+
+
+
 def _widen_varchar_to_doris_max(part: str) -> tuple:
     """列定义里的 varchar(n) / char(n) -> varchar(65533)。
 
@@ -1360,6 +1415,9 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
     modify_notes = []
     after_fixed = []
     added_columns = []
+    already_existing = []
+    ## 本语句前面子句已经 ADD 过的列 (同一语句里重复 ADD 也要拦)
+    added_in_stmt = set()
     ## ★ AFTER 引用检测 (2026-12-15): 要判断「引用的列是不是本语句**后面**才 ADD 的」,
     ##   必须先知道后面有哪些子句 -> 先预扫一遍, 再进主循环。
     ##   CUSTOM-MODIFIED: 2026-12-15 @ mavis
@@ -1431,28 +1489,92 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
             after_fixed.append((_doris_clause_column(part) or "", ref_col, why))
             part = _strip_doris_after(part)
         # ★ varchar(n)/char(n) -> varchar(65533)
+        #   ⚠ 幂等判定必须排在放大**之后** —— 放大的结果才是「最终要发给 Doris 的类型」
         part, widen_note = _widen_varchar_to_doris_max(part)
         if widen_note:
             widened.append(widen_note)
-        if part:
-            kept.append(part)
-            _added = _doris_clause_column(part)
-            if _added:
-                added_columns.append(_added)
+        if not part:
+            continue
+        # ★ 幂等: 这一列**已经有了** -> 不重复 ADD
+        #   CUSTOM-MODIFIED: 2026-12-15 @ mavis
+        #   关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-existing-column.md
+        _col = _doris_clause_column(part)
+        if _col:
+            if _col in (known_columns or ()):
+                already_existing.append((
+                    _col,
+                    "本镜像工单前面语句已新增该列, 重复 ADD 会被 Doris 拒 "
+                    "(Can not add column which already exists), 已跳过"))
+                continue
+            if _col in added_in_stmt:
+                already_existing.append((
+                    _col, "本语句前面的子句已新增该列, 重复 ADD 会被 Doris 拒, 已跳过"))
+                continue
+            _existing = None
+            if meta_fetcher is not None:
+                try:
+                    _existing = meta_fetcher(target_table, _col)
+                except Exception:  # noqa: BLE001
+                    _existing = None
+            if isinstance(_existing, dict):
+                # 目标表**已有**这一列
+                _src_type = _doris_declared_type(part)
+                _dst_type = _existing.get("type") or ""
+                if not _doris_type_equal(_src_type, _dst_type):
+                    already_existing.append((
+                        _col,
+                        "目标表已有该列但**类型不一致** (目标表 %s vs 本次 %s), "
+                        "Doris 的类型变更受限, 已跳过" % (_dst_type or "(未知)",
+                                                   _src_type or "(未知)")))
+                    continue
+                _src_comment = _doris_declared_comment(part)
+                _dst_comment = _existing.get("comment") or ""
+                if _src_comment is None or _src_comment == _dst_comment:
+                    already_existing.append((
+                        _col, "目标表已有该列且结构一致, 无需变更, 已跳过"))
+                    continue
+                # 只同步注释 (Doris 支持只改 comment; 2026-12-14 已验证)
+                _frag = _doris_comment_only_modify(
+                    {"column": _col, "comment": _src_comment}, _existing)
+                if _frag:
+                    modify_parts.append(_frag)
+                    modify_notes.append(
+                        "目标表已有该列 `%s`, 仅同步 COMMENT "
+                        "(Doris 支持只改 comment)" % _col)
+                    continue
+                already_existing.append((_col, "目标表已有该列, 已跳过"))
+                continue
+        kept.append(part)
+        if _col:
+            added_columns.append(_col)
+            added_in_stmt.add(_col)
     if not kept and not modify_parts:
-        note = "列定义全是 MySQL 专有/不支持的子句"
-        if dropped:
-            note += " (%s)" % ", ".join(dropped)
-        note += ", 无法转换"
-        if dropped_parts:
-            note += "; " + "; ".join(
-                "%s —— %s" % (p, r) for p, r in dropped_parts)
+        if already_existing:
+            # 整条语句的列**全部**已在目标表里 -> 幂等空跑, 不产生任何 Doris 变更
+            note = "目标表已有所列的列, 无需变更: %s" % "; ".join(
+                "列 `%s` —— %s" % (c, r) for c, r in already_existing)
+            if dropped or dropped_parts:
+                note += "; 其余子句未同步到 Doris"
+                if dropped:
+                    note += " (MySQL 专有子句: %s)" % ", ".join(dropped)
+                if dropped_parts:
+                    note += "; " + "; ".join(
+                        "%s —— %s" % (p, r) for p, r in dropped_parts)
+        else:
+            note = "列定义全是 MySQL 专有/不支持的子句"
+            if dropped:
+                note += " (%s)" % ", ".join(dropped)
+            note += ", 无法转换"
+            if dropped_parts:
+                note += "; " + "; ".join(
+                    "%s —— %s" % (p, r) for p, r in dropped_parts)
         return {
             "sql": "",
             "note": note,
             "dropped_parts": dropped_parts,
             "after_fixed": after_fixed,
             "added_columns": added_columns,
+            "already_existing": already_existing,
         }
     # ★ ADD COLUMN 与只改注释的 MODIFY COLUMN 合成**同一条** ALTER:
     #   Doris 的 schema change 是异步的, 变更期间表状态是 SCHEMA_CHANGE,
@@ -1482,12 +1604,18 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
             "已忽略无效的 AFTER 列位置引用 (列已同步, 但列顺序与源库不同): %s"
             % "; ".join("列 `%s` AFTER `%s` —— %s" % (c, r, w) for c, r, w in after_fixed)
         )
+    if already_existing:
+        note = (note + "; " if note else "") + (
+            "目标表已有所列的列, 未重复 ADD: %s"
+            % "; ".join("列 `%s` —— %s" % (c, r) for c, r in already_existing)
+        )
     return {
         "sql": sql,
         "note": note,
         "dropped_parts": dropped_parts,
         "after_fixed": after_fixed,
         "added_columns": added_columns,
+        "already_existing": already_existing,
     }
 
 
@@ -1673,6 +1801,7 @@ def _sync_doris_pair(instance, pair, statements: list) -> None:
             dropped_parts = []
             after_fixed = []
             added_columns = []
+            already_existing = []
             if stmt["kind"] == "add_column":
                 ## CUSTOM-MODIFIED: 2026-12-10 用结构化转换结果 @ mavis
                 ## 关联: docs/changelogs/2026-12-10_ddl-sync-doris-modify-column-strip.md
@@ -1689,6 +1818,7 @@ def _sync_doris_pair(instance, pair, statements: list) -> None:
                 dropped_parts = _conv["dropped_parts"]
                 after_fixed = _conv["after_fixed"]
                 added_columns = _conv["added_columns"]
+                already_existing = _conv["already_existing"]
             else:
                 sql, note = _to_doris_delete(stmt.get("rest", ""), target_table)
             if not sql:
@@ -1706,6 +1836,15 @@ def _sync_doris_pair(instance, pair, statements: list) -> None:
                     table, stmt.get("full", ""),
                     "以下 AFTER 列位置引用无效, 已忽略 (列已同步到 Doris, 列顺序与源库不同): %s" % "; ".join(
                         "列 `%s` AFTER `%s` —— %s" % (c, r, w) for c, r, w in after_fixed),
+                ))
+            ## ★ 幂等处置单独留一条审计 (DBA 要能看到「这一列本来就在, 没重复加」)
+            ##   CUSTOM-MODIFIED: 2026-12-15 @ mavis
+            ##   关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-existing-column.md
+            if already_existing:
+                skipped.append((
+                    table, stmt.get("full", ""),
+                    "以下列在 Doris 目标表已存在, 已跳过 (未重复 ADD): %s" % "; ".join(
+                        "列 `%s` —— %s" % (c, r) for c, r in already_existing),
                 ))
             ## CUSTOM-MODIFIED: 2026-12-10 被剥掉的列级子句单独留审计 @ mavis
             ## 关联: docs/changelogs/2026-12-10_ddl-sync-doris-modify-column-strip.md

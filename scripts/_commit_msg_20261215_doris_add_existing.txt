@@ -1,0 +1,31 @@
+fix(ddl-sync): Doris 翻译层加「新增已存在列」的幂等处理
+
+翻译层无条件把源工单的 ADD COLUMN 发给 Doris, 不检查目标表是不是已经有这一列 ->
+Doris 拒 "Can not add column which already exists in base table: xxx",
+而 Doris 的 ALTER 是**原子**的 -> 同一条 ALTER 里的其它列也一起加不上。
+
+生产上就是这么撞上的: 110 prod 只读核对发现
+`ods_accard_enterprise_price_discount_item_df` 的 23 列与源表**完全一致**
+(`equity_servicefee_id` 早就在目标表里了) —— 重新触发 wf#5218 的同步必然失败。
+
+动作:
+- 目标表已有该列 + 结构一致   -> 跳过该列 (幂等, 无需变更)
+- 目标表已有该列 + 注释不一致 -> 只同步注释 (复用 2026-12-14 的 comment-only 路径)
+- 目标表已有该列 + 类型不一致 -> 跳过 + 留痕 (Doris 的类型变更受限, 不自动改)
+- Doris 查不动目标表结构       -> 正常 ADD (不做无法证实的改动)
+- 本工单前面语句 / 本语句前面子句已 ADD 同一列 -> 跳过 (重复 ADD 必被 Doris 拒)
+
+类型比较**保留**括号里的长度/精度 (不能用 _normalize_type —— 它会把
+varchar(20) 和 varchar(65533) 判成同一个, 掩盖截断风险)。
+
+验证:
+- 新增单测 14 项全绿 (tests/test_ddl_sync_doris_add_existing_column.py)
+- 另更新 1 条既有断言 (AFTER 检测那份: 假目标表「已有那三列」在幂等处理下
+  正确行为变成「跳过」, 改为假目标表只有被引用的 pay_mode -> 输出逐字节不变)
+- tests/ --reuse-db -k ddl_sync: 323 passed / 0 failed
+- 134 dev 真 Doris A/B: 场景 A 改动前被拒且整条回滚(新列也没落地), 改动后跳过
+  已存在列、新列落地; 场景 B 改动前被拒, 改动后只同步注释(等 schema change
+  结束复核到 '新注释')
+- 全仓: 见 changelog §7
+
+CHANGELOG: docs/changelogs/2026-12-15_ddl-sync-doris-add-existing-column.md

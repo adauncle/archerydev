@@ -144,16 +144,21 @@ def test_prod_stmt1_with_meta_fetcher_output_unchanged():
 
     查得到表结构时判据更严 (引用列必须在目标表里), 但这条语句的引用列都在,
     所以不能有任何变化。
+
+    注: 这里假目标表**只**有 `pay_mode` (被引用的已有列) —— 那三列是要 ADD 的,
+    目标表还没有它们 -> 正常 ADD, 输出不变。
+    「目标表已经有了」的情形由 tests/test_ddl_sync_doris_add_existing_column.py 覆盖。
     """
     res = _translate(
         PROD_STMT1, "ods_accard_pricing_price_discount_item_df",
-        meta_fetcher=_fetcher(["pay_mode", "service_strategy_id",
-                               "equity_servicefee_id", "service_fee_discount"]),
+        meta_fetcher=_fetcher(["pay_mode"]),
     )
     assert "AFTER `pay_mode`" in res["sql"]
     assert "AFTER `service_strategy_id`" in res["sql"]
     assert "AFTER `equity_servicefee_id`" in res["sql"]
     assert res["after_fixed"] == []
+    assert res["added_columns"] == [
+        "service_strategy_id", "equity_servicefee_id", "service_fee_discount"]
 
 
 # ===========================================================================
