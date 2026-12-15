@@ -1,0 +1,44 @@
+fix(ddl-sync): Doris 翻译层 ADD COLUMN 拼两遍 (生产镜像工单 #5275)
+
+生产镜像工单 #5275 (源 wf#5218) 执行失败:
+    (1105, "errCode = 2, detailMessage = no viable alternative at
+     input 'ADD COLUMN ADD'(line 1, pos 70)")
+生成的语句是 "ALTER TABLE t ADD COLUMN ADD COLUMN `c` ..."。
+
+根因 (三个症状同一个根因):
+    kept 片段里「有没有 ADD COLUMN 前缀」取决于**入口 + 位置**:
+      - 分支 1 (纯 ADD COLUMN): 正则的 colkw 组只剥掉**第一个** ADD COLUMN,
+        第 2、3 个子句仍自带前缀;
+      - 分支 1b (MODIFY + ADD COLUMN 混合, 2026-12-14 新增): 片段是原样文本,
+        自带前缀, 而它前面的 MODIFY 子句又被丢弃 -> kept 里第一段恰好自带前缀;
+      - 裸 coldef 风格 (单测直接传 coldef): 片段都不带前缀。
+    拼装处 clause = "ADD COLUMN " + kept 是**无条件**加前缀
+    -> 有的入口就拼成两遍 (生产 #5275), 有的入口第 2 段起漏掉前缀。
+    同一个前缀还压掉了 varchar 放大规则 (_DORIS_WIDEN_VARCHAR_RE 要求段首是列名)
+    -> 一条 ALTER 里第 2 个及以后的 varchar 列不放大到 65533
+       (Doris 的 VARCHAR 长度是字节数, MySQL 是字符数 -> 截断风险;
+        这个缺口当时已被记在测试注释里, 说"另立任务跟进" —— 本次一并关掉)。
+
+修法 (两处一起改, 缺一不可):
+  1. 片段收口处归一化: 剥掉片段自带的 "ADD [COLUMN]", 让每个 kept 片段都是裸列定义。
+     用 ADD\\b 而不是 ADD (列名 address / added_at 不被误剥);
+     必须排在 varchar 放大之前 (顺序反了放大正则匹配不上)。
+  2. 拼装处改为逐个补前缀: "ADD COLUMN " + ", ADD COLUMN ".join(kept)。
+     不能继续用 ", ".join(kept) —— 归一化后片段都不带前缀, 那样只有第 1 列带前缀。
+
+验证:
+- 单测: 新增 tests/test_ddl_sync_doris_add_column_dup.py 10 项全绿 (输入用的是从
+  110 prod 只读捞下来的**生产原语句**); 另更新 1 条既有断言
+  (test_ddl_sync_doris_modify_column_strip.py 原本断言 "放大不命中"的既有边界,
+  现按 2026-11-27 决策断言放大到 65533)。
+- tests/ -k ddl_sync: 289 passed / 0 failed。
+- 134 dev 端到端 (三版本对照 + 真 Doris, 同一份生产原语句):
+    A0 (809e565^, 改动前)  -> SKIP (整条跳过, 无语句)
+    B  (809e565, 生产版)   -> ADD COLUMN ADD COLUMN -> 真 Doris 拒绝:
+       no viable alternative at input 'ADD COLUMN ADD'  <= 复现生产错误
+    A  (HEAD, 修复后)      -> ADD COLUMN           -> 真 Doris 接受,
+       SHOW COLUMNS 复核 equity_servicefee_id 已落地
+- 134 dev 残留清零 (Doris 测试表 / A/B 历史版本文件 / __pycache__),
+  gunicorn + qcluster 已重启让修复生效。
+
+CHANGELOG: docs/changelogs/2026-12-15_ddl-sync-doris-add-column-duplicated.md

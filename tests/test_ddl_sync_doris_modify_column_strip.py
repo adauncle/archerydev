@@ -32,6 +32,7 @@ from common.utils.const import WorkflowStatus
 from sql.extensions.ddl_sync.models import DdlSyncHistory, DdlSyncPair, DdlSyncTable
 from sql.extensions.ddl_sync.services import sync_trigger
 from sql.extensions.ddl_sync.services.sync_trigger import (
+    _DORIS_VARCHAR_MAX_LEN,
     _convert_doris_add_column,
     _doris_unsupported_part,
     _to_doris_add_column,
@@ -392,10 +393,16 @@ def test_handler_doris_modify_column_stripped(
     assert "MODIFY" not in sql, "MODIFY 不能发给 Doris"
     assert "`c1` INT NULL" in sql
     assert "ADD COLUMN `c3`" in sql, "MODIFY 后面的 ADD COLUMN 段要保留"
-    # 注: 多子句 ALTER 里 "ADD COLUMN" 前缀重复时, varchar 放大规则 (2026-11-27) 不命中
-    #      —— 放大正则要求「段首是列名」, 这里段首是 "ADD"。
-    #      那是放大规则的**既有边界**, 与本次修的列级子句无关, 另立任务跟进。
-    assert "`c3` VARCHAR(64) NULL" in sql
+    # CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    # 关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-column-duplicated.md
+    # 原断言是 "`c3` VARCHAR(64) NULL" —— 那时多子句 ALTER 里第 2 段起的
+    # "ADD COLUMN" 前缀重复, 导致 varchar 放大规则 (2026-11-27) 匹配不上
+    # (放大正则要求段首是列名, 那时段首是 "ADD"), 属于当时已知的**既有边界**。
+    # 2026-12-15 片段归一化后, 段首统一是列名 -> 放大规则照常生效,
+    # 与 2026-11-27 「源工单新增的 varchar 列统一落 varchar(65533)」的决策一致
+    # (Doris 的 VARCHAR 长度是字节数, MySQL 是字符数, 不放大有截断风险)。
+    assert "`c3` VARCHAR(%d) NULL" % _DORIS_VARCHAR_MAX_LEN in sql
+    assert "VARCHAR(64)" not in sql
 
 
 def test_handler_records_skipped_audit_for_dropped_parts(

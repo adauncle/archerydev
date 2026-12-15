@@ -1212,6 +1212,27 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
         if _is_mysql_only_part(part):
             dropped.append(part)
             continue
+        # ★ 归一化: 剥掉片段自带的 "ADD [COLUMN]" 关键字, 让每个 kept 片段
+        #   都是**裸列定义** (拼装处逐个补前缀, 见下方 clause 拼接)。
+        #   CUSTOM-MODIFIED: 2026-12-15 @ mavis
+        #   关联: docs/changelogs/2026-12-15_ddl-sync-doris-add-column-duplicated.md
+        #   根因: kept 片段里「有没有 ADD COLUMN 前缀」取决于**入口 + 位置**, 不可靠 ——
+        #     - 分支 1 (纯 ADD COLUMN): 正则的 colkw 组只剥掉**第一个** ADD COLUMN,
+        #       第 2、3 个子句仍自带关键字;
+        #     - 分支 1b (MODIFY + ADD COLUMN 混合, 2026-12-14 新增): 片段是**原样文本**,
+        #       自带关键字, 而它前面的 MODIFY 子句又被丢弃 -> kept 里第一个片段自带前缀;
+        #     - 裸 coldef 风格 (单测直接传 coldef): 片段都不带前缀。
+        #   拼装处无条件再加一次前缀 -> 有的入口就拼成 "ADD COLUMN ADD COLUMN"
+        #   (生产镜像工单 #5275, Doris 报 no viable alternative at input 'ADD COLUMN ADD')。
+        #   在**片段收口处**统一归一化, 三个症状一起消失:
+        #     1) MODIFY 混合 ALTER 不再拼出两遍 ADD COLUMN;
+        #     2) 裸 coldef 风格的多列不再是「只有第一列带 ADD COLUMN」;
+        #     3) 片段以列名开头 -> _DORIS_WIDEN_VARCHAR_RE 匹配得上,
+        #        原先带前缀的第 2、3 个 varchar 列也能放大到 65533
+        #        (Doris 的 VARCHAR 长度是**字节数**, MySQL 是字符数 -> 不放大有截断风险)。
+        #   ⚠ 必须排在 varchar 放大**之前** (顺序反了放大就匹配不上)。
+        #   用 ADD\b 而不是 ADD: 列名恰好叫 address / added_at 时不会被误剥。
+        part = re.sub(r"^ADD\b\s+(?:COLUMN\b\s+)?", "", part, flags=re.IGNORECASE).strip()
         # FIRST 是**列位置** (Doris 不支持把值列加到第一列:
         #   "Can't add value column as First column"), 它跟在列定义里,
         #   不是逗号分隔的独立一段 -> 要在段内剥掉
@@ -1241,8 +1262,11 @@ def _convert_doris_add_column(coldef: str, target_table: str, meta_fetcher=None,
     # ★ ADD COLUMN 与只改注释的 MODIFY COLUMN 合成**同一条** ALTER:
     #   Doris 的 schema change 是异步的, 变更期间表状态是 SCHEMA_CHANGE,
     #   期间再发任何 ALTER 都会被拒 -> 能合成一条就只触发一次 schema change。
+    #   每个 kept 片段都是**裸列定义** (入口处已归一化, 见上方注释),
+    #   所以这里**逐个**补前缀: "ADD COLUMN " + ", ADD COLUMN ".join(kept)
+    #   —— 不能用 ", ".join(kept), 否则只有第一列带 ADD COLUMN。
     if kept:
-        clause = "ADD COLUMN " + ", ".join(kept)
+        clause = "ADD COLUMN " + ", ADD COLUMN ".join(kept)
         if modify_parts:
             clause += ", " + ", ".join(modify_parts)
     else:
