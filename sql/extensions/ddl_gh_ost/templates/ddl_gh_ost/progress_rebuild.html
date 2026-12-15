@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <title>碎片回收进度 · {{ task.target_table|default:task.db_name|stringformat:"s"|add:"."|add:task.table_name }}</title>
+  <title>碎片回收进度 · {% if task.target_table %}{{ task.target_table }}{% else %}{{ task.db_name }}.{{ task.table_name }}{% endif %}</title>
   <style>
     :root {
       --good: #67C23A;
@@ -93,7 +93,7 @@
   <div class="container">
     <h1>碎片回收进度</h1>
     <div class="sub">
-      目标表 <b>{{ task.target_table|default:task.db_name|stringformat:"s"|add:"."|add:task.table_name }}</b>
+      目标表 <b>{% if task.target_table %}{{ task.target_table }}{% else %}{{ task.db_name }}.{{ task.table_name }}{% endif %}</b>
       {% if task.created_by %}· 发起人 <b>{{ task.created_by }}</b>{% endif %}
       · 任务 <b>#{{ task.id }}</b>
       · 开始于 {{ task.started_at|date:"Y-m-d H:i:s"|default:"—" }}
@@ -156,7 +156,15 @@
           {% if task.status in "running,cut_over,queued" %}
             <button class="btn btn-danger" id="cancelBtn">取消回收</button>
           {% endif %}
-          <a class="btn btn-default" href="/admin/ddl_gh_ost/ddlghosttask/{{ task.id }}/change/">
+          {# CUSTOM-MODIFIED: 2026-12-15 出口改成平台自己的任务列表 @ mavis #}
+          {# 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md #}
+          {# 业务: Django admin 是另一套登录, 没登 admin 会跳 admin 登录页, 生产上还会 #}
+          {#   直接 403 (CSRF token from POST incorrect) -> DBA 卡死。平台任务列表用 #}
+          {#   Archery 登录就能看, 当主出口; admin 链接降级为次要 + 新标签页。 #}
+          <a class="btn btn-primary" href="/gh_ost/admin_list/?task_type=rebuild" target="_blank">
+            查看碎片回收任务列表
+          </a>
+          <a class="btn btn-default" href="/admin/ddl_gh_ost/ddlghosttask/{{ task.id }}/change/" target="_blank">
             查看 admin 详情
           </a>
         </div>

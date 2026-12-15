@@ -1,0 +1,111 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>碎片回收 · 正在提交</title>
+  <style>
+    :root {
+      --info: #409EFF;
+      --ink: #303133;
+      --ink-mid: #606266;
+      --ink-soft: #909399;
+      --bg: #f5f7fa;
+      --card: #ffffff;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--ink);
+      margin: 0; padding: 24px; line-height: 1.6;
+    }
+    .container { max-width: 640px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    .sub { color: var(--ink-soft); font-size: 13px; margin-bottom: 20px; }
+    .card {
+      background: var(--card); border-radius: 8px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+      padding: 32px 20px; margin-bottom: 16px; text-align: center;
+    }
+    .spinner {
+      width: 42px; height: 42px; margin: 0 auto 16px;
+      border: 3px solid #e4e7ed; border-top-color: var(--info);
+      border-radius: 50%; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #msg { font-size: 16px; color: var(--ink-mid); }
+    .meta { font-size: 12px; color: var(--ink-soft); margin-top: 8px; }
+    .links { font-size: 13px; }
+    .links a { color: var(--info); margin-right: 14px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>碎片回收 · 正在提交</h1>
+    <div class="sub">
+      本页已在<b>新标签页</b>打开，检测到新任务后会自动跳到碎片回收进度页。
+    </div>
+
+    <div class="card">
+      <div class="spinner"></div>
+      <div id="msg">正在等待任务创建…</div>
+      <div class="meta" id="detail"></div>
+    </div>
+
+    <div id="timeout-box" class="card" style="display: none;">
+      <div style="font-size: 15px; color: var(--ink-mid); margin-bottom: 12px;">
+        等待超时：没有检测到新的碎片回收任务（可能提交失败，或任务已被别的标签页接管）。
+      </div>
+      <div class="links">
+        <a href="/gh_ost/rebuild/select/">回到碎片回收选表页</a>
+        <a href="/gh_ost/admin_list/?task_type=rebuild">查看碎片回收任务列表</a>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // CUSTOM-MODIFIED: 2026-12-15 @ mavis
+    // 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md
+    //
+    // 占位页自己轮询「刚建的」碎片回收 task, 找到就跳到真进度页 ——
+    // 不依赖 opener 拿得到 window.open 的返回值 (部分宿主返回 null)。
+    (function () {
+      var SINCE = '{{ since|escapejs }}';
+      var tries = 0;
+      var MAX = 40;            // 40 * 1.5s = 60s 兜底
+      var msgEl = document.getElementById('msg');
+      var detailEl = document.getElementById('detail');
+      var boxEl = document.getElementById('timeout-box');
+
+      function giveUp() {
+        msgEl.textContent = '等待超时';
+        boxEl.style.display = '';
+      }
+
+      function poll() {
+        fetch('/gh_ost/rebuild/pending_status/?since=' + encodeURIComponent(SINCE), {
+          credentials: 'same-origin',
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (j && j.ok && j.task_id) {
+              msgEl.textContent = '已创建 task #' + j.task_id + '，正在跳转到进度页…';
+              detailEl.textContent = j.target_table || '';
+              location.replace('/gh_ost/rebuild/progress/' + j.task_id + '/');
+              return;
+            }
+            tries += 1;
+            if (tries >= MAX) { giveUp(); return; }
+            setTimeout(poll, 1500);
+          })
+          .catch(function () {
+            tries += 1;
+            if (tries >= MAX) { giveUp(); return; }
+            setTimeout(poll, 2000);
+          });
+      }
+
+      setTimeout(poll, 600);
+    })();
+  </script>
+</body>
+</html>

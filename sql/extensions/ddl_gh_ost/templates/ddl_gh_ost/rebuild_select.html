@@ -191,6 +191,9 @@
         <i class="fa fa-play"></i> 开始回收
       </button>
     </div>
+    {# CUSTOM-MODIFIED: 2026-12-15 提交结果面板 (进度页新标签页打开后, 本页留结果) @ mavis #}
+    {# 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md #}
+    <div id="submit-result" class="rebuild-alert info" style="display: none; margin-top: 12px;"></div>
   </div>
 
 </div>
@@ -440,7 +443,68 @@
     updateSelectedCount();
   });
 
+  // ====== 新标签页助手 (进度页用新标签页打开) ======
+  // CUSTOM-MODIFIED: 2026-12-15 @ mavis
+  // 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md
+  //
+  // ⚠ 浏览器只允许在**用户手势的同步上下文**里 window.open —— 提交是异步 fetch,
+  //   等 fetch 回来再 open 会被弹窗拦截器吞掉 (点了没反应)。
+  //   所以: 点按钮时**先同步**开一个占位页, 提交拿到 task_id 后再处理。
+  //
+  // ⚠ 占位页必须是**同源**的, 而且**不能依赖 window.open 的返回值**:
+  //   134 dev 浏览器实测 (Electron 内置浏览器): window.open 返回 null ——
+  //   标签页被宿主开出来了, 但页面拿不到那个窗口的句柄, 事后改它的 location 改不动。
+  //   => 占位页自己轮询找到新 task 再跳进度页 (与宿主无关);
+  //      下面的 progressWin.location 只是 Chrome 里的「快路径」。
+  function openProgressPlaceholder() {
+    var w = null;
+    try {
+      w = window.open('/gh_ost/rebuild/progress/pending/', '_blank');
+    } catch (e) {
+      w = null;
+    }
+    return w;
+  }
+
+  function closeProgressPlaceholder(w) {
+    try { if (w && !w.closed) w.close(); } catch (e) { /* ignore */ }
+  }
+
+  // ====== 本次提交结果面板 (当前页, 不跳走) ======
+  // CUSTOM-MODIFIED: 2026-12-15 @ mavis
+  // 一次勾 N 张表 -> N 个 task, 每个都给独立进度入口 (新标签页)
+  function renderSubmitResult(results) {
+    var box = document.getElementById('submit-result');
+    if (!box) return;
+    var html = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:12px;">' +
+      '<b>本次提交结果</b>' +
+      '<a href="/gh_ost/admin_list/?task_type=rebuild" target="_blank" ' +
+      'style="font-size:12px;color:#409EFF;text-decoration:none;white-space:nowrap;">查看全部碎片回收任务 →</a>' +
+      '</div>';
+    html += '<table style="width:100%;border-collapse:collapse;font-size:12px;">';
+    results.forEach(function (r) {
+      if (r.ok) {
+        html += '<tr><td style="padding:4px 6px;color:#67C23A;">✓ ' + r.key + '</td>' +
+          '<td style="padding:4px 6px;">task #' + r.task_id + '</td>' +
+          '<td style="padding:4px 6px;text-align:right;white-space:nowrap;">' +
+          '<a href="/gh_ost/rebuild/progress/' + r.task_id + '/" target="_blank" ' +
+          'style="color:#409EFF;text-decoration:none;">查看进度 ↗</a></td></tr>';
+      } else {
+        html += '<tr><td style="padding:4px 6px;color:#F56C6C;">✗ ' + r.key + '</td>' +
+          '<td colspan="2" style="padding:4px 6px;color:#F56C6C;">' + r.error + '</td></tr>';
+      }
+    });
+    html += '</table>';
+    html += '<div style="margin-top:8px;font-size:12px;color:#909399;">' +
+      '进度页已在新标签页打开（会自动从「正在提交」跳到进度页）；' +
+      '若没自动跳过去，点上面的「查看进度 ↗」即可。</div>';
+    box.innerHTML = html;
+    box.style.display = '';
+  }
+
   // ====== 步骤 3: 开始 rebuild ======
+  // CUSTOM-MODIFIED: 2026-12-15 进度页改新标签页打开, 当前页不跳转 @ mavis
+  // 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md
   document.getElementById('btn-start-rebuild').addEventListener('click', function () {
     if (state.selected.size === 0) return;
     if (!confirm('即将触发 ' + state.selected.size + ' 张表的 gh-ost rebuild，确认？')) return;
@@ -449,6 +513,9 @@
     btn.disabled = true;
     btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> 提交中...';
     setStep(3);
+
+    // ★ 先同步开空白标签页占位 (必须在用户手势里, 见 openProgressPlaceholder 注释)
+    var progressWin = openProgressPlaceholder();
 
     // 串行触发: 每张表一个 POST, 任一失败就停
     var keys = Array.from(state.selected);
@@ -463,15 +530,31 @@
           msg += (r.ok ? '✓' : '✗') + ' ' + r.key + (r.ok ? ' → task #' + r.task_id : ' → ' + r.error) + '\n';
         });
         alert(msg);
-        if (okCount > 0) {
-          // 跳进度页看第一个成功的 task
-          var firstOk = results.find(function (r) { return r.ok; });
-          if (firstOk) {
-            window.location.href = '/gh_ost/rebuild/progress/' + firstOk.task_id + '/';
-            return;
+        var firstOk = results.find(function (r) { return r.ok; });
+        if (firstOk) {
+          var url = '/gh_ost/rebuild/progress/' + firstOk.task_id + '/';
+          // ★ 快路径 (Chrome): 直接把新标签页改指到进度页。
+          //   拿不到句柄 (部分宿主 window.open 返回 null) 也不影响 ——
+          //   占位页会自己轮询到新 task 后跳过去。
+          if (progressWin && !progressWin.closed) {
+            try {
+              progressWin.location = url;
+            } catch (e) { /* 拿不到句柄就走占位页自跳 */ }
           }
+          // 当前页留结果面板 (多表时能逐个点开)
+          renderSubmitResult(results);
+          // 成功的表取消勾选 (防重复触发), 失败的保留勾选 (方便重试)
+          results.forEach(function (r) {
+            if (r.ok) state.selected.delete(r.key);
+          });
+          renderTables();
+          updateSelectedCount();
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa fa-play"></i> 开始回收';
+          return;
         }
-        // 全失败, 留本页
+        // 全失败, 关掉空白页留本页
+        closeProgressPlaceholder(progressWin);
         btn.disabled = false;
         btn.innerHTML = '<i class="fa fa-play"></i> 开始回收';
       } else {

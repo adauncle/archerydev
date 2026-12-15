@@ -226,9 +226,17 @@
           <td class="gh-ost-muted" style="font-size:12px;">{{ t.finished_at|date:"Y-m-d H:i:s"|default:"—" }}</td>
           <td>
             <div class="gh-ost-actions">
-              {% if t.workflow %}
+              {# CUSTOM-MODIFIED: 2026-12-15 回收任务补「查看进度」入口 @ mavis #}
+              {# 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md #}
+              {# 根因: 原来整块包在 {% if t.workflow %} 里, 而**回收 task 的 workflow 是 #}
+              {#   NULL** (DBA 手动触发不挂工单) -> 回收任务在列表里操作列全是「—」, #}
+              {#   连模板里写好的 rebuild 分支都走不到。改成三分支: rebuild 单独出 #}
+              {#   「查看进度」按钮 (走 rebuild 进度页, 新标签页)。 #}
+              {% if t.task_type == "rebuild" %}
+                <a class="gh-ost-act-btn view mini" href="/gh_ost/rebuild/progress/{{ t.id }}/" target="_blank" title="查看进度"><i class="fa fa-eye"></i></a>
+              {% elif t.workflow %}
                 {# view 按钮所有有 view_ddlghosttask perm 的用户都可见 (RD 也能看自己 task 进度) #}
-                <a class="gh-ost-act-btn view mini" href="{% if t.task_type == 'rebuild' %}/gh_ost/rebuild/progress/{{ t.id }}/{% else %}/gh_ost/progress/{{ t.workflow.id }}/{% endif %}" target="_blank" title="查看进度"><i class="fa fa-eye"></i></a>
+                <a class="gh-ost-act-btn view mini" href="/gh_ost/progress/{{ t.workflow.id }}/" target="_blank" title="查看进度"><i class="fa fa-eye"></i></a>
                 {# CUSTOM-MODIFIED: cancel / retry / rollback 按钮只 DBA 真运维可见 @ 2026-08-13 @ mavis #}
                 {# CUSTOM-MODIFIED: D38 续 5 9/9: 审批人组 (lisp) 只能看全量不能操作, 这里改用 can_operate 判定 #}
                 {# 关联: docs/changelogs/2026-08-13_gh-ost-action-endpoint-perm.md #}

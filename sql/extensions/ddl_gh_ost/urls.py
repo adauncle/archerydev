@@ -45,6 +45,13 @@ urlpatterns = [
     path("rebuild/start/", views.rebuild_start, name="rebuild_start"),
     path("rebuild/status/<int:task_id>/", views.rebuild_status, name="rebuild_status"),
     path("rebuild/progress/<int:task_id>/", views.rebuild_progress_page, name="rebuild_progress"),
+    ## CUSTOM-MODIFIED: 2026-12-15 加进度页占位页 + 轮询端点 @ mavis
+    ## 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md
+    ## 业务: 选表页点「开始回收」时 task_id 还没拿到, 先开这个同源占位页 (新标签页),
+    ##   占位页自己轮询到新 task 后再跳到真进度页 —— 不依赖 window.open 的返回值,
+    ##   在 Electron 内置浏览器这种 window.open 返回 null 的宿主里也能跑通。
+    path("rebuild/progress/pending/", views.rebuild_progress_pending, name="rebuild_progress_pending"),
+    path("rebuild/pending_status/", views.rebuild_pending_status, name="rebuild_pending_status"),
     # gh-ost 任务管理列表页 (DBA 运维入口) @ 2026-08-12
     path("admin_list/", views.admin_list, name="admin_list"),
     # v0.3.x 字段 diff 检测 @ 2026-08-12
