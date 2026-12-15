@@ -190,3 +190,70 @@ ALTER TABLE `ods_accard_enterprise_price_discount_item_df`
   不再撞「已存在」；
 - 同源工单 wf#5218 的第 3、4、5 条语句是 `MODIFY COLUMN remark varchar(2048)` ——
   类型变更在 Doris 侧不做（该层只同步 ADD COLUMN 与注释），属既有口径，不在本次范围。
+
+## 9. 110 prod 上线记录
+
+> 授权：产品负责人当轮在选项里明确选了「做，作为独立改动（含发布）」。
+> 目标：`/dbdata/archery_v114_c9236a0`（v1.14.0 + 6 MR patch，Django 4.2.30，MySQL 5.7.44）。
+> 服务：`archery-v114-gunicorn.service`（9123）/ `archery-v114-qcluster.service`。
+
+### 9.1 发布前体检
+
+线上 `sync_trigger.py` 的 md5 = `81a50748cfda27797a5bd01145ef86b4`
+= 同日发布的「AFTER 引用检测」版 ⇒ 线上没有本仓库之外的独有改动，
+**整文件覆盖完全等价于只落本次修复**。
+
+### 9.2 备份锚点
+
+`/dbdata/archery_v114_c9236a0/_bak_doris_add_existing_20261215/sql/extensions/ddl_sync/services/sync_trigger.py`
+（md5 `81a50748cfda27797a5bd01145ef86b4`；回滚 = 拷回原位 + 重启两个服务）。
+
+### 9.3 推送与校验
+
+- 1 个文件 scp 推送，**双向 md5 MATCH**：发布前 `81a50748…` → 发布后 `fa95c801…`
+- 属主还原 `archery:archery`，权限 664（与原文件一致）
+- `py_compile` 通过
+
+### 9.4 重启与发布后核验
+
+- `archery-v114-gunicorn` **20:25:07** 重启 → active；`archery-v114-qcluster` **20:25:07** 重启 → active
+  —— 一并重启的原因：`sync_trigger.py` 里注册了 `post_save` 信号监听器
+  （`workflow_passed` -> 触发跨库同步），qcluster 进程也持有这份模块，
+  两个进程必须跑同一份代码
+- journal：过滤掉 gunicorn 正常关停日志（`Worker ... was sent SIGTERM!`）后**0 报错**；
+  qcluster 同样 0 报错
+- 发布后 md5 复查 = `fa95c801…`（一致）
+- 公网 `prodarchery.ahggwl.com:9123`：`/` / `/ddl_sync/` / `/gh_ost/admin_list/` 全部 302
+
+### 9.5 重启前只读干跑（零写库）
+
+用**生产原语句** + **真实 Doris 目标表结构**（`SHOW COLUMNS` + `information_schema`）
+过 110 prod 上的翻译层：
+
+| 输入 | 结果 |
+|---|---|
+| 生产语句 1（`pricing_price_discount_item`，纯 ADD COLUMN 三列） | **不生成任何语句** ⇒ 幂等空跑；三列都已在目标表 ✅ |
+| 生产语句 2（`enterprise_price_discount_item`，MODIFY+ADD 混合） | **不生成任何语句** ⇒ 幂等空跑；`equity_servicefee_id` 已在目标表 ✅ |
+| 目标表**没有**的新列 | 照旧生成 `ADD COLUMN` ✅ |
+| 写库 | **0 次 INSERT/UPDATE/DELETE**（全程 SELECT + 纯函数翻译） |
+
+⇒ **重新触发 wf#5218 的同步现在是安全的**：全部列都已存在 ⇒ 空跑 ⇒ 不产生任何 Doris 变更。
+
+### 9.6 顺带暴露的一处存量漂移（已留痕，未自动改）
+
+干跑里 `pricing` 目标表 `ods_accard_pricing_price_discount_item_df` 的
+`service_fee_discount` 类型是 **`varchar(512)`**，而翻译层按 2026-11-27 决策会放大成
+`varchar(65533)` ⇒ 判定为「类型不一致」⇒ 跳过 + 留痕。
+
+- 成因：这列是**老翻译层**（放大规则还没生效时）落的，宽度停在 512；
+- 影响：Doris 的 `VARCHAR(M)` 是**字节数**，MySQL 的 `varchar(512)` 是字符数
+  （utf8mb4 最多 2048 字节）⇒ 该列存在**截断风险**；
+- `enterprise` 目标表的那一列已经是 `varchar(65533)` ✅（不受影响）；
+- 本次**不自动改**（对已有列做类型变更的风险大于收益），已在镜像工单的审计里留痕，
+  需 DBA 评估后手工处理。
+
+### 9.7 未做的事（按红线）
+
+- 110 prod **不真跑镜像同步**（110 只 dry-run 留证据），真实业务库不碰；
+- 未触发任何工单 / 审计写入，未改镜像工单 #5275 的任何数据；
+- 未对任何 Doris 已有列做类型变更。
