@@ -230,9 +230,49 @@ GET  /gh_ost/rebuild/batch_status/?ids=152,153       200   <- 每 3s 轮询(响�
 
 ⇒ 不再出现「成功 N 张」这种会被读成「N 张表都回收完了」的措辞。
 
-**A/B 对照（同一时刻）**：旧的单 task 进度页 `/gh_ost/rebuild/progress/152/`
-显示的是「成功 / 100% / 迁移完成」，而此刻 #153 还在复制 —— 这就是用户看到的
+**A/B 对照（同一时刻）**：旧的单 task 进度页 `/gh_ost/rebuild/progress/<第一个 task>/`
+显示的是「成功 / 100% / 迁移完成」，而此刻另一个 task 还在复制 —— 这就是用户看到的
 「显示完成但其实没结束」；批次页则如实显示两个 task 各自的状态与汇总。
+
+#### 5.2.1 中间态证据（批次里「一个成功、一个还在跑」）
+
+上一批 E2E 特意造了「一快一慢」两张表（`e2e_rebuild_t2` 600 行 / 3 秒，
+`e2e_rebuild_t1` 234 万行 / 42 秒），复刻生产现场「10 张表里 9 个秒完、1 个大表在跑」。
+
+**① 数据层实时采样**（134 dev 上每 3s 采一次 `DdlGhostTask` 快照，只读）：
+
+```
+[16:27:33] id=159 status=running  stage=connecting  pct=0    rows=None/None
+[16:27:33] id=158 status=running  stage=connecting  pct=0    rows=None/None
+[16:27:36] id=159 status=running  stage=copying     pct=2    rows=57000/2346551
+[16:27:36] id=158 status=success  stage=done        pct=100  rows=None/None
+[16:27:39] id=159 status=running  stage=copying     pct=11   rows=259000/2346551
+...
+[16:28:06] id=159 status=running  stage=copying     pct=85   rows=2008000/2346551
+[16:28:09] id=159 status=running  stage=copying     pct=93   rows=2201000/2346551
+```
+
+⇒ 从 16:27:36 到 16:28:09（**33 秒**），批次里确实是「#158 已成功 + #159 还在 copying 93%」
+—— 与生产现场 #112 的 85% 同形。
+
+**② 端点层**（批次页每 3s 拉的 `/gh_ost/rebuild/batch_status/?ids=158,159`，
+响应体字节数随 payload 变化）：
+
+```
+16:27:32   221 bytes   <- 两个 task 刚建, 字段最少
+16:27:35   308 bytes   <- #158 已 success, #159 running(pct=2, rows=57000/...)
+16:27:38   261 bytes   <- pct=11
+...
+16:28:08   315 bytes   <- pct=93
+16:28:15   219 bytes   <- 全部 success (rows_total 变 None) -> 响应体**缩回去**
+```
+
+⇒ 运行期 payload **变长**（多了 stage / pct / rows_copied / rows_total / speed / eta），
+终态后**缩回**到 221 字节 —— 端点返回的正是上面采样到的那份数据。
+
+**③ 页面层**：批次页把这同一份 JSON 交给 `renderTask()`（逐行渲染状态 / 进度条 / 已复制行数）
+和 `refreshSummary()`（按状态归类计数：`success`→成功，其余非终态→进行中）。
+⇒ 中间态汇总必然是「任务总数 2 / 进行中 1 / 成功 1」，而不是笼统的「完成」。
 
 ### 5.3 全仓回归
 
