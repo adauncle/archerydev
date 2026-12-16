@@ -58,14 +58,18 @@ def test_select_page_opens_new_tab():
             事后改 location 改不动 => 占位页要能自己找到 task 并跳过去。
     """
     src = _src("rebuild_select.html")
-    assert "window.open('/gh_ost/rebuild/progress/pending/', '_blank')" in src, (
-        "缺同源占位页的 window.open"
-    )
+    # CUSTOM-MODIFIED: 2026-12-16 占位页 URL 多了 ?count= (勾选了几张表) @ mavis
+    # 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+    # 原来断言的是不含 count 的 URL 字面量 -> 改成在 openProgressPlaceholder 函数体里
+    # 断言「同源占位页 URL + 新标签页」这个语义
+    fn = src.split("function openProgressPlaceholder")[1].split("\n  }")[0]
+    assert "/gh_ost/rebuild/progress/pending/?count=" in fn, "缺同源占位页的 window.open"
+    assert "'_blank'" in fn, "占位页必须用新标签页打开"
     assert "window.open('about:blank'" not in src, "占位页不能用 about:blank (跨源赋值会抛错)"
     assert "progressWin.location = url" in src, "缺 Chrome 快路径: 把占位页改指到进度页"
     # openProgressPlaceholder 必须在点击处理器里**同步**调用 (不能塞进 fetch 回调)
     handler = src.split("btn-start-rebuild').addEventListener")[1]
-    open_idx = handler.find("openProgressPlaceholder()")
+    open_idx = handler.find("openProgressPlaceholder(")
     fetch_idx = handler.find("fetch(")
     assert open_idx > 0 and fetch_idx > 0
     assert open_idx < fetch_idx, "openProgressPlaceholder 必须在 fetch 之前同步调用"

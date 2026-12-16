@@ -43,6 +43,7 @@ from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.clickjacking import xframe_options_exempt
+from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from sql.models import Instance, SqlWorkflow, SqlWorkflowContent
@@ -1687,8 +1688,15 @@ def rebuild_progress_pending(request: HttpRequest) -> HttpResponse:
     # 回看 10s: 占位页的渲染可能比 task 创建晚 (浏览器加载延迟), 留足余量,
     # 同时避免把「上一次触发」的旧 task 当成本次。
     since = timezone.now() - timedelta(seconds=10)
+    ## CUSTOM-MODIFIED: 2026-12-16 @ mavis
+    ## 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+    ## count = 本次勾选了几张表 (点按钮时选表页就知道) -> 占位页据此决定
+    ##   跳「单 task 进度页」还是「批次进度页」。
+    raw_count = (request.GET.get("count") or "").strip()
+    count = int(raw_count) if raw_count.isdigit() else 0
     return render(request, "ddl_gh_ost/progress_rebuild_pending.html", {
         "since": since.isoformat(),
+        "count": count,
     })
 
 
@@ -1731,20 +1739,129 @@ def rebuild_pending_status(request: HttpRequest) -> JsonResponse:
 
     qs = DdlGhostTask.objects.filter(task_type="rebuild", created_at__gte=since)
     # 优先本人提交的; 本人没有就退回全量 (兼容 created_by 为空的老数据)
-    task = (
-        qs.filter(created_by=request.user.username).order_by("-id").first()
-        or qs.order_by("-id").first()
-    )
-    if task is None:
+    ## CUSTOM-MODIFIED: 2026-12-16 @ mavis
+    ## 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+    ## ★ 原来只返回**一个** task (order_by("-id").first()) -> 批量提交时, 占位页只跟踪
+    ##   批次里**最早创建**的那个 (往往是小表, 几秒就完成) -> 页面上写「100% 成功」,
+    ##   而批次里真正耗时的大表还在跑。
+    ##   生产现场 (2026-12-16): 一次勾 10 张表 -> #104 (221 行) 已成功,
+    ##   #112 (954 万行) 还在 copying 85%, 而新标签页停在 #104 的「成功」上。
+    ## 现在返回**整批** ids -> 占位页/批次页拿得到全部。
+    tasks = list(qs.filter(created_by=request.user.username).order_by("id"))
+    if not tasks:
+        tasks = list(qs.order_by("id"))
+    if not tasks:
         return JsonResponse({"ok": True, "pending": True})
+    latest = tasks[-1]
     return JsonResponse({
         "ok": True,
         "pending": False,
-        "task_id": task.id,
-        "status": task.status,
-        "target_table": task.target_table,
+        "task_id": latest.id,
+        "task_ids": [t.id for t in tasks],
+        "count": len(tasks),
+        "status": latest.status,
+        "target_table": latest.target_table,
     })
 
+
+@login_required
+@require_GET
+def rebuild_batch_status(request: HttpRequest) -> JsonResponse:
+    """批量进度查询 —— 一次拿 N 个碎片回收 task 的状态。
+
+    ## CUSTOM-MODIFIED: 2026-12-16 @ mavis
+    ## 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+    ##
+    ## 为什么单独开一个端点: 批次进度页每 3s 要刷新 N 个 task 的状态,
+    ##   逐个打 /status/<id>/ 就是 N 个请求 -> 这里**一次请求**返回全部。
+    ##
+    ## 入参:
+    ##     GET /gh_ost/rebuild/batch_status/?ids=104,105,106
+    ##
+    ## 可见性: 与任务管理页同一口径 —— 非 DBA 只能看**自己提交**的 task。
+    """
+    if not request.user.has_perm("ddl_gh_ost.view_ddlghosttask_rebuild"):
+        return JsonResponse(
+            {
+                "ok": False,
+                "error": (
+                    "您没有查看 gh-ost 任务进度的权限, 请联系 DBA 在 admin 后台 "
+                    "/admin/auth/group/ 权限组中分配 'Can view gh-ost 碎片回收'。"
+                ),
+            },
+            status=403,
+        )
+    ids = []
+    for part in (request.GET.get("ids") or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            ids.append(int(part))
+    ids = ids[:100]
+    if not ids:
+        return JsonResponse({"ok": True, "tasks": []})
+    qs = DdlGhostTask.objects.filter(task_type="rebuild", id__in=ids)
+    if not _is_admin_or_dba(request.user):
+        qs = qs.filter(created_by=request.user.username)
+    found = {t.id: t for t in qs}
+    tasks = []
+    for tid in ids:
+        t = found.get(tid)
+        if t is None:
+            tasks.append({"id": tid, "status": "missing", "pct": 0})
+            continue
+        tasks.append({
+            "id": t.id,
+            "target_table": t.target_table,
+            "status": t.status,
+            "status_display": t.get_status_display(),
+            "current_stage": t.current_stage,
+            "pct": t.progress_pct,
+            "rows_copied": t.progress_rows_copied,
+            "rows_total": t.progress_rows_total,
+            "speed": t.progress_speed_rows_per_sec,
+            "eta_seconds": t.progress_eta_seconds,
+            "error_message": t.error_message,
+        })
+    return JsonResponse({"ok": True, "tasks": tasks})
+
+
+@login_required
+@require_GET
+def rebuild_progress_batch(request: HttpRequest) -> HttpResponse:
+    """碎片回收**批次**进度页 —— 一次提交 N 张表时看整批。
+
+    ## CUSTOM-MODIFIED: 2026-12-16 @ mavis
+    ## 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+    ##
+    ## 生产现场 (2026-12-16): 一次勾 10 张表, 新标签页跳到 #104 的进度页显示
+    ## 「100% 成功 / 迁移完成」, 而 #112 (954 万行) 还在 copying 85% ——
+    ## 页面上完全看不出「这只是 10 个里的第 1 个」。批次页把整批列出来并给汇总。
+    ##
+    ## 入参:
+    ##     GET /gh_ost/rebuild/progress/batch/?ids=104,105,...&since=<ISO>&count=10
+    ##   ids   —— 已知 task id (逗号分隔)
+    ##   since —— 批次起点 (ISO8601), 用来**追加**还没创建出来的 task
+    ##   count —— 期望的 task 数 (勾了几张表)
+    """
+    if not request.user.has_perm("ddl_gh_ost.view_ddlghosttask_rebuild"):
+        raise PermissionDenied(
+            "您没有查看 gh-ost 任务进度的权限, 请联系 DBA 在 admin 后台 "
+            "/admin/auth/group/ 权限组中分配 'Can view gh-ost 碎片回收'。"
+        )
+    ids = []
+    for part in (request.GET.get("ids") or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            ids.append(int(part))
+    ids = ids[:100]
+    since = (request.GET.get("since") or "").strip()
+    raw_count = (request.GET.get("count") or "").strip()
+    count = int(raw_count) if raw_count.isdigit() else 0
+    return render(request, "ddl_gh_ost/progress_rebuild_batch.html", {
+        "ids": ids,
+        "since": since,
+        "count": count,
+    })
 
 @login_required
 @require_GET
@@ -1980,6 +2097,7 @@ def _can_operate_gh_ost(user) -> bool:
 #   4. 拿到 task_id → 跳 /gh_ost/rebuild/progress/<task_id>/ 看 polling
 # ===========================================================================
 
+@ensure_csrf_cookie
 @login_required
 @require_GET
 def rebuild_select_page(request: HttpRequest) -> HttpResponse:
@@ -1987,6 +2105,17 @@ def rebuild_select_page(request: HttpRequest) -> HttpResponse:
 
     URL: GET /gh_ost/rebuild/select/
 
+    ## CUSTOM-MODIFIED: 2026-12-16 @ mavis
+    ## 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-select-csrf-cookie.md
+    ##
+    ## ★ 本页的 JS 用 `getCookie('csrftoken')` 当 X-CSRFToken 提交 rebuild/start/,
+    ##   但**本页自己从不种 csrftoken cookie** (base.html / 本模板都没有
+    ##   {% csrf_token %}, 响应头里也没有 Set-Cookie: csrftoken)。
+    ##   => 依赖用户碰巧访问过别的带 csrf_token 表单的页面 (登录页 / SQL 审核页)。
+    ##   => 新会话 / 清过 cookie 的浏览器直接打开本页提交 -> Django 403
+    ##      "CSRF cookie not set" -> 前端只显示「网络错误: Unexpected token '<'」。
+    ##   加 @ensure_csrf_cookie 让本页自己种下 cookie, 不再靠运气。
+    
     权限 (8/25 16:09 用户拍板改 perm 守卫, 跟 admin_list 一致):
         需 ``ddl_gh_ost.view_ddlghosttask`` perm (Django admin 自动注册的标准 perm)。
         superuser 自动通过。DBA 在 admin 后台 ``/admin/auth/group/`` 给目标组

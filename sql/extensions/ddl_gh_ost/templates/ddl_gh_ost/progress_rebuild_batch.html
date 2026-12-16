@@ -1,0 +1,287 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>碎片回收 · 批次进度</title>
+  <style>
+    :root {
+      --good: #67C23A;
+      --warn: #E6A23C;
+      --danger: #F56C6C;
+      --info: #409EFF;
+      --gray: #909399;
+      --ink: #303133;
+      --ink-mid: #606266;
+      --ink-soft: #909399;
+      --bg: #f5f7fa;
+      --card: #ffffff;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--ink);
+      margin: 0; padding: 24px; line-height: 1.6;
+    }
+    .container { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    .sub { color: var(--ink-soft); font-size: 13px; margin-bottom: 20px; }
+    .card {
+      background: var(--card); border-radius: 8px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+      padding: 20px; margin-bottom: 16px;
+    }
+    .summary { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 16px; }
+    .summary > div { flex: 1 1 120px; }
+    .label {
+      color: var(--ink-soft); font-size: 12px;
+      text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    .val { font-size: 22px; font-weight: 600; margin-top: 4px; }
+    .unit { color: var(--ink-soft); font-size: 12px; font-weight: 400; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left; font-weight: 500; color: var(--ink-soft);
+      font-size: 12px; padding: 8px 10px; border-bottom: 1px solid #ebeef5;
+      white-space: nowrap;
+    }
+    td { padding: 10px; border-bottom: 1px solid #f2f6fc; vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    .tbl-name { font-family: Menlo, Consolas, monospace; font-size: 12px; }
+    .bar {
+      height: 6px; background: #ebeef5; border-radius: 3px;
+      overflow: hidden; margin: 4px 0; min-width: 120px;
+    }
+    .bar > i { display: block; height: 100%; background: var(--info); transition: width 0.5s ease; }
+    .bar > i.success { background: var(--good); }
+    .bar > i.failed { background: var(--danger); }
+    .bar > i.rolled_back, .bar > i.cancelled { background: var(--gray); }
+    .bar > i.precheck_failed { background: var(--danger); }
+    .st { white-space: nowrap; font-weight: 500; }
+    .st.success { color: var(--good); }
+    .st.failed, .st.precheck_failed { color: var(--danger); }
+    .st.running, .st.cut_over, .st.queued { color: var(--warn); }
+    .st.pending, .st.cancelled, .st.rolled_back, .st.missing { color: var(--gray); }
+    .rows { color: var(--ink-soft); font-size: 12px; white-space: nowrap; }
+    .stage { color: var(--ink-soft); font-size: 12px; }
+    .btn {
+      display: inline-block; padding: 8px 18px; border-radius: 4px;
+      font-size: 14px; font-weight: 500; text-decoration: none;
+    }
+    .btn-primary { background: var(--info); color: #fff; }
+    .btn-default { background: #fff; color: var(--ink-mid); border: 1px solid #dcdfe6; }
+    .actions { display: flex; gap: 10px; margin-top: 16px; }
+    .empty { text-align: center; color: var(--ink-soft); padding: 32px; }
+    .note { color: var(--ink-soft); font-size: 12px; margin-top: 10px; }
+    a { color: var(--info); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>碎片回收 · 批次进度</h1>
+    <div class="sub">
+      本次共 <b id="expected">{{ count|default:0 }}</b> 张表 · 3s 刷新
+      <span id="liveHint" style="color:var(--info);"></span>
+    </div>
+
+    <div class="card">
+      <div class="summary">
+        <div>
+          <div class="label">任务总数</div>
+          <div class="val" id="sumTotal">0</div>
+        </div>
+        <div>
+          <div class="label">进行中</div>
+          <div class="val" id="sumRunning" style="color:var(--warn);">0</div>
+        </div>
+        <div>
+          <div class="label">成功</div>
+          <div class="val" id="sumSuccess" style="color:var(--good);">0</div>
+        </div>
+        <div>
+          <div class="label">失败 / 回滚</div>
+          <div class="val" id="sumFailed" style="color:var(--danger);">0</div>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>目标表</th>
+            <th>状态</th>
+            <th>进度</th>
+            <th>已复制 / 总行</th>
+            <th>阶段</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          {% for tid in ids %}
+            <tr data-task="{{ tid }}">
+              <td>#{{ tid }}</td>
+              <td class="tbl-name" data-col="table">—</td>
+              <td><span class="st" data-col="status">—</span></td>
+              <td>
+                <div class="bar"><i data-col="bar" style="width:0%;"></i></div>
+                <span class="rows" data-col="pct">0%</span>
+              </td>
+              <td class="rows" data-col="rows">—</td>
+              <td class="stage" data-col="stage">—</td>
+              <td><a href="/gh_ost/rebuild/progress/{{ tid }}/" target="_blank">详情 ↗</a></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      {% if not ids %}
+        <div class="empty">没有已知的任务 id —— 请回到选表页重新提交，或查看
+          <a href="/gh_ost/admin_list/?task_type=rebuild" target="_blank">碎片回收任务列表</a>。</div>
+      {% endif %}
+
+      <div class="actions">
+        <a class="btn btn-primary" href="/gh_ost/admin_list/?task_type=rebuild" target="_blank">
+          查看碎片回收任务列表
+        </a>
+        <a class="btn btn-default" href="/gh_ost/rebuild/select/">回到碎片回收选表页</a>
+      </div>
+      <div class="note">
+        取消 / 重试 / 回滚仍在「碎片回收任务列表」里操作。
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // CUSTOM-MODIFIED: 2026-12-16 @ mavis
+    // 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+    //
+    // 一次勾 N 张表 -> N 个 task。原来的新标签页只跟踪**一个** task
+    // (批次里最早创建的那个, 往往是小表几秒就完成) -> 页面上写「100% 成功」,
+    // 而批次里真正耗时的大表还在跑 (生产: #104 221 行已成功, #112 954 万行还在 85%)。
+    // 这里把**整批**列出来, 并持续追加还没创建出来的 task。
+    (function () {
+      // ★ 必须是**数组字面量**: 下面要用 IDS.length / IDS.join(',') / IDS.indexOf / IDS.push
+      //   写成 {{ ids|join:"," }} (没有方括号) 会渲染成 `var IDS = 146,147;` ->
+      //   JS 语法错误 SyntaxError: Unexpected number -> **整个脚本不执行**
+      //   (页面只剩骨架, 汇总全是 0, 状态列全是「—」)。2026-12-16 134 dev 真浏览器实测。
+      var IDS = [{{ ids|join:"," }}];
+      var SINCE = '{{ since|escapejs }}';
+      var EXPECTED = {{ count|default:0 }};
+      var FINAL = ['success', 'failed', 'cancelled', 'rolled_back', 'precheck_failed'];
+      var rowsEl = document.getElementById('rows');
+      var hintEl = document.getElementById('liveHint');
+      var stopped = false;
+
+      function esc(s) {
+        return String(s === null || s === undefined ? '' : s)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+
+      function rowFor(id) {
+        return rowsEl.querySelector('tr[data-task="' + id + '"]');
+      }
+
+      function ensureRow(id) {
+        var tr = rowFor(id);
+        if (tr) return tr;
+        tr = document.createElement('tr');
+        tr.setAttribute('data-task', id);
+        tr.innerHTML =
+          '<td>#' + id + '</td>' +
+          '<td class="tbl-name" data-col="table">—</td>' +
+          '<td><span class="st" data-col="status">—</span></td>' +
+          '<td><div class="bar"><i data-col="bar" style="width:0%;"></i></div>' +
+          '<span class="rows" data-col="pct">0%</span></td>' +
+          '<td class="rows" data-col="rows">—</td>' +
+          '<td class="stage" data-col="stage">—</td>' +
+          '<td><a href="/gh_ost/rebuild/progress/' + id + '/" target="_blank">详情 ↗</a></td>';
+        rowsEl.appendChild(tr);
+        return tr;
+      }
+
+      function renderTask(t) {
+        var tr = ensureRow(t.id);
+        var st = tr.querySelector('[data-col="status"]');
+        st.textContent = t.status_display || t.status || '—';
+        st.className = 'st ' + (t.status || '');
+        tr.querySelector('[data-col="table"]').textContent = t.target_table || '—';
+        var pct = Math.max(0, Math.min(100, t.pct || 0));
+        var bar = tr.querySelector('[data-col="bar"]');
+        bar.style.width = pct + '%';
+        bar.className = t.status || '';
+        tr.querySelector('[data-col="pct"]').textContent = pct + '%';
+        tr.querySelector('[data-col="rows"]').textContent =
+          (t.rows_total ? (t.rows_copied || 0) + ' / ' + t.rows_total : '—');
+        tr.querySelector('[data-col="stage"]').textContent = t.current_stage || '—';
+      }
+
+      function refreshSummary(list) {
+        var running = 0, ok = 0, bad = 0, active = 0;
+        list.forEach(function (t) {
+          var s = t.status;
+          if (FINAL.indexOf(s) >= 0) {
+            if (s === 'success') { ok++; } else { bad++; }
+          } else {
+            running++; active++;
+          }
+        });
+        document.getElementById('sumTotal').textContent = list.length;
+        document.getElementById('sumRunning').textContent = running;
+        document.getElementById('sumSuccess').textContent = ok;
+        document.getElementById('sumFailed').textContent = bad;
+        return active;
+      }
+
+      function pollStatus() {
+        if (!IDS.length) { pollGrow(); return; }
+        fetch('/gh_ost/rebuild/batch_status/?ids=' + IDS.join(','), {
+          credentials: 'same-origin',
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!j || !j.ok) { schedule(); return; }
+            var list = j.tasks || [];
+            list.forEach(renderTask);
+            var active = refreshSummary(list);
+            if (active === 0 && IDS.length >= EXPECTED) {
+              stopped = true;
+              hintEl.textContent = ' · 本批已全部结束';
+              return;
+            }
+            schedule();
+            pollGrow();
+          })
+          .catch(function () { schedule(); });
+      }
+
+      // 提交是**串行**的: 10 张表 = 10 个 POST, task 陆续创建 -> 批次页要能追加
+      function pollGrow() {
+        if (stopped) return;
+        if (EXPECTED && IDS.length >= EXPECTED) return;   // 齐了, 不用再找
+        if (!SINCE) return;
+        fetch('/gh_ost/rebuild/pending_status/?since=' + encodeURIComponent(SINCE), {
+          credentials: 'same-origin',
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!j || !j.ok || !j.task_ids) return;
+            var added = false;
+            j.task_ids.forEach(function (id) {
+              if (IDS.indexOf(id) < 0) { IDS.push(id); added = true; }
+            });
+            if (added) pollStatus();
+          })
+          .catch(function () { /* ignore */ });
+      }
+
+      function schedule() {
+        if (stopped) return;
+        setTimeout(pollStatus, 3000);
+      }
+
+      hintEl.textContent = ' · 轮询中';
+      setTimeout(pollStatus, 800);
+    })();
+  </script>
+</body>
+</html>

@@ -42,7 +42,7 @@
   <div class="container">
     <h1>碎片回收 · 正在提交</h1>
     <div class="sub">
-      本页已在<b>新标签页</b>打开，检测到新任务后会自动跳到碎片回收进度页。
+      本页已在<b>新标签页</b>打开，检测到新任务后会自动跳到碎片回收进度页{% if count and count > 1 %}（本批共 {{ count }} 张表，会跳到<b>批次进度页</b>，能看到整批的实时进度）{% endif %}。
     </div>
 
     <div class="card">
@@ -63,13 +63,21 @@
   </div>
 
   <script>
-    // CUSTOM-MODIFIED: 2026-12-15 @ mavis
-    // 关联: docs/changelogs/2026-12-15_gh-ost-rebuild-progress-new-tab.md
+    // CUSTOM-MODIFIED: 2026-12-16 批量走批次进度页 @ mavis
+    // 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
     //
     // 占位页自己轮询「刚建的」碎片回收 task, 找到就跳到真进度页 ——
     // 不依赖 opener 拿得到 window.open 的返回值 (部分宿主返回 null)。
+    //
+    // ★ COUNT = 本次勾选了几张表 (选表页点按钮时就知道):
+    //   COUNT > 1 -> 跳**批次**进度页 (整批 task + 汇总);
+    //               只跳单个 task 会让用户看到「批次里第一个(往往是小表)已完成」
+    //               -> 误以为整批都完成了 (生产: 10 张表, #104 221 行已成功,
+    //                  #112 954 万行还在 copying 85%)。
+    //   COUNT == 1 -> 跳单 task 进度页 (行为不变)。
     (function () {
       var SINCE = '{{ since|escapejs }}';
+      var COUNT = {{ count|default:0 }};
       var tries = 0;
       var MAX = 40;            // 40 * 1.5s = 60s 兜底
       var msgEl = document.getElementById('msg');
@@ -88,6 +96,16 @@
           .then(function (r) { return r.json(); })
           .then(function (j) {
             if (j && j.ok && j.task_id) {
+              var ids = j.task_ids && j.task_ids.length ? j.task_ids : [j.task_id];
+              if (COUNT > 1) {
+                msgEl.textContent = '已创建 ' + ids.length + ' 个任务，正在跳转到批次进度页…';
+                detailEl.textContent = '';
+                location.replace(
+                  '/gh_ost/rebuild/progress/batch/?ids=' + ids.join(',') +
+                  '&since=' + encodeURIComponent(SINCE) +
+                  '&count=' + COUNT);
+                return;
+              }
               msgEl.textContent = '已创建 task #' + j.task_id + '，正在跳转到进度页…';
               detailEl.textContent = j.target_table || '';
               location.replace('/gh_ost/rebuild/progress/' + j.task_id + '/');

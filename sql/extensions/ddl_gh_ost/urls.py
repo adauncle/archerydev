@@ -52,6 +52,14 @@ urlpatterns = [
     ##   在 Electron 内置浏览器这种 window.open 返回 null 的宿主里也能跑通。
     path("rebuild/progress/pending/", views.rebuild_progress_pending, name="rebuild_progress_pending"),
     path("rebuild/pending_status/", views.rebuild_pending_status, name="rebuild_pending_status"),
+    ## CUSTOM-MODIFIED: 2026-12-16 批次进度页 + 批量状态端点 @ mavis
+    ## 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+    ## 业务: 一次勾 N 张表时, 新标签页原来只跟踪**一个** task (批次里最早创建的那个,
+    ##   往往是小表几秒就完成) -> 页面上写「100% 成功」, 而其它 task 还在跑
+    ##   (生产: 10 张表, #104 221 行已成功, #112 954 万行还在 copying 85%)。
+    ##   批次页把整批列出来 + 汇总; batch_status 一次返回 N 个 task 的状态。
+    path("rebuild/progress/batch/", views.rebuild_progress_batch, name="rebuild_progress_batch"),
+    path("rebuild/batch_status/", views.rebuild_batch_status, name="rebuild_batch_status"),
     # gh-ost 任务管理列表页 (DBA 运维入口) @ 2026-08-12
     path("admin_list/", views.admin_list, name="admin_list"),
     # v0.3.x 字段 diff 检测 @ 2026-08-12

@@ -456,10 +456,15 @@
   //   标签页被宿主开出来了, 但页面拿不到那个窗口的句柄, 事后改它的 location 改不动。
   //   => 占位页自己轮询找到新 task 再跳进度页 (与宿主无关);
   //      下面的 progressWin.location 只是 Chrome 里的「快路径」。
-  function openProgressPlaceholder() {
+  //
+  // ★ count = 本次勾选了几张表 (点按钮时就知道) —— 占位页据此决定跳
+  //   「单 task 进度页」还是「批次进度页」。
+  //   CUSTOM-MODIFIED: 2026-12-16 @ mavis
+  //   关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+  function openProgressPlaceholder(count) {
     var w = null;
     try {
-      w = window.open('/gh_ost/rebuild/progress/pending/', '_blank');
+      w = window.open('/gh_ost/rebuild/progress/pending/?count=' + (count || 1), '_blank');
     } catch (e) {
       w = null;
     }
@@ -473,25 +478,73 @@
   // ====== 本次提交结果面板 (当前页, 不跳走) ======
   // CUSTOM-MODIFIED: 2026-12-15 @ mavis
   // 一次勾 N 张表 -> N 个 task, 每个都给独立进度入口 (新标签页)
+  // CUSTOM-MODIFIED: 2026-12-16 每行补实时状态 @ mavis
+  // 关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+  // 生产现场: 弹窗写「提交完成: 成功 10 张」被读成「10 张表都回收完成了」,
+  // 而实际有 task 还在跑 -> 面板要能直接看出谁在跑, 不能只有 task_id。
+  var FINAL_STATUS = ['success', 'failed', 'cancelled', 'rolled_back', 'precheck_failed'];
+
+  function renderTaskStatus(t) {
+    var color = '#909399';
+    if (t.status === 'success') { color = '#67C23A'; }
+    else if (t.status === 'running' || t.status === 'cut_over' || t.status === 'queued') { color = '#E6A23C'; }
+    else if (t.status === 'failed' || t.status === 'rolled_back' || t.status === 'precheck_failed') { color = '#F56C6C'; }
+    var pct = Math.max(0, Math.min(100, t.pct || 0));
+    var rows = t.rows_total ? (' ' + (t.rows_copied || 0) + '/' + t.rows_total) : '';
+    return '<span style="color:' + color + ';">' + (t.status_display || t.status || '—') +
+      (t.current_stage ? ' · ' + t.current_stage : '') + '</span>' +
+      '<div style="height:4px;background:#ebeef5;border-radius:2px;margin:3px 0;">' +
+      '<div style="height:4px;width:' + pct + '%;background:' + color + ';border-radius:2px;"></div></div>' +
+      '<span style="font-size:11px;color:#909399;">' + pct + '%' + rows + '</span>';
+  }
+
+  function startResultPolling(ids) {
+    if (!ids || !ids.length) return;
+    var timer = setInterval(function () {
+      fetch('/gh_ost/rebuild/batch_status/?ids=' + ids.join(','), {
+        credentials: 'same-origin',
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (!j || !j.ok) return;
+          var allDone = true;
+          (j.tasks || []).forEach(function (t) {
+            var cell = document.querySelector('#submit-result .st[data-task="' + t.id + '"]');
+            if (cell) { cell.innerHTML = renderTaskStatus(t); }
+            if (FINAL_STATUS.indexOf(t.status) < 0) { allDone = false; }
+          });
+          if (allDone) { clearInterval(timer); }
+        })
+        .catch(function () { /* ignore */ });
+    }, 3000);
+  }
+
   function renderSubmitResult(results) {
     var box = document.getElementById('submit-result');
     if (!box) return;
+    var okIds = results.filter(function (r) { return r.ok; }).map(function (r) { return r.task_id; });
     var html = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:12px;">' +
-      '<b>本次提交结果</b>' +
+      '<b>本次提交结果</b><span style="font-size:12px;color:#909399;">回收还在后台跑，下方是实时状态</span>' +
+      '<span style="display:flex;gap:12px;white-space:nowrap;">' +
+      (okIds.length > 1
+        ? '<a href="/gh_ost/rebuild/progress/batch/?ids=' + okIds.join(',') + '&count=' + okIds.length + '" target="_blank" ' +
+          'style="font-size:12px;color:#409EFF;text-decoration:none;">查看本批进度 ↗</a>'
+        : '') +
       '<a href="/gh_ost/admin_list/?task_type=rebuild" target="_blank" ' +
-      'style="font-size:12px;color:#409EFF;text-decoration:none;white-space:nowrap;">查看全部碎片回收任务 →</a>' +
-      '</div>';
+      'style="font-size:12px;color:#409EFF;text-decoration:none;">查看全部碎片回收任务 →</a>' +
+      '</span></div>';
     html += '<table style="width:100%;border-collapse:collapse;font-size:12px;">';
     results.forEach(function (r) {
       if (r.ok) {
         html += '<tr><td style="padding:4px 6px;color:#67C23A;">✓ ' + r.key + '</td>' +
-          '<td style="padding:4px 6px;">task #' + r.task_id + '</td>' +
+          '<td style="padding:4px 6px;white-space:nowrap;">task #' + r.task_id + '</td>' +
+          '<td class="st" data-task="' + r.task_id + '" style="padding:4px 6px;min-width:180px;">—</td>' +
           '<td style="padding:4px 6px;text-align:right;white-space:nowrap;">' +
           '<a href="/gh_ost/rebuild/progress/' + r.task_id + '/" target="_blank" ' +
           'style="color:#409EFF;text-decoration:none;">查看进度 ↗</a></td></tr>';
       } else {
         html += '<tr><td style="padding:4px 6px;color:#F56C6C;">✗ ' + r.key + '</td>' +
-          '<td colspan="2" style="padding:4px 6px;color:#F56C6C;">' + r.error + '</td></tr>';
+          '<td colspan="3" style="padding:4px 6px;color:#F56C6C;">' + r.error + '</td></tr>';
       }
     });
     html += '</table>';
@@ -500,6 +553,7 @@
       '若没自动跳过去，点上面的「查看进度 ↗」即可。</div>';
     box.innerHTML = html;
     box.style.display = '';
+    startResultPolling(okIds);
   }
 
   // ====== 步骤 3: 开始 rebuild ======
@@ -515,7 +569,8 @@
     setStep(3);
 
     // ★ 先同步开空白标签页占位 (必须在用户手势里, 见 openProgressPlaceholder 注释)
-    var progressWin = openProgressPlaceholder();
+    //   count = 勾选了几张表 -> 占位页据此跳「批次进度页」还是「单 task 进度页」
+    var progressWin = openProgressPlaceholder(state.selected.size);
 
     // 串行触发: 每张表一个 POST, 任一失败就停
     var keys = Array.from(state.selected);
@@ -523,16 +578,28 @@
     function next(i) {
       if (i >= keys.length) {
         // 全部提交完
-        var okCount = results.filter(function (r) { return r.ok; }).length;
+        var okIds = results.filter(function (r) { return r.ok; }).map(function (r) { return r.task_id; });
+        var okCount = okIds.length;
         var failCount = results.length - okCount;
-        var msg = '提交完成: 成功 ' + okCount + ' 张，失败 ' + failCount + ' 张。\n\n';
+        // ★ CUSTOM-MODIFIED: 2026-12-16 文案 @ mavis
+        //   关联: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+        //   原文案「提交完成: 成功 N 张，失败 M 张」会被读成「N 张表**回收**完成」——
+        //   实际这里只是「**提交**成功」, 回收还在后台跑 (生产: 10 张表, 弹窗写
+        //   「成功 10 张」, 实际还有 task 在 copying 85%)。
+        var msg = '已提交 ' + results.length + ' 张表（提交成功 ' + okCount + ' 张 / 提交失败 ' + failCount + ' 张）。\n' +
+          '回收过程还在后台执行，完成情况看下方「本次提交结果」面板或任务列表。\n\n';
         results.forEach(function (r) {
           msg += (r.ok ? '✓' : '✗') + ' ' + r.key + (r.ok ? ' → task #' + r.task_id : ' → ' + r.error) + '\n';
         });
         alert(msg);
-        var firstOk = results.find(function (r) { return r.ok; });
-        if (firstOk) {
-          var url = '/gh_ost/rebuild/progress/' + firstOk.task_id + '/';
+        if (okIds.length) {
+          var url;
+          if (okIds.length > 1) {
+            // ★ 批量 -> 跳**批次**进度页 (整批 + 汇总), 不能只跳第一个 task
+            url = '/gh_ost/rebuild/progress/batch/?ids=' + okIds.join(',') + '&count=' + okIds.length;
+          } else {
+            url = '/gh_ost/rebuild/progress/' + okIds[0] + '/';
+          }
           // ★ 快路径 (Chrome): 直接把新标签页改指到进度页。
           //   拿不到句柄 (部分宿主 window.open 返回 null) 也不影响 ——
           //   占位页会自己轮询到新 task 后跳过去。
@@ -541,7 +608,7 @@
               progressWin.location = url;
             } catch (e) { /* 拿不到句柄就走占位页自跳 */ }
           }
-          // 当前页留结果面板 (多表时能逐个点开)
+          // 当前页留结果面板 (多表时能逐个点开 + 看实时状态)
           renderSubmitResult(results);
           // 成功的表取消勾选 (防重复触发), 失败的保留勾选 (方便重试)
           results.forEach(function (r) {
