@@ -304,9 +304,88 @@ GET  /gh_ost/rebuild/batch_status/?ids=152,153       200   <- 每 3s 轮询(响�
 
 ## 8. 遗留
 
-- 110 prod 发布需产品负责人当轮明确授权（红线）；
 - 批次页不做「取消/重试/回滚」操作 —— 那些仍在任务管理页做（保持单一入口）；
 - 批次页的「本批」是启发式（同发起人 + 提交窗口内创建的 rebuild task），
   同一用户在窗口内另起一批会被并进同一批 —— 只影响多显示几行，不会误报状态；
 - 另见 `docs/changelogs/2026-12-16_gh-ost-rebuild-select-csrf-cookie.md`
   的遗留项（前端把 Django 的 403/500 HTML 当 JSON 解析，报「网络错误」）。
+
+## 9. 110 prod 上线记录
+
+> 授权：产品负责人**当轮**在对话里明确指示「发布到 110 prod」（红线：未获当轮明确同意不得动 110）。
+> 目标：`/dbdata/archery_v114_c9236a0`（v1.14.0 + 6 MR patch，Django 4.2.30 / Python 3.9.10 / MySQL 5.7.44）。
+> 服务：`archery-v114-gunicorn.service`（9123）/ `archery-v114-qcluster.service`。
+> 发布时刻：**2026-12-16 16:39**。
+
+### 9.1 发布目录的坑（先记下来，别再踩）
+
+第一次体检时查的是 `/dbdata/archery_v114` —— 那是 **9 月 2 日的旧目录，不在跑**。
+用 `systemctl cat archery-v114-gunicorn` 看 `WorkingDirectory=` 才确认真正在跑的是
+**`/dbdata/archery_v114_c9236a0`**（c9236a0 = 6 个 MR patch 的那版）。
+
+⇒ **每次发 110 prod，一律先 `systemctl cat` 确认 WorkingDirectory，不要凭目录名猜。**
+
+### 9.2 发布前体检与备份锚点
+
+线上原文件 md5 与本仓库发布前版本逐一比对，**确认线上没有本仓库之外的独有改动**：
+
+| 文件 | 发布前线上 md5 | 发布后线上 md5（= 本地） |
+|---|---|---|
+| `sql/extensions/ddl_gh_ost/views.py` | `e7069eca…` | `99e0773b1712f8664b5d3ade8d11653c` |
+| `sql/extensions/ddl_gh_ost/urls.py` | `e322e832…` | `2e7fc1224b99631a02b442fe66405229` |
+| `.../templates/ddl_gh_ost/rebuild_select.html` | `40eb4b90…` | `ff3f25cc1f2810b54eb379269909c1fd` |
+| `.../templates/ddl_gh_ost/progress_rebuild_pending.html` | `e64e6ab7…` | `8bac173c9a07cf6fe7f643ca5454fea9` |
+| `.../templates/ddl_gh_ost/progress_rebuild_batch.html` | **不存在（新增文件）** | `7212c0a3c952f0dcc6afd644afa73250` |
+
+备份锚点：
+`/dbdata/archery_v114_c9236a0/_bak_gh_ost_batch_progress_20261216/sql/extensions/ddl_gh_ost/…`
+（4 个原文件，回滚 = 拷回原位 + 重启两个服务）。
+
+### 9.3 推送与校验
+
+- 5 个文件 scp 推送，**双向 md5 全部 MATCH**（见上表）；
+- 属主还原 `archery:archery`（uid/gid 1000）、权限 664（与原文件一致）；
+- 发布后 md5 复查仍一致；
+- 本地与线上 5 个文件 md5 逐一对齐（复核时重算过一遍，一致）。
+
+### 9.4 重启与发布后核验
+
+- `archery-v114-gunicorn` + `archery-v114-qcluster` 于 **16:39:11** 一并重启 → 两个都 active，
+  4 个 gunicorn worker 正常；
+  （一并重启的原因：qcluster 进程同样持有 `ddl_gh_ost` 的模块，两个进程必须跑同一份代码）
+- journal（自 16:39:11 起）：gunicorn **0 条** traceback / internal server error；qcluster 同样 **0 条**；
+- `py_compile` 通过；
+- 路由 `resolve()` 复核 4 个全部命中：
+
+  ```
+  /gh_ost/rebuild/progress/batch/    -> rebuild_progress_batch
+  /gh_ost/rebuild/batch_status/      -> rebuild_batch_status
+  /gh_ost/rebuild/progress/pending/  -> rebuild_progress_pending
+  /gh_ost/rebuild/select/            -> rebuild_select_page
+  ```
+
+- 批次页模板在 prod 上渲染出 **`var IDS = [104,112];`**（数组字面量），
+  且**不含**裸逗号列表 `var IDS = 104,112;` ⇒ §4.5 那个 JS 语法坑没复发；
+- 公网 `prodarchery.ahggwl.com:9123`：`/` / `/gh_ost/rebuild/select/` /
+  `/gh_ost/rebuild/progress/batch/` / `/gh_ost/rebuild/batch_status/` /
+  `/gh_ost/rebuild/progress/pending/` 全部 **302**（未登录跳转登录页），无 404 / 500。
+
+### 9.5 生产批次只读核对（零写库）
+
+`DdlGhostTask` 里 #104~#113 **全部 success**（本次发布不影响这批任务的状态机）：
+
+| task | 目标表 | 状态 |
+|---|---|---|
+| #104 | hly_etc_agency.agency_rule_operate | success |
+| #105~#111 | hly_accesscard.* / hly_usercenter.* / hly_etc_agency.* | success |
+| **#112** | **hly_whitebar.billing_vehicle_info** | **success**（9541487 行，14:53:35 → **15:02:40**，跑了 9 分钟） |
+| #113 | hly_accesscard.export_task | success |
+
+⇒ #112 就是用户截图里「85% 还在跑」的那个大表，现已自然跑完；
+本次修复的意义是**下次再批量提交时，进度页会如实显示「9 个成功 + 1 个进行中」**。
+
+### 9.6 未做的事（按红线）
+
+- 110 prod **不真跑碎片回收**（110 只 dry-run 留证据），真实业务库不碰、零写入；
+- 未触发任何工单 / 审计写入，未改任何 task / 实例 / 用户数据；
+- 未在 110 prod 上做浏览器 E2E（生产环境不制造业务数据）。

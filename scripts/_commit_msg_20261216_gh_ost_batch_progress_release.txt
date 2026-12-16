@@ -1,0 +1,4 @@
+docs(gh-ost): 回填碎片回收批次进度页 + 选表页 CSRF 修复的 110 prod 上线记录
+
+CHANGELOG: docs/changelogs/2026-12-16_gh-ost-rebuild-batch-progress.md
+CHANGELOG: docs/changelogs/2026-12-16_gh-ost-rebuild-select-csrf-cookie.md
