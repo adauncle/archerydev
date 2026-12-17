@@ -271,18 +271,154 @@ POST #2 -> 403
 
 ## 9. 110 prod 上线记录
 
-> **待发布** —— 按红线，110 prod 的任何变更需产品负责人在当轮对话里明确同意。
-> 本次已完成的发布前置条件：
->
-> - 134 dev 实机 E2E 通过（改前 403 / 改后 200，A/B 闭合）；
-> - 全仓回归无新增失败；
-> - 待发布文件清单（4 个）：
->
->   | 文件 | 说明 |
->   |---|---|
->   | `common/views.py` | 新增 `csrf_failure` 视图 |
->   | `common/templates/errors/csrf_expired.html` | 新增说明页（独立模板） |
->   | `archery/settings.py` | `CSRF_FAILURE_VIEW = "common.views.csrf_failure"` |
->
-> - 另需注意：**`archery/settings.py` 改了必须重启 gunicorn**（生产模式不热加载 settings）——
->   134 dev 第一次 E2E 就是因为没重启而仍打出 403，重启后才转绿。
+> 授权：产品负责人**当轮**在对话里明确指示「发布到 110 prod」。
+> 目标：`/dbdata/archery_v114_c9236a0`（v1.14.0 + 6 MR patch，Django 4.2.30 / Python 3.9.10 / MySQL 5.7.44）。
+> 服务：`archery-v114-gunicorn.service`（9123）/ `archery-v114-qcluster.service`。
+> 发布时刻：**2026-12-17 09:35:32**（服务重启时间）。
+
+### 9.1 ⚠️ prod 的 `archery/settings.py` 与仓库不一致 —— 不能整文件覆盖
+
+发布前体检发现：
+
+| | md5 | 说明 |
+|---|---|---|
+| prod `archery/settings.py` | `a3da77ffaa3ccc514fd9eced30b75c1a` | **比仓库旧** |
+| 仓库 HEAD `archery/settings.py` | `e693be7b11c5555ffa6e98dda7d5951b` | 多了 RaccoonX 那批配置 |
+
+diff 出来 prod **没有**这些（仓库有、prod 没有）：
+
+- `common.utils.global_info` 之后的 `sql.extensions.sql_inspect.context_processors.sql_inspect_info`
+  （上下文处理器）；
+- `CUSTOM_SQL_INSPECT_ENABLED` / `RACCOONX_API_URL` / `RACCOONX_API_KEY` /
+  `CUSTOM_SQL_INSPECT_*` / `CUSTOM_SQL_INSPECT_RX_ADMIN_*` 等**约 100 行** RaccoonX 配置块。
+
+⇒ **整文件覆盖会把「未发布功能」的配置和上下文处理器塞进 prod**（菜单会冒出来、
+INSTALLED_APPS 会变），**属于超出本次修复范围的 prod 行为变更**。
+
+⇒ **改法：外科式定点插入**，只在
+`CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")` 之后加 4 行，其它一个字节不动：
+
+```
+before md5 = a3da77ffaa3ccc514fd9eced30b75c1a   (26844 字节, 纯 LF)
+after  md5 = 294b3f8b420067f3a56ba698af026ac5   (27100 字节, +256)
+锚点出现次数 = 1  (唯一, 才允许插入)
+复核: CUSTOM_SQL_INSPECT_ENABLED 仍缺席 -> True
+      sql_inspect.context_processors 仍缺席 -> True
+```
+
+### 9.2 备份锚点
+
+`/dbdata/archery_v114_c9236a0/_bak_admin_csrf_20261217/`
+
+| 文件 | md5 | 说明 |
+|---|---|---|
+| `archery/settings.py` | `a3da77ffaa3ccc514fd9eced30b75c1a` | 定点插入前的原版 |
+| `common_views.py` | `9c21fd9a0b86265d37e84b93686703c3` | 覆盖前的原版 `common/views.py` |
+
+回滚 = 拷回原位 + 删掉新模板 + **重启两个服务**。
+
+### 9.3 推送与校验（3 个文件）
+
+| 文件 | 发布前线上 md5 | 发布后线上 md5（= 本地） |
+|---|---|---|
+| `common/views.py` | `9c21fd9a0b86265d37e84b93686703c3` | `26b17e9b37c1bd7ff6dc4ca9bc1ea5c5` |
+| `common/templates/errors/csrf_expired.html` | **不存在（新增文件）** | `45f813587b05dab87464a4ced132c175` |
+| `archery/settings.py` | `a3da77ffaa3ccc514fd9eced30b75c1a` | `294b3f8b420067f3a56ba698af026ac5` |
+
+- scp 推送后**双向 md5 全部 MATCH**，发布完成后再复核一次仍一致；
+- 属主 `archery:archery`；权限沿用原文件（`common/views.py` 666、`archery/settings.py` 644、
+  新模板 666，与同目录 `errors/*.html` 一致）。
+
+### 9.4 重启前静态检查（零写库）
+
+```
+py_compile common/views.py                     -> OK
+py_compile archery/settings.py                 -> OK
+settings.CSRF_FAILURE_VIEW                      -> common.views.csrf_failure
+common.views.csrf_failure                       -> 签名 (request, reason='')
+errors/csrf_expired.html 渲染                    -> 1826 字节, 含'登录表单已失效' + 重新登录链接
+resolve('/admin/login/')                        -> login
+resolve('/admin/sql/users/')                    -> changelist_view
+resolve('/gh_ost/rebuild/select/')              -> rebuild_select_page
+```
+
+### 9.5 重启
+
+- `archery-v114-gunicorn` + `archery-v114-qcluster` 于 **09:35:32** 一并重启 → 两个都 active；
+- journal（自 09:35:32 起）：gunicorn **0 条** traceback / internal server error；
+  qcluster 同样 **0 条**；
+- **改了 `settings.py` 必须重启**（生产模式 gunicorn 不热加载 settings）——
+  134 dev 第一次 E2E 就是因为没重启仍打出 403，重启后才转绿，这条已写在 §9.7。
+
+### 9.6 发布后功能验证（**零净写入**）
+
+手法：整个验证包在 `transaction.atomic()` 里，结束时 `transaction.set_rollback(True)`
+⇒ 期间产生的所有写（`django_session` 行、`last_login` 更新等）**全部回滚**。
+
+```
+staff 账号 = archery | plain 账号 = hc
+staff.last_login (验证前) = 2026-12-17 09:01:59.696225
+
+=== ① 已认证且 is_staff + 旧 token -> 应 302 跳回 next ===
+  status = 302 (修复前是 403)
+  Location = /admin/sql/users/
+  含 'CSRF token from POST incorrect' -> False
+=== ① 的 A/B 对照: Django 默认 CSRF_FAILURE_VIEW ===
+  status = 403 (对照组: Django 默认下确实是 403)
+  含 'CSRF token from POST incorrect' -> True
+=== ② 非 staff + 旧 token -> 应 403 + 本站说明页 ===
+  status = 403
+  含 '登录表单已失效'   -> True
+  含 '重新登录一次'     -> True
+  含 Django 的 CSRF 失败页 -> False
+=== ③ 其它路径 + 旧 token -> 应仍是 Django 默认 403 ===
+  status = 403
+  含本站说明页 -> False (应为 False)
+  含 Django 的 CSRF 失败页 -> True
+=== 已标记回滚 ===
+staff.last_login (验证后) = 2026-12-17 09:01:59.696225
+未变 -> True
+```
+
+⇒ 三条分支行为全对；**净写入 = 0**（`last_login` 验证前后逐秒一致）。
+
+### 9.7 ★ 一条决定性旁证：登录确实成功了
+
+`archery` 账号（用户在 Django admin 登录页里用的就是它）的 `last_login` =
+**`2026-12-17 09:01:59.696225`** ——
+
+这正是 §3.1 里**第一次 POST（302 登录成功）的那一毫秒**。
+
+⇒ 「用户管理报错」的真相闭环：**登录成功了（`last_login` 被更新到 09:01:59.696225），
+1 秒后的第二次提交撞上 `rotate_token()` 才 403**；
+⇒ 403 页面把成功结果盖住，用户只看到「报错了」。
+
+### 9.8 公网复测
+
+`prodarchery.ahggwl.com:9123`：
+
+```
+/                        -> 302
+/login/                  -> 200
+/admin/login/            -> 302
+/admin/sql/users/        -> 302
+/gh_ost/rebuild/select/  -> 302
+```
+
+无 404 / 500。
+
+### 9.9 未做的事（按红线）
+
+- **未改 prod 的 `DEBUG=True`**（见 §7，那是独立的生产配置问题，需单独授权）；
+- 未在 prod 制造任何业务数据：未创建/删除用户、未触发工单、未改实例；
+  功能验证的写操作全部在事务里回滚了；
+- 未触发任何审计写入，未改任何已有任务 / 工单数据。
+
+## 10. 遗留
+
+- **prod 的 `archery/settings.py` 落后于仓库**（缺 RaccoonX 那批配置 + `sql_inspect`
+  上下文处理器）—— 以后每次要往 prod 同步 settings 都得**定点插入**，
+  不能整文件覆盖。这条已记在 §9.1；
+- prod 的 `DEBUG=True` 仍未处理（§7）；
+- 分支②的说明页是独立模板，样式与 Archery 主站不完全一致（有意为之：不依赖
+  `base.html` ⇒ 不依赖数据库）；

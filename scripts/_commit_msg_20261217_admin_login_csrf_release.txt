@@ -1,0 +1,10 @@
+docs(admin): 回填 Django admin 登录 CSRF 修复的 110 prod 上线记录
+
+CHANGELOG: docs/changelogs/2026-12-17_admin-login-csrf-duplicate-submit.md
+
+要点:
+- prod 的 archery/settings.py 比仓库旧(缺 RaccoonX 那批配置), 本次改为**定点插入**
+  4 行, 没有整文件覆盖, 未把未发布功能塞进 prod
+- 发布后功能验证用事务回滚做到**零净写入**(last_login 验证前后逐秒一致)
+- 决定性旁证: archery 账号 last_login = 09:01:59.696225 = 用户那次第一次
+  POST(302 成功)的那一毫秒 -> 登录确实成功, 403 只是第二次提交撞上 token 轮换
