@@ -9,13 +9,16 @@
 
 ## 1. 症状
 
-110 prod 上打开碎片回收选表页 `/gh_ost/rebuild/select/`，点「拉取表列表」→ 后端 500：
+**当目标 MySQL 不暴露 `INNODB_TABLESPACES` 时**，碎片回收选表页点「拉取表列表」→ 后端 500：
 
 ```
 pymysql.err.InternalError: (1109, "Unknown table 'innodb_tablespaces' in information_schema")
 ```
 
-⇒ **prod 的碎片回收列表根本拉不出来**（选表页第 2 步一直是空的）。
+⇒ 该实例的表列表根本拉不出来（选表页第 2 步一直是空的）。
+
+实测存在**两种 MySQL 实现**（详见 §2）—— 暴露 `INNODB_TABLESPACES` 的目标库正常，
+只暴露 `INNODB_SYS_TABLESPACES` 的目标库 1109。
 
 ## 2. 根因
 
@@ -37,22 +40,31 @@ LEFT JOIN INFORMATION_SCHEMA.INNODB_TABLESPACES its
 ⇒ **写死任一个，另一端都直接 1109**。两张表都有 `NAME`（= `库/表`）与
 `FILE_SIZE`（= ibd 实际大小）两列，语义一致，只是名字不同。
 
-### 2.1 这个故障从什么时候开始
+### 2.1 影响面到底有多大（prod 访问日志实测）
 
-**不是本次排序改动引入的**。prod 上 12-16 发布的那版文件
-（md5 `99e0773b1712f8664b5d3ade8d11653c`，2026-12-16 16:36 上线）里
-**已经带这个 JOIN**（3 处），且 `sort_by` 出现 **0** 次 —— 即写死的表名是 8/25 带进去的，
-12-16 那次发布原样带上了 prod。
+写死的表名是 8/25 引进的，12-16 那次发布原样带上了 prod —— 但**这不是「prod 整体坏」**。
 
-直接验证（prod 上跑**改前**那份 SQL）：
+prod 近 7 天的 gunicorn 访问日志里，`/gh_ost/rebuild/list/` 一共 **22 次调用**：
 
-```
-SELECT ... FROM INFORMATION_SCHEMA.TABLES t
-LEFT JOIN INFORMATION_SCHEMA.INNODB_TABLESPACES its ON ...
-  -> InternalError: (1109, "Unknown table 'innodb_tablespaces' in information_schema")
-```
+| instance | status | 次数 |
+|---|---|---|
+| 5（prod core for etc变更） | 200 | **21** |
+| 1 | 302 | 1（未登录跳登录） |
 
-⇒ **prod 的碎片回收列表从 12-16 发布起就是坏的**，此前没人报是因为这个页面在 prod 上用得少。
+⇒ **零 500**。prod 上实际在用的那个实例（instance 5）的目标 MySQL **有**
+`INNODB_TABLESPACES`，旧代码一直正常跑（最近一次 12-17 16:05:25，在本次发布前 15 分钟）。
+
+⇒ 准确的结论是：**1109 是「目标 MySQL 实现」相关的问题**，不是「prod 整体坏」。
+实测的两种 MySQL：
+
+- 暴露 `INNODB_TABLESPACES` 的（dev 目标库、prod instance 5 的目标库）→ 旧代码正常；
+- 只暴露 `INNODB_SYS_TABLESPACES` 的（prod 本机 127.0.0.1:3306，实测 1529 张表、
+  schema 名带实例号，是聚合实现）→ 旧代码 1109。
+
+「改前」那份 SQL 在 prod 本机这个聚合 MySQL 上确实报 1109
+（探针 `scripts/_probe_110_is_compat.py` §3 实测）。
+
+⇒ 本次修复的价值 = 让 SQL **不再依赖具体实现**，两种都能跑（行为只增不减）。
 
 ### 2.2 为什么 dev 一直没发现
 
@@ -64,7 +76,8 @@ dev 是 MySQL 8.0.22，恰好有 `INNODB_TABLESPACES` ⇒ dev 一切正常。
 | 场景 | 修前 | 修后 |
 |---|---|---|
 | 134 dev（8.0.22） | `INNODB_TABLESPACES` 写死，能跑 | 运行时探测 → 选中 `INNODB_TABLESPACES`，行为不变 |
-| 110 prod（5.7.44 聚合） | **1109 500** | 运行时探测 → 选中 `INNODB_SYS_TABLESPACES`，能跑 |
+| 目标库不暴露 `INNODB_TABLESPACES`（实测 prod 本机聚合 MySQL） | **1109 500** | 运行时探测 → 选中 `INNODB_SYS_TABLESPACES`，能跑 |
+| 目标库暴露 `INNODB_TABLESPACES`（实测 prod instance 5 的目标库） | 正常 | 运行时探测 → 仍选中 `INNODB_TABLESPACES`，行为不变 |
 | 目标库两张表都没有 | 1109 500 | 降级：拿不到 ibd 实际大小 ⇒ 碎片率如实显示 0 |
 
 ## 4. 修法
@@ -107,6 +120,9 @@ def _detect_tablespace_table(cur) -> Optional[str]:
 MySQL 落点用 monkeypatch 指向 **prod 本机 Archery 元数据库**（不是任何业务库），
 **不建账号、不写 session、不触发工单**。
 
+> 这个落点恰好就是「不暴露 `INNODB_TABLESPACES`」的那种实现 ⇒
+> 预检跑通 = **修复真的在坏的那种实现上验证过**，不是只验了没坏的那个。
+
 **25 项断言全过**：
 
 - 默认调用 200、`ok=True`、回显 `sort_by`/`sort_dir`、返回 200 张；
@@ -137,7 +153,8 @@ MySQL 落点用 monkeypatch 指向 **prod 本机 Archery 元数据库**（不是
 - 只改 `rebuild_list` 一个端点的 SQL 构造 + 新增一个模块级 helper；
 - **不改**回收逻辑、不改 gh-ost 执行、不改数据模型、不改 migration；
 - dev 行为**完全不变**（探测到的还是 `INNODB_TABLESPACES`）；
-- prod 从"整个列表 500"变成"能正常出列表"。
+- 对**原本能跑**的目标库行为完全不变（prod instance 5 不受影响）；
+- 对**不暴露该表**的目标库：从 500 变成能正常出列表。
 
 ## 7. 顺带记下的一个 collation 坑
 

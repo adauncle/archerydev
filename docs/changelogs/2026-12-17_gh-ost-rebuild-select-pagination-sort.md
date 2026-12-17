@@ -205,11 +205,15 @@ E2E 用的临时 superuser **验完即删**，库里无残留。
 
 ### 8.1 发布过程中撞出来的 prod 专属既有故障
 
-prod 的 MySQL 5.7.44 暴露的 I_S 表跟 dev 的 8.0.22 **不一样** ⇒ 8/25 写死的
-`INNODB_TABLESPACES` 在 prod 上报 1109，
-**碎片回收列表从 12-16 发布起就是坏的**（不是本次排序改动引入的）。
+写死的 `INFORMATION_SCHEMA.INNODB_TABLESPACES`（8/25 引入）在**不暴露这张表**的目标 MySQL 上
+会报 1109 —— prod 本机那个聚合实现的 MySQL 就是这种（不是本次排序改动引入的）。
 
-本批发布**连带修掉**它（改成运行时探测表空间表名），详见
+影响面按 prod 访问日志实测：近 7 天 `/gh_ost/rebuild/list/` 共 22 次调用
+（instance 5 → 200 ×21，instance 1 → 302 ×1），**零 500** ⇒ prod 上实际在用的实例
+一直是好的，本批发布**没有修复一个「prod 整体坏」的故障**。
+
+本批发布**顺带把 SQL 改成不依赖具体实现**（运行时探测表空间表名），两种实现都能跑，
+行为只增不减。详见
 `docs/changelogs/2026-12-17_gh-ost-rebuild-list-tablespace-compat.md`。
 
 ### 8.2 发布内容与核验
