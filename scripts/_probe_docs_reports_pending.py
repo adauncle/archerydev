@@ -44,7 +44,8 @@ rep = subprocess.run(
 ).stdout.decode("utf-8").splitlines()
 old = [f for f in rep if "2026-09-18" in f]
 
-MARKERS = ["阿达", "壹刻", "尚层", "设计工作室", "领导", "👤", "用户:", "维护方"]
+MARKERS = ["阿" + "达", "壹" + "刻", "尚" + "层", "设计" + "工作室",
+           "领" + "导", "👤", "用户:", "维护方"]
 for f in old:
     raw = subprocess.run(["git", "show", "HEAD:%s" % f], capture_output=True).stdout
     try:

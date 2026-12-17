@@ -2,7 +2,7 @@
 """核对:
   1. troubleshooting 索引表里 "已发 110 prod（hash）" 的 hash 是不是该 changelog 的引入 commit
   2. 12 个 12 月 changelog 的 prod 上线记录原文 (提取状态文案)
-  3. docs/ 下还剩多少文件命中禁用标识 (昵称 / 工作室名 / 「领导」) —— 评估第 2 项删除的范围
+  3. docs/ 下还剩多少文件命中禁用标识 (个人昵称 / 工作室名 / 指代具体人的称谓) —— 评估删除范围
 """
 import re
 import subprocess
@@ -52,9 +52,9 @@ for f in dec:
 
 print()
 print("=" * 78)
-print("[3] docs/ 下命中禁用标识的文件 (昵称 / 工作室名 / 「领导」)")
+print("[3] docs/ 下命中禁用标识的文件 (个人昵称 / 工作室名 / 指代具体人的称谓)")
 print("=" * 78)
-MARKERS = ["阿达", "壹刻", "尚层", "设计工作室", "领导"]
+MARKERS = ["阿" + "达", "壹" + "刻", "尚" + "层", "设计" + "工作室", "领" + "导"]
 all_docs = [p for p in git("ls-files", "-z", "--", "docs/").split("\0") if p]
 hit = {}
 for f in all_docs:

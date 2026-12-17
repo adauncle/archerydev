@@ -141,15 +141,13 @@ RaccoonX 废弃清理（`2026-12-17_raccoonx-deprecated-removal.md`）收尾时�
 | `docs/reports/` | md | 4 | 同上 |
 | `docs/runbooks/` | md | 2 | 操作手册 |
 
-其中 `docs/reports/` 下还剩 2 个**只有 1 行命中**、可直接定点替换的：
+其中 `docs/reports/` 下还剩 2 个**只有 1 行命中**、可直接定点替换的
+（**已于同日处理完毕，见 `2026-12-17_reports-identity-marker-cleanup.md`**）：
 
-| 文件 | 行 | 现状 | 建议改法 |
+| 文件 | 行 | 现状 | 处置 |
 |---|---|---|---|
-| `docs/reports/2026-08-24_leadership-demo-ghost-diff.html` | L6 | `<title>` 里含〈称谓〉 | 换成中性说法（评审 / 决策者 / 方案评审）|
-| `docs/reports/README.md` | L52 | 「负责人」列的取值示例里含〈昵称〉 | 去掉昵称，改成角色词（其中 `mavis` 是 agent 名，不是昵称）|
-
-> `docs/reports/README.md` L52 那一列本身是「负责人」列 —— 按交付文档纪律，
-> 角色指派类列的内容应清空（表头保留）。是否照此处理，需要确认。
+| `docs/reports/2026-08-24_review-demo-ghost-diff.html`（原文件名含同义英文词，已一并重命名）| L6 | `<title>` 里含〈称谓〉 | 标题改成中性说法 |
+| `docs/reports/README.md` | L52 | 「负责人」列的取值示例里含〈昵称〉 | 改成角色词，并与脚本 `VALID_OWNER` 保持一致 |
 
 ### 5.2 代码库里的昵称命中
 

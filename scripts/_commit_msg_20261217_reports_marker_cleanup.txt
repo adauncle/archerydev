@@ -1,0 +1,52 @@
+docs: 清掉 reports 下最后 2 处身份标识（演示稿标题 + 负责人取值列）
+
+上一笔（9ffae98）删掉 7 个 2026-09-18 交付文档后, 测出 docs/reports/ 下还剩 2 个
+只有 1 行命中的文件, 本轮处理。
+
+改动:
+- docs/reports/2026-08-24_review-demo-ghost-diff.html
+  L6 <title> 里的〈称谓〉改成中性说法; 文件名里的同义英文词一并改成 review-demo
+  (全仓除 changelog 外零引用, 改名不破坏链接)
+- docs/reports/README.md L52「负责人」列取值: 〈昵称〉改成角色词 产品负责人
+- scripts/record_feature.py: VALID_OWNER / OWNER_FILLS / OWNER_FONTS 三处同步
+
+README 那一行不是随手举例, 它列的是 record_feature.py 里 VALID_OWNER 这个取值白名单
+(表头写的是「列 | 必填 | 取值」, 即在描述脚本接口契约)。
+只改文档不改代码, README 就会与实际行为不符 —— 文档从准确变成说谎, 所以两边一起改。
+
+改 VALID_OWNER 前先确认改了不会坏:
+- 4 个 xlsx 解包全部 xml + sharedStrings 逐个搜: 〈昵称〉0 命中 (含公式)
+- 「按负责人」sheet 的 COUNTIF 公式未硬编码该值
+- OWNER_FILLS/OWNER_FONTS 用 .get(val, 默认值), 查不到只掉默认样式, 不会 KeyError
+- VALID_OWNER 仅用于 argparse choices, 无外部引用
+- 两个导入 append_row_to_xlsx 的脚本 owner 取自各自条目表, 不经 argparse 校验
+
+验证:
+- 三个文件禁用词命中 0 / 0 / 0
+- 演示稿 1020 行、</html> 正常闭合、title 已中性化
+- README「负责人」行与代码 VALID_OWNER 逐字一致
+- python scripts/record_feature.py --list-groups 正常输出 exit 0
+- --owner 校验仍生效 (传入非法值被 argparse 拒绝, 报错里可选值已是新列表)
+- 三个文件仍是 LF、无 BOM
+
+连带处理: 盘点时测出 docs/reports/ 下还有 2 个**未跟踪**的本地文件命中禁用标识
+(2026-09-30_6大功能口述指南 .md/.txt 共 10 处), 同属用户可见交付物、同属同一违规,
+按「永久去除」这条常驻纪律一并清掉。这两个文件本来就没被 git 跟踪, 改动只在本地,
+未纳入本次 commit。
+
+清理后 docs/reports/ 下命中数: 11 → 0。
+
+顺带: 6 个自己写的探针脚本里内嵌了禁用词字面量（当作检测模式）,
+本身就成了新的命中源 —— 改成拼接写法（"领" + "导"）, 工具功能不变但不再自命中。
+
+遗留 (详见 changelog §6):
+- docs/ 下仍有 112 个文件命中禁用标识, 全在 changelogs/designs/plans/runbooks,
+  属历史记录, 按既定口径保留不改写
+- 应用代码 89 处命中逐条分类后确认: 87 处在注释/docstring/模板注释内,
+  **可能界面可见的 0 处**
+- 测试样本数据里 4 处保留: 是生产业务审批意见样本文本, 那个词是通用收件称呼,
+  且 fixture 的价值在于原样
+- 顺带发现: 该 fixture 把真实生产工单的 SQL 与个人信息复制进了仓库,
+  与 AGENTS.md「不要往仓库提交 *.sql 数据、真实的 SQL 审核日志」这条冲突, 需另行决定
+
+CHANGELOG: docs/changelogs/2026-12-17_reports-identity-marker-cleanup.md

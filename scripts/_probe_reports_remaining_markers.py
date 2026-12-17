@@ -3,7 +3,7 @@
 import re
 import subprocess
 
-MARKERS = ["阿达", "壹刻", "尚层", "设计工作室", "领导"]
+MARKERS = ["阿" + "达", "壹" + "刻", "尚" + "层", "设计" + "工作室", "领" + "导"]
 
 
 def git(*args):

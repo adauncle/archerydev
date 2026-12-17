@@ -49,7 +49,7 @@ python scripts/record_feature.py \
 | 状态 | | `已发布` / `待办` / `TBD` / `可选`（默认 待办） |
 | 关键 commit | | git short hash（默认用 git HEAD） |
 | 风险等级 | | `高` / `中` / `低` / `无`（默认 低） |
-| 负责人 | | `mavis` / `阿达叔叔` / `DBA` / `TBD（独立项目）` |
+| 负责人 | | `mavis` / `产品负责人` / `DBA` / `TBD（独立项目）` |
 | 投入人天 | | 数字 或 `待估` |
 | 备注 | | 自由文本 |
 | 功能说明 | | 自由文本（用 `--scenario` + `--howto` 自动拼） |

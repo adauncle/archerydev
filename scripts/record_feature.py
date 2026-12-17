@@ -54,7 +54,7 @@ GROUP_ALIASES = {
 
 VALID_STATUS = ("已发布", "待办", "TBD", "可选")
 VALID_RISK = ("高", "中", "低", "无")
-VALID_OWNER = ("mavis", "阿达叔叔", "DBA", "TBD（独立项目）")
+VALID_OWNER = ("mavis", "产品负责人", "DBA", "TBD（独立项目）")
 
 
 def get_git_info():
@@ -138,11 +138,11 @@ def append_row_to_xlsx(
                   "中": Font(name="Calibri", size=10, color="9C5700", bold=True),
                   "低": Font(name="Calibri", size=10, color="006100", bold=True),
                   "无": Font(name="Calibri", size=10, color="595959")}
-    OWNER_FILLS = {"mavis": PatternFill("solid", fgColor="E8F0ED"), "阿达叔叔": PatternFill("solid", fgColor="EAF1F8"),
+    OWNER_FILLS = {"mavis": PatternFill("solid", fgColor="E8F0ED"), "产品负责人": PatternFill("solid", fgColor="EAF1F8"),
                    "DBA": PatternFill("solid", fgColor="F4E6F0"), "TBD（独立项目）": PatternFill("solid", fgColor="F2F0EA"),
                    "—": PatternFill("solid", fgColor="FFFFFF")}
     OWNER_FONTS = {"mavis": Font(name="Calibri", size=10, color="2F6F5E", bold=True),
-                   "阿达叔叔": Font(name="Calibri", size=10, color="1F5B96", bold=True),
+                   "产品负责人": Font(name="Calibri", size=10, color="1F5B96", bold=True),
                    "DBA": Font(name="Calibri", size=10, color="6B3A86", bold=True),
                    "TBD（独立项目）": Font(name="Calibri", size=10, color="9C5700", bold=True, italic=True)}
     PROGRESS_FILL_100 = PatternFill("solid", fgColor="C6EFCE")
