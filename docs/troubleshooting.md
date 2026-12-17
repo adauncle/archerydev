@@ -176,6 +176,18 @@
 | 2026-11-20 | `2026-11-20_doris-sync-doris-target.md` | 已合（Phase 1：134 dev 演练 59/59；110 prod 待授权）|
 | 2026-11-20 | `2026-11-20_doris-sync-push-110prod.md` | 已发 110 prod（只发代码 + migration 0005，不建库对）|
 | 2026-11-20 | `2026-11-20_doris-sync-multi-target-pair.md` | 已合（唯一键改到配对名；134 dev 双路线演练 24/24；110 prod 待授权）|
+| 2026-12-10 | `2026-12-10_big-table-alert-threshold-display-mismatch.md` | 已发 110 prod（`891f0d7`）|
+| 2026-12-10 | `2026-12-10_ddl-sync-doris-modify-column-strip.md` | 已发 110 prod（`161150c`）|
+| 2026-12-10 | `2026-12-10_ddl-sync-error-message-real-reason.md` | 已发 110 prod（`161150c`）|
+| 2026-12-11 | `2026-12-11_sql-export-xlsx-long-int-precision.md` | 已发 110 prod（`e147aaf`）|
+| 2026-12-14 | `2026-12-14_ddl-sync-doris-modify-comment-only.md` | 已发 110 prod（`809e565`）|
+| 2026-12-15 | `2026-12-15_ddl-sync-doris-add-column-duplicated.md` | 已发 110 prod（`f1cd107`）|
+| 2026-12-15 | `2026-12-15_ddl-sync-doris-add-existing-column.md` | 已发 110 prod（`d150c70`）|
+| 2026-12-15 | `2026-12-15_ddl-sync-doris-after-ref-check.md` | 已发 110 prod（`94f46d2`）|
+| 2026-12-15 | `2026-12-15_gh-ost-rebuild-progress-new-tab.md` | 已发 110 prod（`f9249d9`）|
+| 2026-12-16 | `2026-12-16_gh-ost-rebuild-batch-progress.md` | 已发 110 prod（`b7a3aa0`）|
+| 2026-12-16 | `2026-12-16_gh-ost-rebuild-select-csrf-cookie.md` | 已发 110 prod（`b7a3aa0`）|
+| 2026-12-17 | `2026-12-17_admin-login-csrf-duplicate-submit.md` | 已发 110 prod（`6295043`）|
 | 2026-12-17 | `2026-12-17_raccoonx-deprecated-removal.md` | 已合（RaccoonX 巡检全量移除 113 文件；仓库与 110 prod 的 settings.py 恢复逐字节一致，prod 无需变更）|
 
 ## 维护规则
