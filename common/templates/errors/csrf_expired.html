@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>登录表单已失效 · Archery</title>
+    <style>
+        body {
+            font-family: "Helvetica Neue", Helvetica, Arial, "PingFang SC",
+                         "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            background: #f3f3f4;
+            color: #676a6c;
+            margin: 0;
+            padding: 40px 16px;
+        }
+        .box {
+            max-width: 680px;
+            margin: 0 auto;
+            background: #fff;
+            border: 1px solid #e7eaec;
+            border-radius: 3px;
+            padding: 28px 32px;
+            line-height: 1.8;
+        }
+        h1 {
+            font-size: 22px;
+            color: #676a6c;
+            margin: 0 0 16px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid #e7eaec;
+        }
+        p { margin: 0 0 12px; }
+        .tip { color: #8a8a8a; font-size: 13px; }
+        .btn {
+            display: inline-block;
+            margin-top: 8px;
+            padding: 8px 22px;
+            background: #1ab394;
+            color: #fff;
+            border-radius: 3px;
+            text-decoration: none;
+        }
+        .btn:hover { background: #15a385; color: #fff; }
+    </style>
+</head>
+<body>
+<div class="box">
+    <h1>登录表单已失效</h1>
+    <p>
+        刚才那个登录表单的 <strong>CSRF token</strong> 已经被服务端刷新，
+        所以提交被拦下了 —— <strong>这不是你的密码或账号有问题</strong>。
+    </p>
+    <p class="tip">
+        常见原因：同一个表单被重复提交了一次（双击了「登录」按钮，或网络慢时又按了一次回车）；
+        或者你在另一个标签页重新登录了 Archery ——
+        登录成功后服务端会轮换全站的 CSRF token，之前打开的表单就会失效。
+    </p>
+    <p>
+        <a class="btn" href="{{ login_url }}">重新登录一次</a>
+    </p>
+    <p class="tip">重新登录后即可正常打开目标页面。</p>
+</div>
+</body>
+</html>

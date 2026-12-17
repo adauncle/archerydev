@@ -1,0 +1,12 @@
+fix(admin): Django admin 登录表单重复提交不再 403（登录其实已成功却被挡在门外）
+
+关联 changelog: docs/changelogs/2026-12-17_admin-login-csrf-duplicate-submit.md
+
+根因: django.contrib.auth.login() 内部 rotate_token() 会在登录成功后轮换全站共享的
+csrftoken cookie, 同一个表单再提交一次就必然 "CSRF token from POST incorrect" ->
+403 把已成功的登录结果盖住 (110 prod 日志: 12-15 与 12-17 各一次, 先 302 后 403)。
+
+修法: 自定义 CSRF_FAILURE_VIEW, 只接管 /admin/login/:
+  ① 已认证且 is_staff(= 重复提交, 登录已成功) -> 302 跳回 next
+  ② 其余 /admin/login/ 场景 -> 独立说明页 + 重新登录入口 (普通 Context 渲染, 不碰数据库)
+  ③ 其它路径 -> Django 默认行为, 一字不变

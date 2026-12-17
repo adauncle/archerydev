@@ -94,6 +94,10 @@ ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 # https://docs.djangoproject.com/en/4.0/ref/settings/#csrf-trusted-origins
 CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
 
+# CSRF 失败时的处理：只接管 Django admin 的登录表单（重复提交导致的 403），
+# 其余路径沿用 Django 默认行为。详见 docs/changelogs/2026-12-17_admin-login-csrf-duplicate-submit.md
+CSRF_FAILURE_VIEW = "common.views.csrf_failure"
+
 # 解决nginx部署跳转404
 USE_X_FORWARDED_HOST = True
 
