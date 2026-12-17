@@ -199,11 +199,47 @@ E2E 用的临时 superuser **验完即删**，库里无残留。
 
 ## 8. 110 prod 上线记录
 
-**未发布 —— 110 prod 零变更。**
+> 授权：产品负责人**当轮**在对话里明确指示「推110prod」（2026-12-17）。
+> 目标：`/dbdata/archery_v114_c9236a0`（Django 4.2.30 / Python 3.9.10 / MySQL 5.7.44）。
+> 发布时刻：**2026-12-17 16:20:47**（gunicorn 4 worker 重启）。
 
-- 决策：产品负责人当轮明确选择「先不发，保持零变更」（2026-12-17）；
-- 本轮全程只在 134 dev 真跑；按红线，未经明确授权不动 110 prod；
-- 110 prod 侧两个文件的 md5 仍是上一次发布态
-  （`views.py` = `99e0773b1712f8664b5d3ade8d11653c`、
-  `rebuild_select.html` = `ff3f25cc1f2810b54eb379269909c1fd`），与本次改动无关；
-- 后续若要发布，需单独授权 + 单独记录（届时补本节）。
+### 8.1 发布过程中撞出来的 prod 专属既有故障
+
+prod 的 MySQL 5.7.44 暴露的 I_S 表跟 dev 的 8.0.22 **不一样** ⇒ 8/25 写死的
+`INNODB_TABLESPACES` 在 prod 上报 1109，
+**碎片回收列表从 12-16 发布起就是坏的**（不是本次排序改动引入的）。
+
+本批发布**连带修掉**它（改成运行时探测表空间表名），详见
+`docs/changelogs/2026-12-17_gh-ost-rebuild-list-tablespace-compat.md`。
+
+### 8.2 发布内容与核验
+
+| 文件 | 发布前线上 md5 | 发布后线上 md5（= 本地） |
+|---|---|---|
+| `sql/extensions/ddl_gh_ost/views.py` | `99e0773b1712f8664b5d3ade8d11653c` | `dbfb2cf3ef72b2a89226d5ea6e61d121` |
+| `.../templates/ddl_gh_ost/rebuild_select.html` | `ff3f25cc1f2810b54eb379269909c1fd` | `db0de869f3de4e5fed50f7282672c4a6` |
+
+属主 `archery:archery`、权限 664。备份锚点（回滚 = 拷回原位 + 重启两个服务）：
+
+```
+/dbdata/archery_v114_c9236a0/_bak_rebuild_sort_20261217/sql/extensions/ddl_gh_ost/…
+```
+
+暂存区：`/dbdata/archery_v114_c9236a0/_stage_rebuild_sort_20261217/`
+
+### 8.3 prod 上的验证（零写入，不碰任何业务库）
+
+- 发布前预检 **25 项断言全过**（MySQL 落点 = prod 本机 Archery 元数据库，
+  monkeypatch 掉 `_get_creds` 改写落点，见兼容修复的 changelog）；
+- 模板在 prod 的 Django 4.2.30 上**真渲染**成功（55095 字符，含全部新 UI 元素）；
+- `py_compile`（Python 3.9.10）+ `manage.py check` 均通过；
+- 重启后：两个服务 `active`、journal 报错 **0**；
+  `/login/` 200、`/gh_ost/rebuild/select/` 302、`/gh_ost/rebuild/list/` 302
+  （未登录跳登录，正确）。
+
+### 8.4 未做的事（按红线）
+
+- **未在 prod 建任何账号 / 写 session** —— prod 侧验证全部走「只读 + 改写落点」；
+- **未连任何生产业务库**：验证的 MySQL 落点是 prod 本机 Archery 元数据库；
+- **未触发任何回收任务**，未改任何 task / instance / 用户数据；
+- **未删任何库表**。

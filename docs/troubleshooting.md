@@ -41,6 +41,7 @@
 | 任务列表显示 100%、点进详情显示 86% | 同上 —— `task_list.html` 有 success 特判，`progress.html` / `detail.html` 没有；已在数据层修 |
 | 预检报「目标实例落点是只读副本」，但那台明明是可写的主库/写入节点 | changelog `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` —— **「配了复制关系」不等于「落点是副本」**；判据只看 `@@read_only`/`@@super_read_only`，残留复制配置（线程全 No）已放行 |
 | 碎片回收选表页点表头排序后，页面顺序和表头箭头方向对不上 | changelog `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` §2.2 —— **排序键与展示列不是同一个数**（SQL 排的是 `t.DATA_FREE`，展示列是 `ibd_size` 推出来的真实 free，实测两种排序的 TOP200 只重合 163/200）|
+| prod 上碎片回收选表页拉表报 `Unknown table 'innodb_tablespaces' in information_schema` | changelog `2026-12-17_gh-ost-rebuild-list-tablespace-compat.md` —— **不同 MySQL 实现暴露的 I_S 表不一样**（dev 8.0.22 有 `INNODB_TABLESPACES`，prod 5.7.44 聚合实现只有 `INNODB_SYS_TABLESPACES`），表名写死就 1109；改成运行时探测 |
 
 ### 审批 / 钉钉 OA 相关
 
@@ -190,7 +191,8 @@
 | 2026-12-16 | `2026-12-16_gh-ost-rebuild-select-csrf-cookie.md` | 已发 110 prod（`b7a3aa0`）|
 | 2026-12-17 | `2026-12-17_admin-login-csrf-duplicate-submit.md` | 已发 110 prod（`6295043`）|
 | 2026-12-17 | `2026-12-17_raccoonx-deprecated-removal.md` | 已合（RaccoonX 巡检全量移除 113 文件；仓库与 110 prod 的 settings.py 恢复逐字节一致，prod 无需变更）|
-| 2026-12-17 | `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` | 已合（碎片回收选表页：每页 50 张分页 + 库.表/DATA_FREE/总大小/碎片率 四列可排序；134 dev 真浏览器 E2E 59 项断言全过；110 prod 待授权）|
+| 2026-12-17 | `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` | 已发 110 prod（每页 50 张分页 + 四列可排序；134 dev 真浏览器 E2E 59 项断言全过）|
+| 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-tablespace-compat.md` | 已发 110 prod（表空间来源表改成运行时探测；顺手修掉 prod 自 12-16 起的碎片回收列表 500 既有故障）|
 
 ## 维护规则
 

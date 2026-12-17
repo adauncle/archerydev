@@ -1340,6 +1340,39 @@ def progress_page(request: HttpRequest, workflow_id: int) -> HttpResponse:
 
 
 # ===========================================================================
+# CUSTOM-MODIFIED: 12/17 表空间来源表运行时探测 @ mavis
+# 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-list-tablespace-compat.md
+# ===========================================================================
+def _detect_tablespace_table(cur) -> Optional[str]:
+    """探测目标 MySQL 暴露的 I_S 表空间表名, 返回第一个能用的。
+
+    不同 MySQL 实现暴露的表**不一样**, 写死表名会让另一端直接报
+    1109 "Unknown table 'innodb_tablespaces' in information_schema":
+
+      - 134 dev (MySQL 8.0.22)          -> INFORMATION_SCHEMA.INNODB_TABLESPACES
+      - 110 prod (MySQL 5.7.44 聚合实现) -> INFORMATION_SCHEMA.INNODB_SYS_TABLESPACES
+
+    两张表都有 NAME (= '库/表') 与 FILE_SIZE (= ibd 实际大小) 两列, 语义一致。
+
+    Args:
+        cur: 已打开的 pymysql cursor
+
+    Returns:
+        表名 (字符串); 两张都没有时返回 None (调用方降级: 碎片率恒 0)
+    """
+    for candidate in ("INNODB_TABLESPACES", "INNODB_SYS_TABLESPACES"):
+        try:
+            cur.execute(
+                "SELECT FILE_SIZE FROM INFORMATION_SCHEMA.%s LIMIT 1" % candidate
+            )
+            cur.fetchall()
+            return candidate
+        except Exception:  # noqa: BLE001  (表不存在 -> 换下一张)
+            continue
+    return None
+
+
+# ===========================================================================
 # CUSTOM-MODIFIED: v0.4.5-alpha 视图 —— 碎片回收 @ 2026-08-06 @ mavis
 # 关联设计: docs/designs/2026-08-05_gh-ost-product-design.html v0.4.5 §5
 # ===========================================================================
@@ -1410,6 +1443,7 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
     # ====== 排序参数 (白名单, 绝不把用户输入拼进 SQL) ======
     ## CUSTOM-MODIFIED: 2026-12-17 @ mavis
     ## 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md
+    ## 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-list-tablespace-compat.md
     ##
     ## 排序键必须与**展示列**同口径:
     ##   展示列 "DATA_FREE" 是 8/25 改过的**真实 free**
@@ -1419,36 +1453,19 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
     ##   实测 (134 dev, 323 张 InnoDB 表): 两种排序的 TOP200 只有 163/200 张相同,
     ##   真实可清理空间最大的 django_q_task (18.6MB) 在原排序里只排第 11 位。
     ## => 排序键与展示列不一致 => 点了表头排序, 页面顺序和箭头方向对不上。
-    sort_fields = {
-        # 真实可清理空间 (bytes)
-        "data_free": (
-            "GREATEST(COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH) "
-            "- t.DATA_LENGTH - t.INDEX_LENGTH, 0)",
-        ),
-        # 总大小 (bytes)
-        "size": ("(t.DATA_LENGTH + t.INDEX_LENGTH)",),
-        # 真实碎片率 (%)
-        "pct": (
-            "GREATEST(COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH) "
-            "- t.DATA_LENGTH - t.INDEX_LENGTH, 0) "
-            "/ NULLIF(COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH), 0) * 100",
-        ),
-        # 库.表 名字排序 (两列同方向)
-        "table": ("t.TABLE_SCHEMA", "t.TABLE_NAME"),
-    }
+    ##
+    ## ★ 这里只做**白名单校验** (排哪一列 / 什么方向);
+    ##   真正的 ORDER BY 表达式在连上目标 MySQL **之后**才拼 ——
+    ##   因为排序键里的 ibd 来源表要运行时探测 (不同 MySQL 实现暴露的 I_S 表不一样),
+    ##   见 _detect_tablespace_table()。
+    SORT_KEYS = ("data_free", "size", "pct", "table")
     sort_by = (request.GET.get("sort_by") or "data_free").strip()
-    if sort_by not in sort_fields:
+    if sort_by not in SORT_KEYS:
         sort_by = "data_free"
     sort_dir = (request.GET.get("sort_dir") or "desc").strip().lower()
     if sort_dir not in ("asc", "desc"):
         sort_dir = "desc"
     direction = "ASC" if sort_dir == "asc" else "DESC"
-    order_parts = ["%s %s" % (expr, direction) for expr in sort_fields[sort_by]]
-    if sort_by != "table":
-        # 排序键并列时用 库.表 兜底 => 顺序稳定 (前端分页不会重复行或漏行)
-        order_parts.append("t.TABLE_SCHEMA ASC")
-        order_parts.append("t.TABLE_NAME ASC")
-    order_sql = ", ".join(order_parts)
 
     # 直连 MySQL 查 INFORMATION_SCHEMA（不走 Django ORM）
     import pymysql
@@ -1466,17 +1483,52 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
 
     try:
         with conn.cursor() as cur:
-            # 8/25 改: LEFT JOIN INNODB_TABLESPACES 拿 FILE_SIZE (ibd 实际大小),
+            # 8/25 改: LEFT JOIN <表空间表> 拿 FILE_SIZE (ibd 实际大小),
             #       8.0.22 INFORMATION_SCHEMA.TABLES.DATA_FREE 字段严重虚高
             #       (返回 tablespace 预分配, 不是真可清理碎片, 误导 DBA 看到 99.3% 假象).
             #       真实碎片率 = (FILE_SIZE - DATA - INDEX) / FILE_SIZE
+            #
+            # 12/17 改 (prod 兼容): 表空间表的**名字在不同 MySQL 实现上不一样**, 不能写死 ——
+            #       134 dev (MySQL 8.0.22)          有 INFORMATION_SCHEMA.INNODB_TABLESPACES
+            #       110 prod (MySQL 5.7.44 聚合实现) 有 INFORMATION_SCHEMA.INNODB_SYS_TABLESPACES
+            #       写死任一个, 另一端都直接 1109 "Unknown table ... in information_schema"
+            #       => 运行时探测, 用第一个能 SELECT FILE_SIZE 的; 都没有就降级 (碎片率恒 0)。
+            #       关联: docs/changelogs/2026-12-17_gh-ost-rebuild-list-tablespace-compat.md
+            ts_table = _detect_tablespace_table(cur)
+            if ts_table:
+                ibd_expr = "COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH)"
+                join_sql = (
+                    "LEFT JOIN INFORMATION_SCHEMA.%s its "
+                    "ON its.NAME = CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)" % ts_table
+                )
+            else:
+                # 两张表都没有 => 拿不到 ibd 实际大小, 碎片率退化成 0 (如实显示「测不出」)
+                ibd_expr = "(t.DATA_LENGTH + t.INDEX_LENGTH)"
+                join_sql = ""
+            # 排序键与展示列同口径 (ibd 来源与上面 SELECT 用的是同一个表达式)
+            real_free_expr = "GREATEST(%s - t.DATA_LENGTH - t.INDEX_LENGTH, 0)" % ibd_expr
+            sort_fields = {
+                # 真实可清理空间 (bytes)
+                "data_free": (real_free_expr,),
+                # 总大小 (bytes)
+                "size": ("(t.DATA_LENGTH + t.INDEX_LENGTH)",),
+                # 真实碎片率 (%)
+                "pct": (real_free_expr + " / NULLIF(%s, 0) * 100" % ibd_expr,),
+                # 库.表 名字排序 (两列同方向)
+                "table": ("t.TABLE_SCHEMA", "t.TABLE_NAME"),
+            }
+            order_parts = ["%s %s" % (expr, direction) for expr in sort_fields[sort_by]]
+            if sort_by != "table":
+                # 排序键并列时用 库.表 兜底 => 顺序稳定 (前端分页不会重复行或漏行)
+                order_parts.append("t.TABLE_SCHEMA ASC")
+                order_parts.append("t.TABLE_NAME ASC")
+            order_sql = ", ".join(order_parts)
             cur.execute('''
                 SELECT t.TABLE_SCHEMA, t.TABLE_NAME,
                        t.DATA_FREE, t.DATA_LENGTH, t.INDEX_LENGTH,
-                       COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH) AS ibd_size
+                       ''' + ibd_expr + ''' AS ibd_size
                 FROM INFORMATION_SCHEMA.TABLES t
-                LEFT JOIN INFORMATION_SCHEMA.INNODB_TABLESPACES its
-                  ON its.NAME = CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)
+                ''' + join_sql + '''
                 WHERE t.ENGINE = 'InnoDB'
                   AND t.TABLE_SCHEMA NOT IN ('mysql', 'information_schema',
                                            'performance_schema', 'sys')
