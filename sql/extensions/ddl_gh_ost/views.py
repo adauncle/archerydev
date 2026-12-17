@@ -1353,6 +1353,9 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
 
     入参:
         GET ?instance_id=N  必填，archery Instance.id
+        GET ?sort_by=...    可选，排序列（默认 data_free）:
+                              data_free=可清理空间 | size=总大小 | pct=碎片率 | table=库.表
+        GET ?sort_dir=...   可选，asc | desc（默认 desc）
 
     返回:
         {
@@ -1404,6 +1407,49 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
             "hint": "dev 134 instance 是历史 mirage 密文，配置 CUSTOM_GH_OST_PRECHECK_* 兜底",
         }, status=500)
 
+    # ====== 排序参数 (白名单, 绝不把用户输入拼进 SQL) ======
+    ## CUSTOM-MODIFIED: 2026-12-17 @ mavis
+    ## 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md
+    ##
+    ## 排序键必须与**展示列**同口径:
+    ##   展示列 "DATA_FREE" 是 8/25 改过的**真实 free**
+    ##   (ibd_size - DATA_LENGTH - INDEX_LENGTH), 而原 SQL 排的是 `t.DATA_FREE`
+    ##   —— 8.0.22 那个字段是 tablespace 预分配痕迹 (取值常是 4MB/5MB 整数倍),
+    ##      与真实 free 不是同一个数 (时大时小)。
+    ##   实测 (134 dev, 323 张 InnoDB 表): 两种排序的 TOP200 只有 163/200 张相同,
+    ##   真实可清理空间最大的 django_q_task (18.6MB) 在原排序里只排第 11 位。
+    ## => 排序键与展示列不一致 => 点了表头排序, 页面顺序和箭头方向对不上。
+    sort_fields = {
+        # 真实可清理空间 (bytes)
+        "data_free": (
+            "GREATEST(COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH) "
+            "- t.DATA_LENGTH - t.INDEX_LENGTH, 0)",
+        ),
+        # 总大小 (bytes)
+        "size": ("(t.DATA_LENGTH + t.INDEX_LENGTH)",),
+        # 真实碎片率 (%)
+        "pct": (
+            "GREATEST(COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH) "
+            "- t.DATA_LENGTH - t.INDEX_LENGTH, 0) "
+            "/ NULLIF(COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH), 0) * 100",
+        ),
+        # 库.表 名字排序 (两列同方向)
+        "table": ("t.TABLE_SCHEMA", "t.TABLE_NAME"),
+    }
+    sort_by = (request.GET.get("sort_by") or "data_free").strip()
+    if sort_by not in sort_fields:
+        sort_by = "data_free"
+    sort_dir = (request.GET.get("sort_dir") or "desc").strip().lower()
+    if sort_dir not in ("asc", "desc"):
+        sort_dir = "desc"
+    direction = "ASC" if sort_dir == "asc" else "DESC"
+    order_parts = ["%s %s" % (expr, direction) for expr in sort_fields[sort_by]]
+    if sort_by != "table":
+        # 排序键并列时用 库.表 兜底 => 顺序稳定 (前端分页不会重复行或漏行)
+        order_parts.append("t.TABLE_SCHEMA ASC")
+        order_parts.append("t.TABLE_NAME ASC")
+    order_sql = ", ".join(order_parts)
+
     # 直连 MySQL 查 INFORMATION_SCHEMA（不走 Django ORM）
     import pymysql
     try:
@@ -1435,7 +1481,7 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
                   AND t.TABLE_SCHEMA NOT IN ('mysql', 'information_schema',
                                            'performance_schema', 'sys')
                   AND t.TABLE_TYPE = 'BASE TABLE'
-                ORDER BY t.DATA_FREE DESC
+                ORDER BY ''' + order_sql + '''
                 LIMIT 200
             ''')
             rows = cur.fetchall()
@@ -1473,6 +1519,8 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
         "ok": True,
         "instance_id": instance.id,
         "instance_name": instance.instance_name,
+        "sort_by": sort_by,
+        "sort_dir": sort_dir,
         "tables": tables,
     })
 

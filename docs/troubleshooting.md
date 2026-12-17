@@ -40,6 +40,7 @@
 | task 已 success，详情页/进度页却显示 86% / copying | changelog `2026-11-10_dba-bug-56-ghost-success-progress-snapshot-stale.md` —— `_finalize_task()` 只写 status/finished_at，从不刷新 `progress_*`，页面显示的是最后一次心跳的快照 |
 | 任务列表显示 100%、点进详情显示 86% | 同上 —— `task_list.html` 有 success 特判，`progress.html` / `detail.html` 没有；已在数据层修 |
 | 预检报「目标实例落点是只读副本」，但那台明明是可写的主库/写入节点 | changelog `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` —— **「配了复制关系」不等于「落点是副本」**；判据只看 `@@read_only`/`@@super_read_only`，残留复制配置（线程全 No）已放行 |
+| 碎片回收选表页点表头排序后，页面顺序和表头箭头方向对不上 | changelog `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` §2.2 —— **排序键与展示列不是同一个数**（SQL 排的是 `t.DATA_FREE`，展示列是 `ibd_size` 推出来的真实 free，实测两种排序的 TOP200 只重合 163/200）|
 
 ### 审批 / 钉钉 OA 相关
 
@@ -189,6 +190,7 @@
 | 2026-12-16 | `2026-12-16_gh-ost-rebuild-select-csrf-cookie.md` | 已发 110 prod（`b7a3aa0`）|
 | 2026-12-17 | `2026-12-17_admin-login-csrf-duplicate-submit.md` | 已发 110 prod（`6295043`）|
 | 2026-12-17 | `2026-12-17_raccoonx-deprecated-removal.md` | 已合（RaccoonX 巡检全量移除 113 文件；仓库与 110 prod 的 settings.py 恢复逐字节一致，prod 无需变更）|
+| 2026-12-17 | `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` | 已合（碎片回收选表页：每页 50 张分页 + 库.表/DATA_FREE/总大小/碎片率 四列可排序；134 dev 真浏览器 E2E 59 项断言全过；110 prod 待授权）|
 
 ## 维护规则
 

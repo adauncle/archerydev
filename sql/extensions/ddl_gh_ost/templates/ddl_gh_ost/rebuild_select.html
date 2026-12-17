@@ -78,6 +78,22 @@
   table.rebuild-tables tr.disabled td { color: #c0c4cc; background: #fafafa; }
   table.rebuild-tables tr.disabled input[type=checkbox] { cursor: not-allowed; }
 
+  /* CUSTOM-MODIFIED: 2026-12-17 可排序表头 + 分页 @ mavis
+     关联: docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md */
+  table.rebuild-tables th.sortable { cursor: pointer; user-select: none; }
+  table.rebuild-tables th.sortable:hover { color: #409EFF; background: #f0f6ff; }
+  table.rebuild-tables th .sort-ico { margin-left: 4px; color: #c0c4cc; font-size: 12px; }
+  table.rebuild-tables th.sorted { color: #409EFF; }
+  table.rebuild-tables th.sorted .sort-ico { color: #409EFF; }
+  .rebuild-pager { display: flex; align-items: center; gap: 6px; margin-top: 12px;
+    flex-wrap: wrap; font-size: 13px; color: #606266; }
+  .rebuild-pager button { min-width: 32px; padding: 5px 10px; border: 1px solid #dcdfe6;
+    border-radius: 3px; background: #fff; color: #606266; cursor: pointer; font-size: 13px; }
+  .rebuild-pager button:hover:not(:disabled) { color: #409EFF; border-color: #409EFF; }
+  .rebuild-pager button:disabled { color: #c0c4cc; cursor: not-allowed; background: #f5f7fa; }
+  .rebuild-pager button.active { color: #fff; background: #409EFF; border-color: #409EFF; }
+  .rebuild-pager .pager-info { color: #909399; font-size: 12px; }
+
   /* 碎片率颜色 */
   .rebuild-pct { font-weight: 600; }
   .rebuild-pct.high { color: #F56C6C; }
@@ -169,7 +185,8 @@
 
   {# ============ 步骤 2: 看 top 碎片表 ============ #}
   <div class="rebuild-card" id="card-2" style="display: none;">
-    <div class="rebuild-card-title">第 2 步 · Top 碎片表（按 DATA_FREE 倒序，最多 200 张）</div>
+    {# CUSTOM-MODIFIED: 2026-12-17 标题里的排序说明随当前排序列变 @ mavis #}
+  <div class="rebuild-card-title">第 2 步 · Top 碎片表（<span id="tables-sort-desc">按 DATA_FREE 倒序</span>，最多 200 张）</div>
     <div id="tables-info" class="rebuild-table-info"></div>
     <div id="tables-container">
       <div class="rebuild-state"><i class="fa fa-table"></i>请先选 instance</div>
@@ -184,7 +201,8 @@
       <div class="rebuild-selected-count">
         已选 <b id="selected-count">0</b> 张表
       </div>
-      <button class="rebuild-btn" id="btn-select-all" style="background: #909399;">全选</button>
+      <button class="rebuild-btn" id="btn-select-all" style="background: #909399;"
+              title="选中全部筛选结果（不限当前页）">全选</button>
       <button class="rebuild-btn" id="btn-deselect-all" style="background: #909399;">清空</button>
       <div style="flex: 1;"></div>
       <button class="rebuild-btn success" id="btn-start-rebuild" disabled>
@@ -207,7 +225,30 @@
     filtered: [],         // 应用筛选后的表 (用于 renderTables)
     selected: new Set(),  // "db.table" 集合
     filter: { db: '', table: '', pctMin: 0, pctMax: 100 },
+    // CUSTOM-MODIFIED: 2026-12-17 排序 + 分页 @ mavis
+    // 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md
+    sortBy: 'data_free',  // table | data_free | size | pct  (后端排, 见 views.py rebuild_list)
+    sortDir: 'desc',      // asc | desc
+    page: 1,              // 当前页 (1 起)
+    pageSize: 50,         // 每页张数
   };
+
+  // 可排序列定义: key -> {label, defaultDir}
+  // defaultDir = 首次点该列时的方向 (名称升序, 数值降序 —— 数值大的一般更该先看)
+  var SORT_COLUMNS = {
+    table:     { label: '库.表',     defaultDir: 'asc'  },
+    data_free: { label: 'DATA_FREE', defaultDir: 'desc' },
+    size:      { label: '总大小',    defaultDir: 'desc' },
+    pct:       { label: '碎片率',    defaultDir: 'desc' },
+  };
+
+  function sortLabel() {
+    var col = SORT_COLUMNS[state.sortBy];
+    return col ? col.label : 'DATA_FREE';
+  }
+  function sortDirText() {
+    return state.sortDir === 'asc' ? '正序' : '倒序';
+  }
 
   // ====== 工具：拿 CSRF token (Django 默认 cookie 名 csrftoken) ======
   function getCookie(name) {
@@ -257,9 +298,14 @@
   });
 
   // ====== 步骤 2: 拉表 ======
-  document.getElementById('btn-load-tables').addEventListener('click', loadTables);
+  document.getElementById('btn-load-tables').addEventListener('click', function () { loadTables(); });
 
-  function loadTables() {
+  // CUSTOM-MODIFIED: 2026-12-17 排序参数 + 排序时不重置筛选器 @ mavis
+  // opts.resetFilter: true(默认) = 拉新 instance, 重置筛选条件;
+  //                   false = 仅换排序, 保留当前筛选条件
+  function loadTables(opts) {
+    opts = opts || {};
+    var resetFilter = opts.resetFilter !== false;
     if (!state.instanceId) return;
     var c = document.getElementById('tables-container');
     var info = document.getElementById('tables-info');
@@ -267,7 +313,10 @@
     info.textContent = '';
     setStep(2);
 
-    fetch('/gh_ost/rebuild/list/?instance_id=' + state.instanceId, {
+    var url = '/gh_ost/rebuild/list/?instance_id=' + state.instanceId +
+      '&sort_by=' + encodeURIComponent(state.sortBy) +
+      '&sort_dir=' + encodeURIComponent(state.sortDir);
+    fetch(url, {
       credentials: 'same-origin',
     })
       .then(function (r) { return r.json(); })
@@ -281,8 +330,8 @@
         state.tables = j.tables || [];
         // 8/25 拉表成功后填充 db 下拉 (从 tables 里 unique 出 db)
         populateDbFilter();
-        // 拉新 instance 重置 filter
-        resetFilterInputs();
+        // 拉新 instance 重置 filter (换排序时保留)
+        if (resetFilter) resetFilterInputs();
         // 启用筛选器
         setFiltersDisabled(false);
         applyFilter();
@@ -302,10 +351,19 @@
 
   function populateDbFilter() {
     var sel = document.getElementById('filter-db');
+    // CUSTOM-MODIFIED: 2026-12-17 保留当前选中的库 @ mavis
+    // 换排序会重新拉 TOP200, db 列表可能变化 —— 不能把用户已选的库冲掉
+    var cur = sel.value;
     // 从 state.tables 提取 unique db, 按字母序
     var dbs = Array.from(new Set(state.tables.map(function (t) { return t.db; }))).sort();
-    sel.innerHTML = '<option value="">全部 (' + dbs.length + ')</option>' +
-      dbs.map(function (d) { return '<option value="' + d + '">' + d + '</option>'; }).join('');
+    var opts = ['<option value="">全部 (' + dbs.length + ')</option>'];
+    dbs.forEach(function (d) { opts.push('<option value="' + d + '">' + d + '</option>'); });
+    // 当前选中的 db 在新 TOP200 里可能没了 —— 补一个进去, 保住筛选条件
+    if (cur && dbs.indexOf(cur) === -1) {
+      opts.push('<option value="' + cur + '">' + cur + '</option>');
+    }
+    sel.innerHTML = opts.join('');
+    if (cur) sel.value = cur;
   }
 
   function resetFilterInputs() {
@@ -339,16 +397,21 @@
       if (t.data_free_pct > f.pctMax) return false;
       return true;
     });
+    // CUSTOM-MODIFIED: 2026-12-17 筛选条件变了 => 回到第 1 页 @ mavis
+    state.page = 1;
     renderTables();
     // 顶部 info 加 "显示 X / 共 Y"
     var info = document.getElementById('tables-info');
     var lowCount = state.tables.filter(function (t) { return t.data_free_pct < 5; }).length;
     info.innerHTML = '显示 <b>' + state.filtered.length + '</b> / 共 <b>' + state.tables.length + '</b> 张，' +
       (lowCount > 0 ? '<b>' + lowCount + '</b> 张碎片率&lt;5% 灰显，' : '') +
-      '按 DATA_FREE 倒序。' +
+      '按 ' + sortLabel() + ' ' + sortDirText() + '。' +
       ((f.db || f.table || f.pctMin > 0 || f.pctMax < 100)
         ? '<span style="color: #409EFF;">（已应用筛选）</span>'
         : '<span style="color: #909399;">（灰色行为碎片率 &lt; 5%，不建议操作）</span>');
+    // 卡片标题里的排序说明跟着变
+    var sortDesc = document.getElementById('tables-sort-desc');
+    if (sortDesc) sortDesc.textContent = '按 ' + sortLabel() + ' ' + sortDirText();
   }
 
   // 监听 3 个筛选器
@@ -360,6 +423,56 @@
     resetFilterInputs();
     applyFilter();
   });
+
+  // CUSTOM-MODIFIED: 2026-12-17 分页 (每页 50 张) + 可排序表头 @ mavis
+  // 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md
+  // 分页在前端做 (后端一次返 TOP200), 排序在后端做 (见 views.py rebuild_list)
+  //   —— 排序必须是全库 TOP200 语义, 不能只在已取回的 200 条里排。
+  function renderPager(total, totalPages) {
+    if (total <= state.pageSize) {
+      return '<div class="rebuild-pager"><span class="pager-info">共 ' + total +
+        ' 张（不足一页，不分页）</span></div>';
+    }
+    var p = state.page;
+    var startIdx = (p - 1) * state.pageSize;
+    var endIdx = Math.min(startIdx + state.pageSize, total);
+    var btns = [];
+    btns.push('<button data-page="' + (p - 1) + '"' + (p <= 1 ? ' disabled' : '') +
+      '>上一页</button>');
+    // 页码: 首页 / 末页 / 当前页 ±2, 中间用省略号
+    var shown = [];
+    for (var i = 1; i <= totalPages; i++) {
+      if (i === 1 || i === totalPages || Math.abs(i - p) <= 2) shown.push(i);
+    }
+    var prev = 0;
+    shown.forEach(function (i) {
+      if (prev && i - prev > 1) btns.push('<span class="pager-info">…</span>');
+      btns.push('<button data-page="' + i + '"' + (i === p ? ' class="active"' : '') +
+        '>' + i + '</button>');
+      prev = i;
+    });
+    btns.push('<button data-page="' + (p + 1) + '"' + (p >= totalPages ? ' disabled' : '') +
+      '>下一页</button>');
+    return '<div class="rebuild-pager">' +
+      '<span class="pager-info">共 ' + total + ' 张 / ' + totalPages + ' 页，每页 ' +
+      state.pageSize + ' 张</span>' + btns.join('') +
+      '<span class="pager-info">当前第 ' + p + ' 页（第 ' + (startIdx + 1) + '-' + endIdx + ' 张）</span>' +
+      '</div>';
+  }
+
+  // 点击表头: 同列切换升降序, 换列用该列默认方向
+  function onSortClick(key) {
+    if (!SORT_COLUMNS[key]) return;
+    if (state.sortBy === key) {
+      state.sortDir = (state.sortDir === 'desc' ? 'asc' : 'desc');
+    } else {
+      state.sortBy = key;
+      state.sortDir = SORT_COLUMNS[key].defaultDir;
+    }
+    state.page = 1;
+    // 排序在后端 => 重新拉一次 (保留当前筛选条件)
+    loadTables({ resetFilter: false });
+  }
 
   function renderTables() {
     var c = document.getElementById('tables-container');
@@ -378,7 +491,16 @@
         '<i class="fa fa-search"></i>无匹配表 — 调整筛选条件或点"重置"</div>';
       return;
     }
-    var rows = list.map(function (t) {
+
+    // ====== 分页: 取当前页的切片 ======
+    var pageSize = state.pageSize;
+    var totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+    if (state.page > totalPages) state.page = totalPages;
+    if (state.page < 1) state.page = 1;
+    var startIdx = (state.page - 1) * pageSize;
+    var pageList = list.slice(startIdx, startIdx + pageSize);
+
+    var rows = pageList.map(function (t) {
       var key = t.db + '.' + t.table;
       var pctClass = t.data_free_pct >= 20 ? 'high' : (t.data_free_pct >= 5 ? 'mid' : 'low');
       var disabled = t.data_free_pct < 5 ? 'disabled' : '';
@@ -393,13 +515,26 @@
         t.data_free_pct + '%</span></td>' +
         '</tr>';
     }).join('');
+
+    // ====== 可排序表头 ======
+    var sortTh = function (key, rightAlign) {
+      var sorted = (state.sortBy === key);
+      var ico = sorted
+        ? (state.sortDir === 'asc' ? '<i class="fa fa-sort-asc"></i>' : '<i class="fa fa-sort-desc"></i>')
+        : '<i class="fa fa-sort"></i>';
+      return '<th class="sortable' + (sorted ? ' sorted' : '') + '" data-sort="' + key + '"' +
+        (rightAlign ? ' style="text-align: right;"' : '') + '>' +
+        SORT_COLUMNS[key].label + ' ' + ico + '</th>';
+    };
+
     c.innerHTML =
       '<table class="rebuild-tables"><thead><tr>' +
-      '<th></th><th>库.表</th>' +
-      '<th style="text-align: right;">DATA_FREE</th>' +
-      '<th style="text-align: right;">总大小</th>' +
-      '<th style="text-align: right;">碎片率</th>' +
-      '</tr></thead><tbody>' + rows + '</tbody></table>';
+      '<th></th>' + sortTh('table', false) +
+      sortTh('data_free', true) +
+      sortTh('size', true) +
+      sortTh('pct', true) +
+      '</tr></thead><tbody>' + rows + '</tbody></table>' +
+      renderPager(list.length, totalPages);
 
     // 绑定 checkbox
     c.querySelectorAll('input[type=checkbox]').forEach(function (cb) {
@@ -410,6 +545,27 @@
         var tr = this.closest('tr');
         if (tr) tr.classList.toggle('selected', this.checked);
         updateSelectedCount();
+      });
+    });
+
+    // 绑定表头排序
+    c.querySelectorAll('th.sortable').forEach(function (thEl) {
+      thEl.addEventListener('click', function () {
+        onSortClick(this.getAttribute('data-sort'));
+      });
+    });
+
+    // 绑定分页按钮
+    c.querySelectorAll('button[data-page]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var p = parseInt(this.getAttribute('data-page'), 10);
+        if (isNaN(p) || p < 1 || p > totalPages || p === state.page) return;
+        state.page = p;
+        renderTables();
+        var card = document.getElementById('card-2');
+        if (card && card.scrollIntoView) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
       });
     });
   }
