@@ -1,0 +1,30 @@
+docs(dev): 回填 134 dev DROP 6 张 ext_inspect_* 孤儿表的上线记录
+
+产品负责人当轮授权后，134 dev 上 RaccoonX 巡检遗留的 6 张孤儿表已 DROP。
+仅 134 dev 的 MySQL 变更，110 prod 零改动（prod 本来就没有这些表）。
+
+关键纠正（此前汇报口径有误）：表名带 ext_inspect_ 前缀（InspectMetric 等是
+Django 模型名不是表名），且实际是 6 张不是 4 张 —— ext_inspect_schedule 与
+ext_inspect_schedule_instances 两张为空表，但 InnoDB 不允许在子表存在时删父表
+（ext_inspect_schedule_instances → ext_inspect_schedule → ext_inspect_task），
+单删 4 张会被外键直接拒绝。
+
+DROP 前备份（/opt/archery/prod/_dropped_inspect_tables_20261217/）：
+- schema.sql  6 张表的 CREATE TABLE（含索引与 FK 约束）
+- counts.txt  DROP 前的精确 COUNT(*) + 引擎 + 大小
+- fk_map.txt  完整外键拓扑
+仅结构不含数据 —— 该功能已确认废弃且无保留需求。
+
+执行：按外键依赖顺序先子后父逐张 DROP，全程不关 FOREIGN_KEY_CHECKS。
+
+DROP 后验证：
+- 库里剩余含 inspect 的表 0 张；指向 inspect 表的残留外键 0 条
+- 业务表行数不变：sql_instance 4 → 4，sql_users 12 → 12
+- manage.py check no issues；gunicorn/qcluster 均 active；journal 报错 0
+- HTTP：/login/ 200，四个业务页均 302（未带 session，302 即鉴权正常）
+- django_migrations 的 sql_inspect 3 条账本记录保持不动（不是表）
+
+110 prod 只读核对：0 张 inspect 表、0 条相关外键、0 条迁移记录、13 张 ext_ 表
+全部是别的功能 ⇒ prod 数据库零写入、零 DDL。
+
+CHANGELOG: docs/changelogs/2026-12-17_raccoonx-deprecated-removal.md

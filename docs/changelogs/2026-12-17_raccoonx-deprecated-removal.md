@@ -202,19 +202,23 @@ git grep -nE "sql_inspect|CUSTOM_SQL_INSPECT|RACCOONX|raccoonx" -- "*.py" "*.htm
 
 ## 7. 遗留（本次未做，需另行拍板）
 
-### 7.1 134 dev 的 `inspect_*` 孤儿表
+### 7.1 134 dev 的 `ext_inspect_*` 孤儿表 —— **已于同日 DROP，见 §11**
 
-RaccoonX 的表名是 `inspect_*`（不是 `sql_inspect_*`），134 dev 上仍留有：
+RaccoonX 的表名带 `ext_inspect_` 前缀（`InspectMetric` 等是 Django **模型名**，不是表名），
+134 dev 上共留有 **6 张**：
 
 | 表 | 行数 |
 |---|---|
-| `InspectMetric` | 86,380 |
-| `InspectFinding` | 124 |
-| `InspectIndexAdvice` | 25 |
-| `InspectTask` | 25 |
+| `ext_inspect_metric` | 86,380 |
+| `ext_inspect_finding` | 124 |
+| `ext_inspect_task` | 25 |
+| `ext_inspect_index_advice` | 25 |
+| `ext_inspect_schedule` | 0 |
+| `ext_inspect_schedule_instances` | 0 |
 
 这些表对应的 Django app 已删除，**Django 层面已不再认识它们**（不会再读写）。
-按项目规则「删除 / 重置数据库不在 AI agent 职责内」，**本次未 DROP**，需要时由人工或授权后处理。
+
+> 2026-12-17 当轮获授权后已 DROP，上线记录见 §11。
 
 ### 7.2 prod 的 `archery/urls.py` 存量漂移（与本次清理无关）—— **已于同日补齐，见 §10**
 
@@ -376,3 +380,74 @@ find /dbdata/archery_v114_c9236a0 -type f -newermt '2026-12-17 10:55' (排除 _b
 | `archery/settings.py` | `294b3f8b420067f3a56ba698af026ac5` | 同 | **逐字节一致** |
 | `common/templates/base.html` | `b607f6b30baa85d0be9faf45eb251a0c` | 同 | **逐字节一致** |
 | `archery/urls.py` | `f1261013cd823c1c46340e5202098619` | 同 | **逐字节一致**（本次） |
+
+## 11. 134 dev 上线记录（DROP 6 张 `ext_inspect_*` 孤儿表）
+
+> 时间：2026-12-17 11:22 CST　授权：产品负责人当轮明确同意
+> 改动范围：**仅 134 dev 的 MySQL**，110 prod 零改动（prod 本来就没有这些表）
+
+### 11.1 DROP 前的勘查（只读）
+
+| 检查项 | 结果 |
+|---|---|
+| 134 dev MySQL | host=`archery` / port=3306 / MySQL **8.0.22** / 库 `archery_prod` |
+| 含 inspect 的表 | **6 张**，全部 `ext_inspect_` 前缀（`ext_inspect_metric` / `finding` / `task` / `index_advice` / `schedule` / `schedule_instances`） |
+| 触发器 / 视图 / 事件 | 全部 **0**（无任何逻辑依赖这些表） |
+| 外键拓扑 | 5 条表内 FK + 5 条指向 `sql_instance` / `sql_users` |
+| `django_migrations` 里 `sql_inspect` | 3 条迁移账本记录（**不是表**，Django 已不读该 app，保留不动） |
+
+> ⚠️ **为什么不只删 4 张**：`ext_inspect_schedule_instances` → `ext_inspect_schedule`，
+> `ext_inspect_schedule` → `ext_inspect_task`，InnoDB 不允许在子表存在时删父表
+> （会直接报 `Cannot drop table ... referenced by a foreign key constraint`）。
+> 且这两张本来就是同一功能的表、且为空 —— 一并删才是完整且自洽的清理。
+
+### 11.2 DROP 前备份（可重建空表）
+
+备份目录 `/opt/archery/prod/_dropped_inspect_tables_20261217/`：
+
+| 文件 | 内容 |
+|---|---|
+| `schema.sql`（8,023 B） | 6 张表的 `CREATE TABLE`（含索引与 FK 约束）+ `SET FOREIGN_KEY_CHECKS` 包裹 |
+| `counts.txt`（295 B） | DROP 前的**精确行数**（`COUNT(*)`）+ 估算行数 + 引擎 + 大小 |
+| `fk_map.txt`（1,219 B） | 完整外键拓扑（子表.字段 → 父表.字段 + 约束名） |
+
+仅结构、不含数据 —— 该功能已确认废弃且无保留需求。
+
+### 11.3 执行
+
+按**外键依赖顺序**（先子表后父表）逐张 DROP，全程 **不关闭 `FOREIGN_KEY_CHECKS`**：
+
+```
+DROP TABLE `ext_inspect_schedule_instances`  -> OK   (子表 → ext_inspect_schedule)
+DROP TABLE `ext_inspect_finding`             -> OK   (子表 → ext_inspect_task)
+DROP TABLE `ext_inspect_index_advice`        -> OK   (子表 → ext_inspect_task)
+DROP TABLE `ext_inspect_metric`              -> OK   (子表 → ext_inspect_task)
+DROP TABLE `ext_inspect_schedule`            -> OK   (子表 → ext_inspect_task)
+DROP TABLE `ext_inspect_task`                -> OK   (父表, 最后)
+```
+
+### 11.4 DROP 后验证
+
+| 检查项 | 结果 |
+|---|---|
+| 库里剩余含 inspect 的表 | **0 张** ✅ |
+| 指向 inspect 表的残留外键 | **0 条** ✅ |
+| 业务表 `sql_instance` 行数 | 前 4 → 后 **4** ✅ |
+| 业务表 `sql_users` 行数 | 前 12 → 后 **12** ✅ |
+| `manage.py check` | `System check identified no issues (0 silenced)` |
+| gunicorn / qcluster | 均 **active** |
+| HTTP 探测（本机 9003） | `/login/` 200；`/sqlworkflow/`、`/gh_ost/admin_list/`、`/gh_ost/rebuild/select/`、`/gh_ost/rebuild/progress/batch/` 均 302（未带 session，302 即鉴权正常） |
+| 近 5 分钟 journal 报错数 | **0** |
+| `django_migrations` 的 sql_inspect 记录 | 仍 3 条（未动，见 §11.1） |
+
+### 11.5 110 prod 零改动确认（只读核对）
+
+| 检查项 | prod 结果 |
+|---|---|
+| MySQL | host=`yearning` / **5.7.44-log** / 库 `archery` |
+| 含 inspect 的表 | **0 张**（prod 从未部署过该 app） |
+| 含 `ext_` 前缀的表 | 13 张，**全是别的功能**（`ext_ddl_ghost_task` / `ext_ddl_sync_*` / `ext_dingtalk_oa_event_log` / `ext_approval_*` / `ext_workflow_audit_external` / `ext_core_business_table` / `ext_sql_type_registry` / `ext_group_dingtalk_auditor`） |
+| 指向 inspect 表的外键 | **0 条** |
+| `django_migrations` 的 sql_inspect 记录 | **0 条** |
+
+⇒ 本次 DROP **只发生在 134 dev**；110 prod 数据库零写入、零 DDL。
