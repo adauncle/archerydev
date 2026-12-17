@@ -216,7 +216,7 @@ RaccoonX 的表名是 `inspect_*`（不是 `sql_inspect_*`），134 dev 上仍�
 这些表对应的 Django app 已删除，**Django 层面已不再认识它们**（不会再读写）。
 按项目规则「删除 / 重置数据库不在 AI agent 职责内」，**本次未 DROP**，需要时由人工或授权后处理。
 
-### 7.2 prod 的 `archery/urls.py` 存量漂移（与本次清理无关）
+### 7.2 prod 的 `archery/urls.py` 存量漂移（与本次清理无关）—— **已于同日补齐，见 §10**
 
 prod 那份 `archery/urls.py` 比仓库少 3 行**注释**：
 
@@ -225,7 +225,9 @@ prod 那份 `archery/urls.py` 比仓库少 3 行**注释**：
 ```
 
 代码本身（`CUSTOM_DDL_SYNC_ENABLED` 那段 include）两边**都有**，行为无差异，纯注释缺失。
-属于 2026-09-01 那次改动的存量漂移，本次未一并处理。
+属于 2026-09-01 那次改动的存量漂移。
+
+> 2026-12-17 当轮获授权后已补齐，上线记录见 §10。
 
 ### 7.3 一次性清理脚本未入库
 
@@ -310,3 +312,67 @@ docstring 用「某次真事故」解释这个脚本为什么存在，但引用�
 > 说明：22 个历史 HTML 全部在脚本第 55 行（`<nav>` 查找）就抛 `AttributeError` ——
 > 那是**本次改动之前就存在**的行为（这些老文档不是用新交付模板生成的），
 > 新旧版表现一致，与本次清理无关。
+
+## 10. 110 prod 上线记录（`archery/urls.py` 注释补齐）
+
+> 时间：2026-12-17 11:08 CST　授权：产品负责人当轮明确同意
+> 改动范围：**1 个文件 / 3 行注释**，零代码变更、零数据库写入
+
+### 10.1 改前比对（unified diff，仓库 → prod）
+
+```diff
+--- REPO
++++ PROD
+@@ -48,7 +48,4 @@
+     ]
+ 
+-## CUSTOM-MODIFIED: DDL 跨库同步 二次开发 —— 接入 URL 路由 @ 2026-09-01 @ mavis
+-## 关联设计: docs/designs/2026-09-01_ddl-sync-implementation-design.md §2
+-## 库对管理 + 5 AJAX 端点 (D7+D8), 5 端点 D8 阶段 2 启用
+ if getattr(settings, "CUSTOM_DDL_SYNC_ENABLED", False):  # pragma: no cover
+```
+
+⇒ 差异**只有这 3 行注释**；`CUSTOM_DDL_SYNC_ENABLED` 那段 include 两边完全相同
+⇒ URLConf 解析结果不变 ⇒ 行为零变化
+
+### 10.2 发布动作
+
+| 步骤 | 结果 |
+|---|---|
+| 备份 | `/dbdata/archery_v114_c9236a0/_bak_urls_comments_20261217/urls.py`（原版 2277 B，`archery:archery`） |
+| 推送 | `scripts/_deploy.py` scp → 远端 md5 `f1261013cd823c1c46340e5202098619` = 本地，**MD5 MATCH** |
+| 属主 / 权限 / SELinux | 推送前后完全一致：`archery:archery`、`-rw-rw-rw-.`、`unconfined_u:object_r:unlabeled_t:s0` |
+| 文件特征 | LF（crlf=0）、无 BOM —— 与仓库一致 |
+| 重启 | `systemctl restart archery-v114-gunicorn` → 11:08:41 active，Main PID 39711，4 个 worker 正常 boot |
+| qcluster | **未重启**（注释变更与队列无关，最小化 prod 变更面），状态 active |
+
+### 10.3 上线后验证
+
+| 检查项 | 结果 |
+|---|---|
+| `resolve("/sqlworkflow/")` | → `sql:sql.views.sqlworkflow` |
+| `resolve("/gh_ost/admin_list/")` | → `ddl_gh_ost:admin_list` |
+| `resolve("/gh_ost/rebuild/select/")` | → `ddl_gh_ost:rebuild_select` |
+| `resolve("/gh_ost/rebuild/progress/batch/")` | → `ddl_gh_ost:rebuild_progress_batch` |
+| urlpatterns 总数 | 452，其中 sql_inspect 相关 **0** |
+| 运行中进程加载的 urls.py | 含 DDL 跨库同步注释 = **True**；含 sql_inspect = **False** |
+| 重启后 journal 报错数 | **0** |
+| 公网探测 | `/` → 302、`/login/` → 200、`/admin/login/` → 302 |
+| 磁盘 md5 | `f1261013cd823c1c46340e5202098619` = 仓库 |
+
+### 10.4 零写入证据
+
+```
+find /dbdata/archery_v114_c9236a0 -type f -newermt '2026-12-17 10:55' (排除 _bak_*/venv/logs/*.pyc)
+→ 2026-12-17 11:08  archery:archery  /dbdata/archery_v114_c9236a0/archery/urls.py
+```
+
+⇒ 本次对 prod 文件系统的改动**只有 1 个文件**；数据库零写入、零 DDL / DML。
+
+### 10.5 至此 prod 与仓库的三份关键配置全部对齐
+
+| 文件 | 仓库 md5 | prod md5 | 状态 |
+|---|---|---|---|
+| `archery/settings.py` | `294b3f8b420067f3a56ba698af026ac5` | 同 | **逐字节一致** |
+| `common/templates/base.html` | `b607f6b30baa85d0be9faf45eb251a0c` | 同 | **逐字节一致** |
+| `archery/urls.py` | `f1261013cd823c1c46340e5202098619` | 同 | **逐字节一致**（本次） |

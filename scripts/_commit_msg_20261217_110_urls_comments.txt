@@ -1,0 +1,27 @@
+docs(prod): 回填 110 prod 补齐 archery/urls.py 注释漂移的上线记录
+
+prod 的 archery/urls.py 比仓库少 3 行 DDL 跨库同步注释（代码两边完全相同，
+行为零差异），属 2026-09-01 那次改动的存量漂移。经产品负责人当轮授权后补齐。
+
+改动范围：1 个文件 / 3 行注释，零代码变更、零数据库写入。
+
+发布动作：
+- 备份 /dbdata/archery_v114_c9236a0/_bak_urls_comments_20261217/urls.py（原版 2277 B）
+- scp 推送后远端 md5 f1261013cd823c1c46340e5202098619 = 本地，MD5 MATCH
+- 属主/权限/SELinux 上下文推送前后一致：archery:archery / -rw-rw-rw-. / unlabeled_t
+- systemctl restart archery-v114-gunicorn → 11:08:41 active，Main PID 39711
+- qcluster 未重启（注释变更与队列无关，最小化 prod 变更面）
+
+上线后验证：
+- resolve 四条关键路由全部命中（sqlworkflow / gh_ost admin_list / rebuild select /
+  rebuild progress batch）
+- urlpatterns 总数 452，其中 sql_inspect 相关 0
+- 运行中进程加载的 urls.py：含 DDL 注释 True、含 sql_inspect False
+- 重启后 journal 报错数 0
+- 公网：/ → 302、/login/ → 200、/admin/login/ → 302
+- 零写入证据：find -newermt 只命中 archery/urls.py 一个文件
+
+至此 prod 与仓库三份关键配置全部逐字节一致：
+settings.py 294b3f8b / urls.py f1261013 / base.html b607f6b3
+
+CHANGELOG: docs/changelogs/2026-12-17_raccoonx-deprecated-removal.md
