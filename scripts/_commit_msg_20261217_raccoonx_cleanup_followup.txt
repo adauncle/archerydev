@@ -1,0 +1,32 @@
+fix(scripts): 补上 RaccoonX 清理漏掉的第二处组件档案 + 去掉通用工具里的死引用
+
+第一次清理（e952496）之后做了一次大小写不敏感的全仓 git grep 复查，
+发现还有 3 处漏网，都在 scripts/ 下的通用工具里，其中 1 处是真 bug。
+
+scripts/check_html_delivery.py（真 bug）：
+  这个文件里有两处按文件名匹配的档案，第一轮只清了 §3 的关键词档案 PROFILES，
+  漏了 §7 的组件档案 COMPONENT_PROFILES——它唯一的匹配文件
+  raccoonx-integration-design-v2.html 已随该功能删除，档案本身已是死代码，
+  但仍躺在通用工具里并指向一个不存在的文件。
+  修法：清空为 {}，所有文档统一走 DEFAULT_COMPONENTS（12 项）。
+  行为零变化是算出来的：旧档案唯一键在全仓命中 0 个文件 ⇒ 对任何输入都是死代码。
+  另外把 §6 注释里指向已删功能的日期与阶段号（2026-10-28 / Phase 0）去掉，
+  PENDING_BAN 黑名单与「待启动」白名单行为一个字没动。
+
+scripts/check_js_syntax.py：
+  docstring 用「某次真事故」解释脚本存在的理由，但引用的具体静态 JS 路径
+  已随功能删除。事故教训完整保留，只去掉死路径。
+
+scripts/check_py39_compat.py：
+  两处注释拿已删源码举例（误判示例、带 BOM 误报示例），改成通用表述；
+  判据正则与逻辑一个字没动。
+
+验证：
+- python scripts/check_py39_compat.py → 90 个文件全 OK，PASS
+- python scripts/check_js_syntax.py   → 67 个文件全 OK
+- check_html_delivery.py 新旧版对全部 22 个已跟踪 HTML 逐个跑：21 个输出逐字节
+  相同，第 22 个仅 stdout/stderr 交错顺序不同、内容相同（那 22 个老文档在脚本
+  第 55 行 <nav> 查找处抛 AttributeError，是本次改动之前就有的行为）
+- 大小写不敏感全仓复查：check_js_syntax.py / check_py39_compat.py 已 0 命中
+
+CHANGELOG: docs/changelogs/2026-12-17_raccoonx-deprecated-removal.md

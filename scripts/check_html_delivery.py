@@ -73,6 +73,7 @@ print("[2] 编号: 侧边 %d / 移动 %d / 顶栏 %d / 章节 %d / kicker %s -> 
 #    (RaccoonX / Phase 0-3 / ext_inspect_* / health_score ...) 跟着一起没了,
 #    否则会给**任何**非 RaccoonX 文档判一堆"关键词不足"。现在默认不查关键词,
 #    新文档要查就在下面按文件名加一条 PROFILES。
+#    ⚠️ 同理 §7 的 COMPONENT_PROFILES 也一并清空 (两处档案都在 2026-12-17 清的)。
 DEFAULT_REQUIRED = {}
 
 PROFILES = {}
@@ -110,8 +111,8 @@ for b in BANNED_ID:
 print("[5] 身份标识: %d 项黑名单均未命中 -> OK" % len(BANNED_ID))
 
 # ---------- 6. 待办类内容 ----------
-# 决策已全部拍板 (2026-10-28), 本文稿不该再留"待拍板/待评审"这类悬空项。
-# 白名单: "待启动" 是**刻意状态**(Phase 0 决策为暂不执行), 不是遗留待办。
+# 决策已全部拍板, 文稿不该再留"待拍板/待评审"这类悬空项。
+# 白名单: "待启动" 是**刻意状态**(该轮明确决定暂不执行), 不是遗留待办。
 PENDING_BAN = ["TODO", "TBD", "FIXME", "待拍板", "待评审", "待定", "待补充", "待完善"]
 for p in PENDING_BAN:
     if p in html:
@@ -135,23 +136,11 @@ DEFAULT_COMPONENTS = {
     "mono 等宽": 'class="mono"',
 }
 
-COMPONENT_PROFILES = {
-    "raccoonx-integration-design-v2.html": {
-        "stat 数字卡": 'class="stat-n"',
-        "timeline 时间线": 'class="timeline"',
-        "opt 选项卡": 'class="opt',
-        "callout 提示": 'class="callout',
-        "table 表格": "<table",
-        "figure 图": "<figure",
-        "inline svg": "<svg",
-        "verdict 徽标": 'class="tag tag-ok"',
-        "mono 等宽": 'class="mono"',
-        "wire 线框": 'class="wire"',
-        "spec 规格表": 'class="spec"',
-        "确定性分区": 'class="certain"',
-        "cbox 分类框": 'class="cbox',
-    },
-}
+# ⚠️ 2026-12-17: RaccoonX 数据库巡检已废弃移除, 原来那份组件档案也跟着没了 ——
+#    它唯一的匹配文件 raccoonx-integration-design-v2.html 已随该功能一起删除,
+#    档案里的 wire 线框 / spec 规格表 / 确定性分区 / cbox 分类框 也是那套文档专属的。
+#    现在所有文档统一走 DEFAULT_COMPONENTS。
+COMPONENT_PROFILES = {}
 
 COMPONENTS = dict(DEFAULT_COMPONENTS)
 for _k, _v in COMPONENT_PROFILES.items():

@@ -50,7 +50,7 @@ RUNTIME_APIS = [
 
 # Django 5.x 才有的 API (110 prod = Django 4.2)
 # ⚠️ 判据必须写死"真的是 Django 的 Field(...)" —— 否则会把**同名普通函数关键字参数**
-#    (RaccoonX 源码里 `def _ct_pg(data, flavor, db_default='postgres')` 这种) 误判成不兼容。
+#    (业务代码里 `def _ct_pg(data, flavor, db_default='postgres')` 这种) 误判成不兼容。
 DJANGO5_APIS = [
     (r"models\.CheckConstraint\(\s*condition\s*=", "CheckConstraint(condition=) 是 Django 5.1+, 4.2 要用 check="),
     (r"\bField\([^)]*\bcondition\s*=", "Field(condition=) 是 Django 5.1+, 4.2 要用 check="),
@@ -79,7 +79,7 @@ def check_syntax(path, src):
     problems = []
     # ⚠️ UTF-8 BOM: Python 编译器**接受**带 BOM 的源文件 (按 bytes 读时),
     #    但把文本读成 str 再 ast.parse 会报 U+FEFF 错 → 必须先剥掉, 否则误报。
-    #    (RaccoonX 源码里有 5 个文件带 BOM, 全部是误报)
+    #    (二次开发源码里带 BOM 的文件全部是误报)
     if src.startswith("\ufeff"):
         src = src[1:]
     try:

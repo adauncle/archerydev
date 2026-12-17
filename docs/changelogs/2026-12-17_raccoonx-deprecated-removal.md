@@ -2,7 +2,7 @@
 
 > 日期：2026-12-17
 > 类型：refactor + chore（废弃功能全量移除；顺带消除仓库与 110 prod 的配置分叉）
-> 影响模块：`archery/settings.py`、`archery/urls.py`、`common/templates/base.html`、`requirements.txt`、`docs/troubleshooting.md`、`scripts/check_py39_compat.py`、`scripts/check_html_delivery.py`、`scripts/dev_verify/_dd_cleanup.sh`
+> 影响模块：`archery/settings.py`、`archery/urls.py`、`common/templates/base.html`、`requirements.txt`、`docs/troubleshooting.md`、`scripts/check_py39_compat.py`、`scripts/check_html_delivery.py`、`scripts/check_js_syntax.py`、`scripts/dev_verify/_dd_cleanup.sh`
 > 关联：无（与碎片回收系列、Django admin CSRF 修复无关）
 > 删除规模：113 个文件 / 27,750 行
 
@@ -129,12 +129,26 @@
 
 ### 5.1 活代码零残留
 
+**应用代码（`archery/` `common/` `sql/` `dashboard/` `sql_api/` `tests/`）—— 0 命中：**
+
 ```
 git grep -nE "sql_inspect|CUSTOM_SQL_INSPECT|RACCOONX|raccoonx" -- "*.py" "*.html" "*.txt" "*.sh" "*.ps1" "*.bat" ":!docs/*" ":!scripts/*"
 → 无输出
 ```
 
-剩余引用只在**历史记录**里（按 §2 口径保留不改写）：历史 changelog / designs / reports、历史 commit message 存档、以及几个一次性证据脚本。
+**`scripts/` 下剩余命中**（全部是**历史记录性质**，不是活的依赖）：
+
+| 文件 | 性质 | 处置 |
+|---|---|---|
+| `scripts/_commit_msg_*.txt`（含本次） | commit message 存档 | 保留 |
+| `scripts/_fill_changelog_e6/e8/e9*.py` | 历史 changelog 填充脚本，正文是当时写进 changelog 的原文 | 保留 |
+| `scripts/_patch_110_settings_csrf.py` | 当天 CSRF 修复的证据脚本（已被 `2026-12-17_admin-login-csrf-duplicate-submit.md` 引用） | 保留 |
+| `scripts/check_html_delivery.py` | **通用工具**，§3 关键词档案 + §7 组件档案都带过 RaccoonX | **已清理，见 §9.1 / §9.2**；保留了「为什么清空」的说明注释（含 RaccoonX 字样，属历史记录）|
+| `scripts/check_js_syntax.py` | **通用工具**，docstring 引用过已删的静态 JS 路径 | **已清理，见 §9.3**（现 0 命中）|
+| `scripts/check_py39_compat.py` | **通用工具**，注释拿已删源码举例 | **已清理，见 §9.4**（现 0 命中）|
+
+**`docs/` 下剩余命中**：历史 changelog / designs / reports 里的历史性提及（按 §2 口径保留不改写）
+＋ 本文档 ＋ `docs/troubleshooting.md` 的索引行。
 
 ### 5.2 134 dev 实机验证（真跑）
 
@@ -227,3 +241,72 @@ prod 那份 `archery/urls.py` 比仓库少 3 行**注释**：
 
 - `docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md` —— §15 遗留表第 4 条「110 prod 未部署」（**本次已删除该文件**，结论保留在本文档 §3）
 - `docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md` —— `croniter` 依赖来源（**本次已删除**）
+
+## 9. 第二轮补漏（提交后全仓复查发现）
+
+第一次 commit 之后做了一次**大小写不敏感的全仓 `git grep` 复查**
+（`git grep -lIi -E "sql_inspect|custom_sql_inspect|raccoonx|ext_inspect"`），
+发现还有 3 处漏网 —— 都在 `scripts/` 下的**通用工具**里，其中 1 处是真 bug。
+
+### 9.1 `scripts/check_html_delivery.py` —— 漏掉第二处 RaccoonX 档案（真 bug）
+
+这个文件里有**两处**按文件名匹配的档案，第一轮只清了 §3 的关键词档案 `PROFILES`，
+**漏了 §7 的组件档案 `COMPONENT_PROFILES`**：
+
+```python
+COMPONENT_PROFILES = {
+    "raccoonx-integration-design-v2.html": { ... 13 项组件 ... },   # ← 漏改
+}
+```
+
+该档案唯一的匹配文件 `raccoonx-integration-design-v2.html` 已随本次清理删除，
+⇒ 档案本身已是**死代码**，但仍躺在通用工具里（且指向一个不存在的文件）。
+
+**修法**：清空为 `{}`，所有文档统一走 `DEFAULT_COMPONENTS`（12 项）。
+
+**行为零变化的证明**（不是"应该没问题"，是算出来的）：
+
+```python
+OLD_KEYS = ['raccoonx-integration-design-v2.html']
+hits = [p for p in git ls-files if any(k in p for k in OLD_KEYS)]
+→ hits = []        # 全仓 0 个文件命中该键
+```
+
+旧档案对**任何现存输入**都不会被选中 ⇒ 删除它对所有输入行为完全一致。
+
+### 9.2 `scripts/check_html_delivery.py` —— 注释里的死引用
+
+| 位置 | 原文 | 改后 |
+|---|---|---|
+| §6 注释 | 「决策已全部拍板 (2026-10-28)…(Phase 0 决策为暂不执行)」 | 去掉已删功能的日期与阶段号，保留行为说明 |
+| §3 注释 | 未提 §7 也有档案 | 补一句「§7 的 COMPONENT_PROFILES 也一并清空」 |
+
+行为不变（`PENDING_BAN` 黑名单与「待启动」白名单一个字没动）。
+
+### 9.3 `scripts/check_js_syntax.py` —— docstring 里的死路径
+
+docstring 用「某次真事故」解释这个脚本为什么存在，但引用的具体文件路径已随功能删除：
+
+- 原文：「2026-10-29 RaccoonX 巡检 Phase 1: `sql/extensions/sql_inspect/static/sql_inspect/inspect.js` 的文件头误用了 Python 三引号 docstring」
+- 改后：「2026-10-29 某个二次开发功能上线时, 前端一个静态 JS 文件的文件头误用了 Python 三引号 docstring」
+
+**事故教训完整保留**（这才是脚本存在的理由），只去掉指向已删文件的死路径。
+
+### 9.4 `scripts/check_py39_compat.py` —— 注释里的死代码示例
+
+两处注释拿已删的 RaccoonX 源码举例（误判示例、带 BOM 误报示例），
+改成通用表述，**判据正则与逻辑一个字没动**。
+
+### 9.5 补漏后的验证
+
+| 检查 | 结果 |
+|---|---|
+| `python scripts/check_py39_compat.py` | 90 个文件全 OK → `[PASS] 全部 90 个文件兼容 Python 3.9 + Django 4.2` |
+| `python scripts/check_js_syntax.py` | 67 个文件全 OK → `[OK] 全部 67 个文件通过` |
+| `check_html_delivery.py` 新旧版对全部 22 个已跟踪 HTML 逐个跑 | 21 个输出**逐字节相同**；第 22 个仅 stdout/stderr 交错顺序不同，内容相同 |
+| 旧 `COMPONENT_PROFILES` 命中现存文件的数量 | **0**（§9.1 的计算） |
+| 大小写不敏感全仓复查 | `scripts/` 下仅剩 §5.1 表里列的历史记录类文件；`check_js_syntax.py` / `check_py39_compat.py` 已 **0 命中** |
+
+> 说明：22 个历史 HTML 全部在脚本第 55 行（`<nav>` 查找）就抛 `AttributeError` ——
+> 那是**本次改动之前就存在**的行为（这些老文档不是用新交付模板生成的），
+> 新旧版表现一致，与本次清理无关。
