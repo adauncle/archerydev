@@ -15,7 +15,7 @@ ENTRY = """
 Type: project-context
 
 - **规则**：在 134 dev（`/opt/archery/prod`）跑 pytest **一律加 `--reuse-db`**。
-  形状：`python scripts/_pytest134.py "tests/" --deselect tests/test_sql_inspect_tasks.py --reuse-db`
+  形状：`python scripts/_pytest134.py "tests/ --reuse-db"`
 - **根因**：`archery/settings.py` 把测试库名固定成 `test_archery`（`DATABASES.default.TEST.NAME`）。
   不加 `--reuse-db` 时 pytest-django 会 DROP + CREATE 这个库；134 dev 的 MySQL 8.0.22 装了
   `connection_control` 插件（`connection_control_min_connection_delay=600000` ms = 10 分钟，

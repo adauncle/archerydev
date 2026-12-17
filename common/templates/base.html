@@ -166,45 +166,6 @@
                             <!-- /.nav-second-level -->
                         </li>
                     {% endif %}
-                    {# CUSTOM-MODIFIED: RaccoonX 数据库巡检 菜单 @ 2026-10-29 @ mavis #}
-                    {# 守卫: sql_inspect_menu_visible (后端算好的单一布尔量) #}
-                    {# ⚠️ 不能写成 "user.is_superuser or perms.sql_inspect.view_inspecttask" #}
-                    {#    功能关闭时 app 不在 INSTALLED_APPS, superuser 会短路看到菜单 → {% url %} 500 #}
-                    {#    项目同款坑: docs/changelogs/2026-09-02_ddl-sync-w2-d11-namespace-fix.md #}
-                    {# 关联 changelog: docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md #}
-                    {# 关联设计: docs/designs/2026-10-28_raccoonx-integration-design-v2.md §3.8 #}
-                    {# 分配: DBA 在 admin 后台 /admin/auth/group/<id>/change/ 勾选 "Can view inspect task" #}
-                    {% if sql_inspect_menu_visible %}
-                        <li>
-                            <a href="#"><i class="fa fa-heartbeat fa-fw"></i> 数据库巡检<span class="fa arrow"></span></a>
-                            <ul class="nav nav-second-level collapse">
-                                <li>
-                                    <a href="{% url 'sql_inspect:task_list' %}"><i class="fa fa-list fa-fw"></i> 巡检任务</a>
-                                </li>
-                                {# CUSTOM-MODIFIED: Phase 1.5 定时巡检子项 @ 2026-10-29 @ mavis #}
-                                {# 守卫: sql_inspect_can_manage_schedule (后端算好, 与视图同一个判据) #}
-                                {# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md #}
-                                {% if sql_inspect_can_manage_schedule %}
-                                <li>
-                                    <a href="{% url 'sql_inspect:schedule_list' %}"><i class="fa fa-clock-o fa-fw"></i> 定时巡检</a>
-                                </li>
-                                {% endif %}
-                                {# CUSTOM-MODIFIED: Phase 2 趋势/基线/巡检项子项 @ 2026-10-29 @ mavis #}
-                                {# 守卫: sql_inspect_menu_visible (与巡检任务同一个判据) #}
-                                {# 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md #}
-                                <li>
-                                    <a href="{% url 'sql_inspect:trend' %}"><i class="fa fa-line-chart fa-fw"></i> 巡检趋势</a>
-                                </li>
-                                <li>
-                                    <a href="{% url 'sql_inspect:baseline_list' %}"><i class="fa fa-sliders fa-fw"></i> 巡检基线</a>
-                                </li>
-                                <li>
-                                    <a href="{% url 'sql_inspect:query_config' %}"><i class="fa fa-cogs fa-fw"></i> 巡检项配置</a>
-                                </li>
-                            </ul>
-                            <!-- /.nav-second-level -->
-                        </li>
-                    {% endif %}
                     {% if perms.sql.menu_query %}
                         <li>
                             <a href="#"><i class="fa fa-search fa-fw"></i> SQL查询<span class="fa arrow"></span></a>

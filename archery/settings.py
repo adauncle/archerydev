@@ -93,8 +93,7 @@ ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 
 # https://docs.djangoproject.com/en/4.0/ref/settings/#csrf-trusted-origins
 CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
-
-# CSRF 失败时的处理：只接管 Django admin 的登录表单（重复提交导致的 403），
+# CSRF 失败时的处理: 只接管 Django admin 的登录表单(重复提交导致的 403),
 # 其余路径沿用 Django 默认行为。详见 docs/changelogs/2026-12-17_admin-login-csrf-duplicate-submit.md
 CSRF_FAILURE_VIEW = "common.views.csrf_failure"
 
@@ -176,10 +175,6 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "common.utils.global_info.global_info",
-                ## CUSTOM-MODIFIED: RaccoonX 数据库巡检 菜单守卫 @ 2026-10-29 @ mavis
-                ## 关联 changelog: docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md
-                ## 功能关闭时 (app 不在 INSTALLED_APPS) 菜单干净地消失, 不会 NoReverseMatch 500
-                "sql.extensions.sql_inspect.context_processors.sql_inspect_info",
             ],
         },
     },
@@ -499,107 +494,6 @@ if CUSTOM_DDL_SYNC_ENABLED:
     CUSTOM_GH_OST_REBUILD_CRON_ENABLED = env(
         "CUSTOM_GH_OST_REBUILD_CRON_ENABLED", default=False,
     )
-
-## CUSTOM-MODIFIED: RaccoonX 数据库巡检 二次开发 —— 接入配置 @ 2026-10-29 @ mavis
-## 关联设计: docs/designs/2026-10-28_raccoonx-integration-design-v2.md §3.2
-##           + §「Phase 1 路线修订（路 2）」
-## 关联 changelog: docs/changelogs/2026-10-29_raccoonx-phase1-implementation.md
-##
-## ⚠️ 默认 False: 本功能依赖外部 RaccoonX 服务, 没装就开会导致菜单可见但一点就报错。
-## ⚠️ env() 第二个位置参数是 **cast 不是 default** —— 必须写 env("X", default=...)。
-CUSTOM_SQL_INSPECT_ENABLED = env("CUSTOM_SQL_INSPECT_ENABLED", default=False)
-if CUSTOM_SQL_INSPECT_ENABLED:
-    INSTALLED_APPS += ("sql.extensions.sql_inspect.apps.SqlInspectConfig",)
-
-## RaccoonX 服务地址 (只走本机回环, 不对外暴露)
-## ⚠️ 部署红线: RaccoonX 的 /api/reports 端点**未鉴权**, 返回巡检历史
-##    (含库地址、issue 详情、fix_sql) → 只监听回环, 不反代, 不绑公网。
-RACCOONX_API_URL = env("RACCOONX_API_URL", default="http://127.0.0.1:5003")
-## API Key: 优先读 SysConfig('raccoonx_api_key'), 为空时回退到这个 env
-RACCOONX_API_KEY = env("RACCOONX_API_KEY", default="")
-## 单次 HTTP 超时(秒)
-CUSTOM_SQL_INSPECT_TIMEOUT = env("CUSTOM_SQL_INSPECT_TIMEOUT", default=30)
-## 轮询间隔(秒)
-CUSTOM_SQL_INSPECT_POLL_INTERVAL = env("CUSTOM_SQL_INSPECT_POLL_INTERVAL", default=5)
-## 最大轮询次数 (5s * 120 = 10 分钟)
-CUSTOM_SQL_INSPECT_MAX_POLL = env("CUSTOM_SQL_INSPECT_MAX_POLL", default=120)
-## CUSTOM-MODIFIED: dev-only 目标库直连凭据 @ 2026-10-29 @ mavis
-## 134 dev 上部分 instance 的 user/password 是历史 mirage 加密密文, 当前 SECRET_KEY
-## 解不出来 → instance.get_username_password() 返回密文本身, MySQL 报 1045。
-## 配了这 4 个变量就用这套直连, 跳过 instance 解密。
-## **仅 dev/演练用**; prod 必须保持空, 让它走 instance 标准路径。
-CUSTOM_SQL_INSPECT_TARGET_HOST = env("CUSTOM_SQL_INSPECT_TARGET_HOST", default="")
-CUSTOM_SQL_INSPECT_TARGET_PORT = env("CUSTOM_SQL_INSPECT_TARGET_PORT", default=3306)
-CUSTOM_SQL_INSPECT_TARGET_USER = env("CUSTOM_SQL_INSPECT_TARGET_USER", default="")
-CUSTOM_SQL_INSPECT_TARGET_PASSWORD = env("CUSTOM_SQL_INSPECT_TARGET_PASSWORD", default="")
-
-## CUSTOM-MODIFIED: Phase 1.5 巡检能力补齐 (B1/B2/B3/B5) @ 2026-10-29 @ mavis
-## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase15-capability-gap-fill.md
-
-## 同时最多几个巡检在跑 (B2 批量体检的并发闸门)
-## ⚠️ RaccoonX 是单进程 Flask, 批量体检时 N 个实例同时打过去会打它。
-##    抢不到槽位的任务会延后重试, 不会丢。
-CUSTOM_SQL_INSPECT_MAX_CONCURRENT = env("CUSTOM_SQL_INSPECT_MAX_CONCURRENT", default=2)
-
-## 巡检完成后是否推钉钉通知 (B5)
-## 默认 True; 但资源组没配 ding_webhook 时会**安静跳过** (不报错、不打扰)。
-CUSTOM_SQL_INSPECT_NOTIFY_ENABLED = env("CUSTOM_SQL_INSPECT_NOTIFY_ENABLED", default=True)
-
-## 站点对外地址 —— 通知里要带详情页链接, 不配就不带链接 (不硬拼)
-CUSTOM_SQL_INSPECT_BASE_URL = env("CUSTOM_SQL_INSPECT_BASE_URL", default="")
-
-## CUSTOM-MODIFIED: Phase 2 RaccoonX 管理员凭据 @ 2026-10-29 @ mavis
-## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
-##
-## 用途: 只有「巡检项启停」的写操作需要它 —— RaccoonX 的
-##      `PUT /api/inspection/queries/<id>` 要求管理员会话 (实测: 无 session → 403)。
-##      基线的写操作**不需要**管理员, 所以基线配置页不依赖这三项。
-##
-## 取值优先级 (见 services/rx_admin.py::get_admin_creds):
-##   1. USER + PASSWORD 环境变量
-##   2. PWD_FILE 环境变量 (文件内容 = 口令, 用户名默认 admin)
-##      → 134 dev 上指向 /opt/archery/prod/.raccoonx_admin_pwd
-##   3. 都没有 → 巡检项配置页降级为**只读**, 页面给提示, 不报错
-##
-## ⚠️ 凭据不落 git、不进日志、不回显到前端。
-## ⚠️ env() 第二个位置参数是 **cast 不是 default** —— 必须写 env("X", default=...)。
-CUSTOM_SQL_INSPECT_RX_ADMIN_USER = env("CUSTOM_SQL_INSPECT_RX_ADMIN_USER", default="")
-CUSTOM_SQL_INSPECT_RX_ADMIN_PASSWORD = env("CUSTOM_SQL_INSPECT_RX_ADMIN_PASSWORD", default="")
-CUSTOM_SQL_INSPECT_RX_ADMIN_PWD_FILE = env("CUSTOM_SQL_INSPECT_RX_ADMIN_PWD_FILE", default="")
-
-## CUSTOM-MODIFIED: Phase 2 定时指标采集频率 @ 2026-10-29 @ mavis
-## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
-##
-## CUSTOM-MODIFIED: Phase 3 频率提到 1 分钟 @ 2026-10-30 @ mavis
-## 关联 changelog: docs/changelogs/2026-10-30_sql-inspect-highfreq-delta-view.md
-##
-## 采样越密, 越不容易漏掉负载尖峰 (巡检是抽样, 10 分钟一档会漏掉短促尖峰)。
-## 成本实测 ~26ms/次 → 1 分钟一档 = 0.04% 开销。
-## ⚠️ env() 第二个位置参数是 **cast 不是 default** —— 必须写 env("X", default=...)。
-CUSTOM_SQL_INSPECT_METRICS_CRON = env("CUSTOM_SQL_INSPECT_METRICS_CRON", default="*/1 * * * *")
-
-## CUSTOM-MODIFIED: Phase 3 水位快照保留天数 @ 2026-10-30 @ mavis
-## 关联 changelog: docs/changelogs/2026-10-30_sql-inspect-highfreq-delta-view.md
-##
-## 1 分钟一档 × 19 个实例 = 27,360 行/天。不清理的话一年上千万行。
-## 清理由 tasks.py::collect_all_metrics 顺带做 (删过期数据走 idx_inspect_metric_time 索引)。
-## ⚠️ 超过保留期的历史**看不了** —— 将来要长期趋势得另做聚合归档。
-CUSTOM_SQL_INSPECT_METRIC_RETENTION_DAYS = env(
-    "CUSTOM_SQL_INSPECT_METRIC_RETENTION_DAYS", default=30
-)
-
-## CUSTOM-MODIFIED: Phase 2 pyecharts 走本地 static @ 2026-10-29 @ mavis
-## 关联 changelog: docs/changelogs/2026-10-29_sql-inspect-phase2-metric-trend-baseline.md
-##
-## pyecharts 默认从公网 CDN 拉 echarts.js —— 内网环境图表会白屏。
-## common/static/echarts/echarts.min.js (780KB) 已在仓库里, 指向它即可离线渲染。
-## 在这里设一次 (全局), 避免依赖模块加载顺序。
-try:
-    from pyecharts.globals import CurrentConfig
-
-    CurrentConfig.ONLINE_HOST = "/static/echarts/"
-except Exception:  # noqa: BLE001
-    pass
 
 # LDAP
 ENABLE_LDAP = env("ENABLE_LDAP", False)

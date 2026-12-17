@@ -69,59 +69,13 @@ print("[2] 编号: 侧边 %d / 移动 %d / 顶栏 %d / 章节 %d / kicker %s -> 
 
 # ---------- 3. 关键内容关键词计数下限 ----------
 # 每份文档一份关键词档案 (按文件名匹配); 没匹配到用 DEFAULT
-DEFAULT_REQUIRED = {
-    "RaccoonX": 8,
-    "Archery": 8,
-    "Phase 0": 3,
-    "Phase 1": 1,
-    "Phase 2": 1,
-    "Phase 3": 1,
-    "X-API-Key": 1,
-    "db_name": 2,
-    "health_score": 1,
-    "django-q2": 2,
-    "threading": 1,
-    "50 万行": 1,
-    "建议加索引": 1,
-    "datasource_id": 1,
-    "instancepermission": 0,
-    "SysConfig": 0,
-    # 决策落地后的新增内容 (2026-10-28)
-    "runbook": 3,
-    "已选": 2,
-    "待启动": 1,
-    "已砍掉": 1,
-}
+# ⚠️ 2026-12-17: RaccoonX 数据库巡检已废弃移除, 原来那套关键词档案
+#    (RaccoonX / Phase 0-3 / ext_inspect_* / health_score ...) 跟着一起没了,
+#    否则会给**任何**非 RaccoonX 文档判一堆"关键词不足"。现在默认不查关键词,
+#    新文档要查就在下面按文件名加一条 PROFILES。
+DEFAULT_REQUIRED = {}
 
-PROFILES = {
-    "raccoonx-integration-design-v2.html": {
-        "RaccoonX": 10,
-        "Archery": 10,
-        "Phase 0": 3,
-        "Phase 1": 3,
-        "Phase 2": 2,
-        "Phase 3": 2,
-        "X-API-Key": 1,
-        "db_name": 3,
-        "health_score": 3,
-        "django-q2": 3,
-        "get_username_password": 2,
-        "suggested_sql": 3,
-        "raw_result": 2,
-        "SysConfig": 2,
-        "ext_inspect_task": 3,
-        "ext_inspect_finding": 2,
-        "ext_inspect_schedule": 2,
-        "get_username_password": 2,
-        "migrate": 2,
-        "systemctl": 2,
-        "raccoonx.service": 2,
-        "复制 SQL": 3,
-        "A/B/C/D": 2,
-        "✅": 3,
-        "🔶": 3,
-    },
-}
+PROFILES = {}
 
 REQUIRED = dict(DEFAULT_REQUIRED)
 for _k, _v in PROFILES.items():
@@ -129,11 +83,14 @@ for _k, _v in PROFILES.items():
         REQUIRED = _v
         break
 
-for kw, minimum in REQUIRED.items():
-    n = html.count(kw)
-    if n < minimum:
-        err("关键词 %r 计数 %d < 下限 %d" % (kw, n, minimum))
-print("[3] 关键词: %d 项全部达标" % len(REQUIRED))
+if REQUIRED:
+    for kw, minimum in REQUIRED.items():
+        n = html.count(kw)
+        if n < minimum:
+            err("关键词 %r 计数 %d < 下限 %d" % (kw, n, minimum))
+    print("[3] 关键词: %d 项全部达标" % len(REQUIRED))
+else:
+    print("[3] 关键词: 无档案 (跳过)")
 
 # ---------- 4. 零外网资源引用 ----------
 for m in re.finditer(r'<(link|script|img|iframe)\b[^>]*?(?:href|src)\s*=\s*"([^"]+)"', html):

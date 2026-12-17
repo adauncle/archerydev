@@ -1,0 +1,45 @@
+refactor(sql): RaccoonX 数据库巡检全量废弃移除（113 个文件 / 27,750 行）
+
+RaccoonX 数据库巡检功能整体废弃，把死代码、死文档、专属部署脚本从仓库里
+彻底清掉，并让仓库与 110 prod 的 archery/settings.py 恢复逐字节一致。
+
+删除（113 个文件）：
+- sql/extensions/sql_inspect/            45 个（Django app 全部代码）
+- tests/test_sql_inspect_*.py             9 个
+- docs/changelogs/ RaccoonX 专属          17 个
+- docs/designs/ + docs/plans/ 专属        10 个
+- scripts/ 专属部署与验证脚本             30 个
+- 仓库根 raccoonx_web_*.bat                2 个
+
+拆掉三处接入点：
+- archery/settings.py     删 context_processors 里那条无条件注册的
+                          sql_inspect_info（4 行）+ 整块 RaccoonX 配置（101 行）
+- archery/urls.py         删 sql_inspect/ 路由 include（9 行）
+- common/templates/base.html  删「数据库巡检」菜单整块（39 行）
+
+顺带修 5 个通用工具（只做必要修正）：
+- requirements.txt        删 croniter==6.2.4（唯一消费者是 RaccoonX 定时巡检）
+- docs/troubleshooting.md 删「巡检基线 / RaccoonX 相关」小节 + 索引行
+- scripts/check_py39_compat.py    DEFAULT_TARGETS 改为 sql/extensions
+- scripts/check_html_delivery.py  清空只剩 RaccoonX 一份的关键词档案
+- scripts/dev_verify/_dd_cleanup.sh / scripts/_append_memory_precheck_deadlock.py
+                          去掉指向已删文件与服务的引用
+
+关键成果：
+清理后仓库 archery/settings.py md5 = 294b3f8b420067f3a56ba698af026ac5，
+与 110 prod 线上那份逐字节一致（原先差 105 行）；common/templates/base.html
+同样恢复一致 ⇒ settings.py 以后可整文件覆盖发布。
+
+验证：
+- 活代码零残留：git grep sql_inspect/RACCOONX 排除 docs 与 scripts 后无输出
+- 134 dev 真跑：manage.py check 无 issues；/login/ /sqlworkflow/ /gh_ost/admin_list/
+  /gh_ost/rebuild/select/ 均 200 且无「数据库巡检」菜单；qcluster 重启后
+  sql_inspect 定时任务 0 次；gunicorn/qcluster 报错数 0
+- 全仓回归：清理前 954 passed / 7 failed / 2 skipped → 清理后 660 passed /
+  7 failed / 2 skipped，7 failed 仍是同一批既有钉钉 OA 基线失败，无新增
+- 110 prod 只读核对：prod 本来就是清理后的目标状态，零变更、零发布
+
+未入库：本次用的 7 个一次性清理脚本（名字带 raccoonx、正文含被删字符串）刻意
+不 commit，完整过程与证据见 changelog。
+
+CHANGELOG: docs/changelogs/2026-12-17_raccoonx-deprecated-removal.md

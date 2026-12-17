@@ -26,7 +26,8 @@ import re
 import sys
 
 DEFAULT_TARGETS = [
-    "sql/extensions/sql_inspect",
+    # 二次开发代码是要发 110 prod 的, 默认就查它 (prod 是 Python 3.9.10 / Django 4.2)
+    "sql/extensions",
 ]
 
 # 3.10 / 3.11 才有的运行时 API → (正则, 说明)

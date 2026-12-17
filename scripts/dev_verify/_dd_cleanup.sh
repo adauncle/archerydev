@@ -17,4 +17,3 @@ ls /tmp/_dd* /tmp/_probe* /tmp/_check* 2>&1 | head -5
 echo '--- 服务状态 ---'
 systemctl is-active archery-prod-gunicorn
 systemctl is-active archery-prod-qcluster
-systemctl is-active raccoonx.service
