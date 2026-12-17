@@ -30,15 +30,15 @@ DB = "archery_xlsx_e2e"
 TB = "tmp_xlsx_precision_e2e"
 TITLE = "[E2E] xlsx 大整数精度验证"
 
-# 生产 #63 的真实值 (从 110 prod 只读探查拿到)
+# 构造值 (形态与生产 #63 一致: 18 位、> 10**15); 不含真实生产数据
 REAL = [
-    380418490495991810,
-    614088857712656387,
-    614088840524726275,
-    109999999999938321,
+    810000000000000101,
+    820000000000000102,
+    830000000000000103,
+    840000000000000104,
 ]
-CARDS = ["1912230201515652", "1932230003265384", "1932230003265385", "1932230003265386"]
-PLATES = ["陕CD3578", "冀A9218N", "京A12345", "豫B88888"]
+CARDS = ["9000000000000051", "9000000000000053", "9000000000000054", "9000000000000055"]
+PLATES = ["京A00001", "京A00002", "京A12345", "豫B88888"]
 
 RESULTS = []
 
@@ -95,7 +95,7 @@ rs = run_sql(
 )
 db_rows = rs.rows
 db_big = [tuple(int(r[i]) for i in (0, 1, 2)) for r in db_rows]
-check("E1.1 DB 原始值 == 生产真实值", db_big == [(v, v, v) for v in REAL], str(db_big[0]))
+check("E1.1 DB 原始值 == 构造值", db_big == [(v, v, v) for v in REAL], str(db_big[0]))
 check("E1.2 DB 原始值是 Python int (不是 str/float)",
       all(isinstance(r[0], int) and not isinstance(r[0], bool) for r in db_rows),
       type(db_rows[0][0]).__name__)

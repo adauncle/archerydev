@@ -27,7 +27,7 @@ from openpyxl.compat import safe_string
 from decimal import Decimal
 
 for v in [
-    380418490495991810,
+    810000000000000101,
     Decimal("12345678901234.5678"),
     Decimal("15.50"),
     12345678901234.5678,

@@ -18,15 +18,15 @@ v1.14.0 把老的 `/query/` 接口迁到 DRF `/api/v1/sqlquery/execute/`，新�
 
 复现 SQL：
 ```sql
-select 1641282436039114767 as bigint_col, 4100 as small_col limit 1;
+select 1641000000000000267 as bigint_col, 4100 as small_col limit 1;
 ```
 
 | 来源 | 值 | 误差 |
 |---|---|---|
-| DB 原值 | 1641282436039114767 | - |
-| v1.14.0 Archery API 输出 | `1641282436039114767`（JSON 数字无引号） | 0（后端） |
-| 前端 `JSON.parse` 后 | `1641282436039114800` | **差 33** |
-| Navicat 直查 | 1641282436039114767 | 0（无 JS 中转） |
+| DB 原值 | 1641000000000000267 | - |
+| v1.14.0 Archery API 输出 | `1641000000000000267`（JSON 数字无引号） | 0（后端） |
+| 前端 `JSON.parse` 后 | `1641000000000000300` | **差 33** |
+| Navicat 直查 | 1641000000000000267 | 0（无 JS 中转） |
 
 老接口 `sql/query.py:49` 一直显式传 `bigint_as_string=True`，所以 v1.10.0 时代不爆。
 
@@ -49,7 +49,7 @@ ret = json.dumps(
 ```
 
 修复后：
-- 后端输出 `"1641282436039114767"`（**JSON 字符串带引号**）
+- 后端输出 `"1641000000000000267"`（**JSON 字符串带引号**）
 - 前端 `JSON.parse` 保留完整精度
 - 普通 int（id=4100 / status=0 等）仍为数字，前端无破坏
 
@@ -58,8 +58,8 @@ ret = json.dumps(
 ## 验证
 
 **Stage 1 - simplejson 直接调用**（standalone）
-- buggy: `simplejson.dumps({...1641282436039114767...})` → `1641282436039114767`（**无引号**）
-- fixed: `simplejson.dumps({...1641282436039114767...}, bigint_as_string=True)` → `"1641282436039114767"`（**带引号**）
+- buggy: `simplejson.dumps({...1641000000000000267...})` → `1641000000000000267`（**无引号**）
+- fixed: `simplejson.dumps({...1641000000000000267...}, bigint_as_string=True)` → `"1641000000000000267"`（**带引号**）
 
 **Stage 2 - 模拟 SimpleJSONRenderer.render() 内部 6 行精确参数**
 - 复刻 `ensure_ascii/allow_nan/separators/default` 全部 kwargs

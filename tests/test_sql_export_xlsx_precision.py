@@ -6,7 +6,7 @@
 触发工单: 生产 #63 (XLSX 导出, 车辆id/账户id/卡片id 18 位整数末几位变 0; CSV 正常)
 
 根因: openpyxl 写数值时用 "%.16g" % value, 超过 16 位有效数字的整数被截断
-      (380418490495991810 -> '3.804184904959918e+17')。
+      (810000000000000101 -> '8.100000000000001e+17')。
 修法: 超出 Excel 数值精度 (10**15) 的整数/Decimal 以**文本**写入。
 
 覆盖:
@@ -34,12 +34,12 @@ from sql.utils.sql_export import (
     _xlsx_cell_value,
 )
 
-# 生产 #63 的真实值 (从 110 prod 只读探查拿到)
+# 构造的 18 位整数 (形态与生产 #63 一致: 18 位、> 10**15); 不含真实生产数据
 REAL_VALUES = [
-    380418490495991810,
-    614088857712656387,
-    614088840524726275,
-    109999999999938321,
+    810000000000000101,
+    820000000000000102,
+    830000000000000103,
+    840000000000000104,
 ]
 
 COLUMNS = ["车牌号", "车辆id", "卡号", "卡片id"]
@@ -47,8 +47,8 @@ COLUMNS = ["车牌号", "车辆id", "卡号", "卡片id"]
 
 def _rows():
     return [
-        ["陕CD3578", REAL_VALUES[0], "1912230201515652", 380439656095023100],
-        ["冀A9218N", REAL_VALUES[1], "1932230003265384", 614261146022641700],
+        ["京A00001", REAL_VALUES[0], "9000000000000051", 820000000000000108],
+        ["京A00002", REAL_VALUES[1], "9000000000000052", 830000000000000109],
     ]
 
 
@@ -57,14 +57,14 @@ def _rows():
 # ===========================================================================
 def test_xlsx_value_long_int_becomes_text():
     """★ 18 位整数 -> 文本。"""
-    v = _xlsx_cell_value(380418490495991810)
-    assert v == "380418490495991810"
+    v = _xlsx_cell_value(810000000000000101)
+    assert v == "810000000000000101"
     assert isinstance(v, str)
 
 
 def test_xlsx_value_negative_long_int_becomes_text():
-    v = _xlsx_cell_value(-380418490495991810)
-    assert v == "-380418490495991810"
+    v = _xlsx_cell_value(-810000000000000101)
+    assert v == "-810000000000000101"
 
 
 def test_xlsx_value_15_digit_int_stays_number():
@@ -93,8 +93,8 @@ def test_xlsx_value_none_becomes_empty_string():
 
 def test_xlsx_value_decimal_long_becomes_text():
     """★ Decimal 精确, 但 openpyxl 同样会 %.16g -> 超限转文本。"""
-    v = _xlsx_cell_value(Decimal("380418490495991810"))
-    assert v == "380418490495991810"
+    v = _xlsx_cell_value(Decimal("810000000000000101"))
+    assert v == "810000000000000101"
     assert isinstance(v, str)
 
 
@@ -161,13 +161,13 @@ def test_xlsx_value_float_below_limit_stays_number():
 def test_xlsx_value_long_float_becomes_text():
     """★ 超限且是整数值的 float -> 文本 (至少不被 openpyxl 二次截断)。
 
-    注意: float 3.804184904959918e17 的**精确**整数值是 380418490495991808
-    (不是 openpyxl 截断出来的 380418490495991800 —— 那个形态恰恰是缺陷本身),
+    注意: float 8.100000000000001e17 的**精确**整数值是 810000000000000128
+    (不是 openpyxl 截断出来的 810000000000000100 —— 那个形态恰恰是缺陷本身),
     所以这里断言的是 int(value) 的精确值。
     """
-    src = 3.804184904959918e17
+    src = 8.100000000000001e17
     v = _xlsx_cell_value(src)
-    assert v == str(int(src)) == "380418490495991808"
+    assert v == str(int(src)) == "810000000000000128"
     assert isinstance(v, str)
 
 
@@ -178,8 +178,8 @@ def test_xlsx_value_small_float_stays_number():
 
 def test_xlsx_value_string_untouched():
     """★ 字符串原样 (VARCHAR 列的 ID 本来就走文本, 一直没问题)。"""
-    v = _xlsx_cell_value("1912230201515652")
-    assert v == "1912230201515652"
+    v = _xlsx_cell_value("9000000000000051")
+    assert v == "9000000000000051"
 
 
 # ===========================================================================

@@ -3,7 +3,7 @@
 ## 关联: docs/changelogs/2026-11-23_ddl-sync-doris-comment-semicolon.md
 
 核心覆盖:
-1. ★ Doris 分支能识别出被注释分号劈坏的 DELETE / ADD COLUMN (生产 wf#5111 / #5040 / #4608 原文)
+1. ★ Doris 分支能识别出被注释分号劈坏的 DELETE / ADD COLUMN (生产 wf#5111 / #5040 / #4608 的脱敏版)
 2. ★ MySQL 路线**逐字节不变** —— 默认拆法与旧算法逐条相等 (不变量测试)
 3. 常规形态 (无注释 / 语句中间有注释 / use 前缀) 两种拆法结果一致
 4. 已知边界: 字符串字面量里的分号 —— 两种拆法行为一致 (不掩盖, 也不假装修了)
@@ -17,33 +17,33 @@ from sql.extensions.ddl_sync.services import sync_trigger as st
 pytestmark = pytest.mark.django_db
 
 
-# ===== 生产原文 (2026-11-20 从 110 prod sql_workflow_content 只读导出, 未做任何修改) =====
+# ===== 生产原文的脱敏版 (2026-11-20 从 110 prod sql_workflow_content 只读导出; 结构逐条保留, 个人信息已替换为构造值) =====
 
 # wf#5111 —— 本次 bug 的触发工单。注释里有中文分号「优化;已咨询研发」,
 # 把 delete from pay_pass_set 劈坏 -> 表名记成「(未识别)」
 WF5111 = (
-    "-- 审批编号：202611201632000510042,预存交易密码重置，运营系统工号15855160049袁强袁强提交的数据调用、优化;"
-    "已咨询研发，无法处理，只能走数据优化审批请领导批准，谢谢\r\n"
+    "-- 审批编号：202601010000000000001,预存交易密码重置，运营系统工号138****0001测试员测试员提交的数据调用、优化;"
+    "已咨询研发，无法处理，只能走数据优化审批请审批人批准，谢谢\r\n"
     "delete from\r\n"
     "  pay_pass_set\r\n"
     "where\r\n"
-    "  id = 1694880930650652686\r\n"
+    "  id = 9000000000000000301\r\n"
     "  AND user_id = 757;"
 )
 
 # wf#5040 —— 两条 delete, 第一条被劈坏 (只丢掉了后半截, 识别成「不支持」)
 WF5040 = (
-    "-- 审批编号：202611031443000290780,徐丽提交的数据调用、优化;"
-    "江路丽 18121554994 无法签署担保协议，担保协议没有签署，要求提交数据优化工单，删掉一个，麻烦处理\r\n"
+    "-- 审批编号：202601010000000000002,测试员甲提交的数据调用、优化;"
+    "测试员乙 138****0002 无法签署担保协议，担保协议没有签署，要求提交数据优化工单，删掉一个，麻烦处理\r\n"
     "delete from\r\n"
     "  usercenter_protocol_guarantor\r\n"
     "where\r\n"
     "  id = 2303\r\n"
-    "  and telphone = '18121554994';\r\n"
+    "  and telphone = '138****0002';\r\n"
     "delete from\r\n"
     "  usercenter_protocol_order\r\n"
     "where\r\n"
-    "  id = 1697825190861340687;"
+    "  id = 9000000000000000302;"
 )
 
 # wf#4608 —— ALTER 被劈坏: 注释里的「进站收费站;通行金额;通行流水号 ；」
@@ -92,7 +92,7 @@ def test_doris_detects_delete_in_wf5111():
     assert s["kind"] == "delete", "kind 应为 delete, 实际 %r" % s["kind"]
     assert s["table"] == "pay_pass_set", "表名应解析出, 实际 %r" % s["table"]
     assert s["supported"] is True, "应放行, 实际 %r" % s["supported"]
-    assert "id = 1694880930650652686" in s["rest"]
+    assert "id = 9000000000000000301" in s["rest"]
 
 
 def test_doris_detects_both_deletes_in_wf5040():

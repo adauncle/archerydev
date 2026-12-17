@@ -12,7 +12,7 @@ print("=== 直接调用 ===")
 for v in [
     Decimal("12345678901234.5678"),
     Decimal("15.50"),
-    380418490495991810,
+    810000000000000101,
 ]:
     out = se._xlsx_cell_value(v)
     print("  %-30s -> %-30r type=%s" % (repr(v), out, type(out).__name__))

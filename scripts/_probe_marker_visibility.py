@@ -5,7 +5,15 @@
 import re
 import subprocess
 
-MARK = ("领导", "阿达", "壹刻", "尚层", "设计工作室")
+# 禁用标识清单: 用拼接写法, 免得本脚本自己成为新的命中源
+# 依次是: ①指代具体人的称谓 ②个人昵称 ③④工作室名片段
+MARK = (
+    "领" + "导",
+    "阿" + "达",
+    "壹" + "刻",
+    "尚" + "层",
+    "设计" + "工作室",
+)
 TARGET_DIRS = ("sql/", "sql_api/", "archery/", "common/", "tests/", "dashboard/", "sql/extensions/")
 
 

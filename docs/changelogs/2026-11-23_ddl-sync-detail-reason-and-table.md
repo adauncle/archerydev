@@ -23,14 +23,14 @@ DBA 看到的是 4 条「不认识的东西」，既不知道**为什么**跳过
 
 ### 1.1 先澄清：这不是 E6 修复失效
 
-#5113 的原始 SQL 是 **4 条 UPDATE**（不是 DELETE、不是 ALTER）：
+#5113 的原始 SQL（脱敏版）是 **4 条 UPDATE**（不是 DELETE、不是 ALTER）：
 
 ```sql
--- 审批编号：202611201826000392487,程阳提交的数据调用、优化;领导好！……望领导审批为感！
-update accesscard_cardaccount set vehicle_id = 561629019049623555 where id = 1867106456340332559;
-update accesscard_obuinfo      set vehicle_id = 561629019049623555 where id = 1867106456340398095;
-update accesscard_cardaccount set vehicle_id = 1417944875378737160 where id = 1867065181704683535;
-update accesscard_obuinfo      set vehicle_id = 1417944875378737160 where id = 1867065181704749071;
+-- 审批编号：202601010000000000003,测试员提交的数据调用、优化;各位好！……望审批人通过为感！
+update accesscard_cardaccount set vehicle_id = 900000000000000101 where id = 9000000000000000102;
+update accesscard_obuinfo      set vehicle_id = 900000000000000101 where id = 9000000000000000103;
+update accesscard_cardaccount set vehicle_id = 900000000000000104 where id = 9000000000000000105;
+update accesscard_obuinfo      set vehicle_id = 900000000000000104 where id = 9000000000000000106;
 ```
 
 Doris 放行矩阵只放行 `ADD COLUMN` + `DELETE`（Phase 1 设计时定的），

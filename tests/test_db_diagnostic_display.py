@@ -97,7 +97,7 @@ def _detail_result_set():
     """performance_schema 侧的语句明细
 
     timer_wait_sec 故意用字符串模拟 Decimal 被序列化的样子 ——
-    引擎必须转成 float，否则前端按字符串排序会把 140 秒排到 9 秒前面。
+    引擎必须转成 float，否则前端按字符串排序会把 440 秒排到 9 秒前面。
     """
     rs = ResultSet()
     rs.column_list = [
@@ -108,7 +108,7 @@ def _detail_result_set():
     rs.rows = [
         (
             45385501, 7412, "statement/sql/update", 128, 1,
-            140936970243000, "140.936970243",
+            440936970243000, "440.936970243",
             "UPDATE app_db SET cnt = cnt + 1 WHERE id = 7",
         )
     ]
@@ -265,7 +265,7 @@ class TestGetLongTransaction:
         )
         row = result.to_dict()[0]
         assert isinstance(row["timer_wait_sec"], float)
-        assert row["timer_wait_sec"] == pytest.approx(140.936970243)
+        assert row["timer_wait_sec"] == pytest.approx(440.936970243)
 
     def test_detail_is_merged_into_rows(self):
         _, _, result = self._run(
@@ -276,7 +276,7 @@ class TestGetLongTransaction:
         assert row["event_name"] == "statement/sql/update"
         assert row["rows_examined"] == 128
         assert row["thread_os_id"] == 7412
-        assert row["timer_wait_raw"] == 140936970243000
+        assert row["timer_wait_raw"] == 440936970243000
 
     def test_info_alias_is_kept(self):
         """兼容旧列名：info == sql_text（上一版的模板/外部消费方还用 info）"""

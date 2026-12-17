@@ -4,14 +4,14 @@ MR6 bigint_as_string bug 复现/验证脚本（standalone 版，脱离 Django）
 不依赖 Django / settings / ORM，只验证 simplejson + SimpleJSONRenderer 序列化行为。
 本地 Windows 即可运行，不需要连 134 dev。
 
-复现 SQL: select 1641282436039114767 as bigint_col, 4100 as small_col limit 1
-- DB 原值：1641282436039114767
-- 修复前 Archery API 输出：1641282436039114767（JSON 数字无引号）→ JS 端 JSON.parse → 1641282436039114800
-- 修复后 Archery API 输出："1641282436039114767"（JSON 字符串带引号）→ JS 端保留完整
+复现 SQL: select 1641000000000000267 as bigint_col, 4100 as small_col limit 1
+- DB 原值：1641000000000000267
+- 修复前 Archery API 输出：1641000000000000267（JSON 数字无引号）→ JS 端 JSON.parse → 1641000000000000300
+- 修复后 Archery API 输出："1641000000000000267"（JSON 字符串带引号）→ JS 端保留完整
 
 判定：
-- 数字 1641282436039114767 在输出中**带引号**（'"1641282436039114767"'）= FIX 生效
-- 数字 1641282436039114767 在输出中**无引号** = BUG 存在
+- 数字 1641000000000000267 在输出中**带引号**（'"1641000000000000267"'）= FIX 生效
+- 数字 1641000000000000267 在输出中**无引号** = BUG 存在
 """
 
 import re
@@ -47,13 +47,13 @@ print("=" * 60)
 print("Stage 1: simplejson 直接序列化对比（不动 DRF）")
 print("=" * 60)
 
-data = {"rows": [[4100, 1641282436039114767, 4, "x"]], "column_list": ["id", "bigint", "c", "d"]}
+data = {"rows": [[4100, 1641000000000000267, 4, "x"]], "column_list": ["id", "bigint", "c", "d"]}
 
 # 不带 bigint_as_string —— 模拟 v1.14.0 bug 行为
 out_buggy = simplejson.dumps(data)
 print(f"[buggy  ] {out_buggy}")
-buggy_str = '"1641282436039114767"' in out_buggy
-buggy_num = re.search(r'[^"\d]1641282436039114767[^"\d]', out_buggy) is not None
+buggy_str = '"1641000000000000267"' in out_buggy
+buggy_num = re.search(r'[^"\d]1641000000000000267[^"\d]', out_buggy) is not None
 print(f"[buggy  ] as STRING (quoted): {buggy_str}")
 print(f"[buggy  ] as NUMBER (unquoted): {buggy_num}")
 print()
@@ -61,7 +61,7 @@ print()
 # 带 bigint_as_string —— 修复后行为
 out_fixed = simplejson.dumps(data, bigint_as_string=True)
 print(f"[fixed  ] {out_fixed}")
-fixed_str = '"1641282436039114767"' in out_fixed
+fixed_str = '"1641000000000000267"' in out_fixed
 print(f"[fixed  ] as STRING (quoted): {fixed_str}")
 print()
 
@@ -91,14 +91,14 @@ def simulate_renderer_v114(data, with_fix=False):
 sim_buggy = simulate_renderer_v114(data, with_fix=False)
 print(f"[sim    ] v1.14.0 BUGGY : {sim_buggy}")
 bug_present = (
-    re.search(r'[^"\d]1641282436039114767[^"\d]', sim_buggy) is not None
+    re.search(r'[^"\d]1641000000000000267[^"\d]', sim_buggy) is not None
 )
 print(f"[sim    ] bug 存在 (数字无引号): {bug_present}")
 
 # v1.14.0 修复后（fix）行为
 sim_fixed = simulate_renderer_v114(data, with_fix=True)
 print(f"[sim    ] v1.14.0 FIXED : {sim_fixed}")
-fix_present = '"1641282436039114767"' in sim_fixed
+fix_present = '"1641000000000000267"' in sim_fixed
 print(f"[sim    ] fix 生效 (数字带引号): {fix_present}")
 
 print()
@@ -129,14 +129,14 @@ try:
     print(f"[actual ] 真实 SimpleJSONRenderer 加载成功")
 
     payload = {
-        "rows": [[4100, 1641282436039114767, 4, "x"]],
+        "rows": [[4100, 1641000000000000267, 4, "x"]],
         "column_list": ["id", "bigint", "c", "d"],
     }
     out = SimpleJSONRenderer().render(payload).decode()
     print(f"[actual ] {out}")
 
-    as_string = '"1641282436039114767"' in out
-    as_number_buggy = re.search(r'[^"]1641282436039114767[^"]', out) is not None
+    as_string = '"1641000000000000267"' in out
+    as_number_buggy = re.search(r'[^"]1641000000000000267[^"]', out) is not None
     print(f"[actual ] as STRING (quoted): {as_string}")
     print(f"[actual ] as NUMBER (unquoted, buggy): {as_number_buggy}")
 
