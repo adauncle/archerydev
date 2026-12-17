@@ -171,5 +171,10 @@ Python: 'accesscard_attachfeeaudit' >  'accesscard_attachfee_vehicle'  (码点�
 
 ## 8. 110 prod 上线记录
 
-见 `docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md` §8
-（本次功能与本兼容修复是**同一批发布**）。
+- **第一次发布 2026-12-17 16:20:47**：本兼容修复与排序/分页功能同一批上线
+  （`views.py` md5 → `dbfb2cf3ef72b2a89226d5ea6e61d121`）；
+- **第二次发布 2026-12-17 16:31:54**：修掉这批发布引发的 1690 回归
+  （`views.py` md5 → `177e4ae4893328679dd8f431e73bd482`），
+  详见 `docs/changelogs/2026-12-17_gh-ost-rebuild-list-unsigned-underflow-1690.md`。
+
+详见 `docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md` §8。

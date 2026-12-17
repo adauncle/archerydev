@@ -231,7 +231,7 @@ E2E 用的临时 superuser **验完即删**，库里无残留。
 
 暂存区：`/dbdata/archery_v114_c9236a0/_stage_rebuild_sort_20261217/`
 
-### 8.3 prod 上的验证（零写入，不碰任何业务库）
+### 8.3 prod 上的验证（零写入，不改任何业务数据）
 
 - 发布前预检 **25 项断言全过**（MySQL 落点 = prod 本机 Archery 元数据库，
   monkeypatch 掉 `_get_creds` 改写落点，见兼容修复的 changelog）；
@@ -241,9 +241,36 @@ E2E 用的临时 superuser **验完即删**，库里无残留。
   `/login/` 200、`/gh_ost/rebuild/select/` 302、`/gh_ost/rebuild/list/` 302
   （未登录跳登录，正确）。
 
-### 8.4 未做的事（按红线）
+### 8.4 ⚠ 本次功能在 prod 上引发过一个回归（已修，第二次发布）
 
-- **未在 prod 建任何账号 / 写 session** —— prod 侧验证全部走「只读 + 改写落点」；
-- **未连任何生产业务库**：验证的 MySQL 落点是 prod 本机 Archery 元数据库；
+16:20:47 这批发布上线后，**真实用户当场撞出**碎片回收列表在 prod instance 5 上 500：
+
+```
+pymysql.err.InternalError: (1690, "BIGINT UNSIGNED value is out of range in '(coalesce(its.FILE_SIZE, ...")
+```
+
+根因是**本次排序改动本身**：把「真实 free = ibd − DATA_LENGTH − INDEX_LENGTH」的减法
+从 Python 侧搬进 SQL 的 ORDER BY，而这三个列都是 `BIGINT UNSIGNED`，
+遇到 `FILE_SIZE < DATA_LENGTH + INDEX_LENGTH` 的表就无符号下溢报错。
+（instance 5 上正好有 2 张这样的表；dev 与 prod 本机各 0 张 ⇒ 两边都测不出来。）
+
+修法：参与减法的列一律 `CAST(... AS SIGNED)`，由 `GREATEST(..., 0)` 夹负数，
+与 Python 侧 `max(0, ...)` 同义。
+
+**第二次发布：2026-12-17 16:31:54**，`views.py` md5
+`dbfb2cf3ef72b2a89226d5ea6e61d121` → `177e4ae4893328679dd8f431e73bd482`
+（模板未变，仍是 `db0de869f3de4e5fed50f7282672c4a6`）。
+
+在**真正失败的那个实例**上做了 A/B：改前表达式复现 1690、该实例实测有 2 个下溢样本、
+修复后视图真实路径四种排序全部 HTTP 200 且严格单调、视图真实 SQL 里已无无符号减法。
+
+完整记录见 `docs/changelogs/2026-12-17_gh-ost-rebuild-list-unsigned-underflow-1690.md`。
+
+### 8.5 未做的事（按红线）
+
+- **未在 prod 建任何账号 / 写 session**；
+- **未读取任何业务数据**：A/B 验证只在 instance 5 的 MySQL 上 SELECT
+  `INFORMATION_SCHEMA` 的**元数据**（`FILE_SIZE` / `DATA_LENGTH` / `INDEX_LENGTH`），
+  不 SELECT 业务表、不 INSERT/UPDATE/DELETE/DDL；
 - **未触发任何回收任务**，未改任何 task / instance / 用户数据；
 - **未删任何库表**。

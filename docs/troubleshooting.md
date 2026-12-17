@@ -42,6 +42,7 @@
 | 预检报「目标实例落点是只读副本」，但那台明明是可写的主库/写入节点 | changelog `2026-11-10_dba-bug-57-writable-node-misjudged-as-replica.md` —— **「配了复制关系」不等于「落点是副本」**；判据只看 `@@read_only`/`@@super_read_only`，残留复制配置（线程全 No）已放行 |
 | 碎片回收选表页点表头排序后，页面顺序和表头箭头方向对不上 | changelog `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` §2.2 —— **排序键与展示列不是同一个数**（SQL 排的是 `t.DATA_FREE`，展示列是 `ibd_size` 推出来的真实 free，实测两种排序的 TOP200 只重合 163/200）|
 | prod 上碎片回收选表页拉表报 `Unknown table 'innodb_tablespaces' in information_schema` | changelog `2026-12-17_gh-ost-rebuild-list-tablespace-compat.md` —— **不同 MySQL 实现暴露的 I_S 表不一样**（dev 8.0.22 有 `INNODB_TABLESPACES`，prod 5.7.44 聚合实现只有 `INNODB_SYS_TABLESPACES`），表名写死就 1109；改成运行时探测 |
+| prod 上碎片回收选表页拉表报 `BIGINT UNSIGNED value is out of range` (1690) | changelog `2026-12-17_gh-ost-rebuild-list-unsigned-underflow-1690.md` —— **`FILE_SIZE`/`DATA_LENGTH`/`INDEX_LENGTH` 都是 `BIGINT UNSIGNED`**，把减法搬进 SQL 后遇到 `FILE_SIZE < D+I` 的表就无符号下溢；参与减法的列一律 `CAST(... AS SIGNED)` |
 
 ### 审批 / 钉钉 OA 相关
 
@@ -193,6 +194,7 @@
 | 2026-12-17 | `2026-12-17_raccoonx-deprecated-removal.md` | 已合（RaccoonX 巡检全量移除 113 文件；仓库与 110 prod 的 settings.py 恢复逐字节一致，prod 无需变更）|
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` | 已发 110 prod（每页 50 张分页 + 四列可排序；134 dev 真浏览器 E2E 59 项断言全过）|
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-tablespace-compat.md` | 已发 110 prod（表空间来源表改成运行时探测；顺手修掉 prod 自 12-16 起的碎片回收列表 500 既有故障）|
+| 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-unsigned-underflow-1690.md` | 已发 110 prod（排序键减法改有符号运算；修掉排序功能在 prod instance 5 上引发的 1690 回归）|
 
 ## 维护规则
 

@@ -1496,17 +1496,33 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
             #       关联: docs/changelogs/2026-12-17_gh-ost-rebuild-list-tablespace-compat.md
             ts_table = _detect_tablespace_table(cur)
             if ts_table:
-                ibd_expr = "COALESCE(its.FILE_SIZE, t.DATA_LENGTH + t.INDEX_LENGTH)"
+                # ★ 12/17 修 1690: ibd 尺寸与 DATA/INDEX 一律 **CAST AS SIGNED** ——
+                #   这三个列都是 BIGINT UNSIGNED, 直接相减在
+                #   **FILE_SIZE < DATA_LENGTH+INDEX_LENGTH** 时无符号下溢 =>
+                #   MySQL 报 1690 "BIGINT UNSIGNED value is out of range"。
+                #   (prod instance 5 实测踩到; 旧代码这个减法在 Python 侧做, 所以没事)
+                #   改成有符号后负数不再报错, 由外层 GREATEST(..., 0) 夹到 0,
+                #   与 Python 侧 max(0, ...) 同义。
+                ibd_expr = (
+                    "COALESCE(CAST(its.FILE_SIZE AS SIGNED), "
+                    "CAST(t.DATA_LENGTH AS SIGNED) + CAST(t.INDEX_LENGTH AS SIGNED))"
+                )
                 join_sql = (
                     "LEFT JOIN INFORMATION_SCHEMA.%s its "
                     "ON its.NAME = CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)" % ts_table
                 )
             else:
                 # 两张表都没有 => 拿不到 ibd 实际大小, 碎片率退化成 0 (如实显示「测不出」)
-                ibd_expr = "(t.DATA_LENGTH + t.INDEX_LENGTH)"
+                ibd_expr = (
+                    "(CAST(t.DATA_LENGTH AS SIGNED) + CAST(t.INDEX_LENGTH AS SIGNED))"
+                )
                 join_sql = ""
             # 排序键与展示列同口径 (ibd 来源与上面 SELECT 用的是同一个表达式)
-            real_free_expr = "GREATEST(%s - t.DATA_LENGTH - t.INDEX_LENGTH, 0)" % ibd_expr
+            # ★ 减法两边同样 CAST AS SIGNED —— 见上面的 1690 说明
+            real_free_expr = (
+                "GREATEST((%s) - CAST(t.DATA_LENGTH AS SIGNED) "
+                "- CAST(t.INDEX_LENGTH AS SIGNED), 0)" % ibd_expr
+            )
             sort_fields = {
                 # 真实可清理空间 (bytes)
                 "data_free": (real_free_expr,),
