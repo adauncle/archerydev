@@ -196,7 +196,7 @@
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-select-pagination-sort.md` | 已发 110 prod（每页 50 张分页 + 四列可排序；134 dev 真浏览器 E2E 59 项断言全过）|
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-tablespace-compat.md` | 已发 110 prod（表空间来源表改成运行时探测；顺手修掉 prod 自 12-16 起的碎片回收列表 500 既有故障）|
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-unsigned-underflow-1690.md` | 已发 110 prod（排序键减法改有符号运算；修掉排序功能在 prod instance 5 上引发的 1690 回归）|
-| 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-stats-expiry-cache.md` | 第 1 层（列表绕开 I_S 24 小时缓存）已发 110 prod；第 2 层（回收成功后自动 `ANALYZE TABLE` 刷新 persistent stats）**待授权发布**。134 dev 端到端真跑 gh-ost 验证：列表 99.8%（虚高）→ 83.2%（真值）|
+| 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-stats-expiry-cache.md` | **已全量发 110 prod**（第 1 层 12-17 20:02:30；第 2 层 12-18 11:40）。134 dev 端到端真跑 gh-ost 验证：列表 99.8%（虚高）→ 83.2%（真值）|
 
 ## 维护规则
 

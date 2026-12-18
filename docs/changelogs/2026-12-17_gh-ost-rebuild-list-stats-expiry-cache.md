@@ -158,10 +158,27 @@ ANALYZE TABLE `db`.`tbl`
 | 环境 | 第 1 层（`views.py` stats_expiry） | 第 2 层（`ANALYZE` 自动刷新） |
 |---|---|---|
 | 134 dev | ✅ 已部署 | ✅ 已部署 |
-| 110 prod | ✅ 已部署（12-17 20:02:30 重启生效） | ⏳ **待授权发布** |
+| 110 prod | ✅ 已部署（12-17 20:02:30 重启生效） | ✅ **已部署（12-18 11:40，产品负责人当轮授权）** |
 
-> prod 目前只有第 1 层：**列表不再吃 24 小时缓存**，但 persistent stats 还没被刷新，
-> 所以 8.0 上碎片率仍可能虚高。第 2 层上线后才是完整修复。
+### 7.1 110 prod 发布记录（第 2 层）
+
+- 发布前：prod `settings.py` 与仓库发布前版本**字节级完全一致**（行级 + 字节级双向核对，
+  确认没有 prod 侧私改会被覆盖）；
+- 备份锚点：`_bak_stats_cache_20261218/`（`rebuild.py` / `poller.py` / `settings.py` 三份原件）；
+- 传输：`rebuild.py` / `poller.py` / `settings.py` 三个文件 scp + **md5 双向校验全 MATCH**
+  （`views.py` 第 1 层早已在 prod 上，md5 `c87c74cf…` 与仓库一致，无需重传）；
+- 重启：`archery-v114-gunicorn` + `archery-v114-qcluster` → 两个服务 `active`；
+- 发布后验证（探针 `scripts/_probe_110_stats_cache_release_check.py`，只读）**6 项全过**：
+  新函数可导入可调用、开关 `CUSTOM_GH_OST_REBUILD_ANALYZE_AFTER=True`、
+  `_finalize_task` 里确实调用且条件限定 rebuild+success、队列推进顺序未被打乱、
+  `rebuild_list` 真实路径 HTTP 200（instance 5，200 张）、
+  视图连接后确实把 `stats_expiry` 置 0；
+- prod 只读发布预检（`scripts/_probe_110_rebuild_sort_preflight.py`）**25 项全过**；
+- 重启后 journal：qcluster **0 错误**；gunicorn 只有两类无关噪音 ——
+  ①业务工单里 SQL 引用了不存在的列（`Unknown column 'dynamicacc_id'`，WARNING 级，非本次引入），
+  ②restart 时 gunicorn 对 worker 的 SIGTERM 记录。
+
+> prod 目前两层都已上线：列表不再吃 24 小时缓存，且回收成功后会自动刷新 persistent stats。
 
 ## 8. 教训
 
