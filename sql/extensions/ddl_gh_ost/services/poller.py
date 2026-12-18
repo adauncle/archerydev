@@ -165,6 +165,36 @@ def _finalize_task(task, new_status: str, error_message: str = ""):
         notify_terminal(task)
     except Exception:  # noqa: BLE001
         logger.exception("notify_terminal failed: task=%s", task.id)
+
+    ## CUSTOM-MODIFIED: v0.4.6 碎片回收成功后刷新该表统计 @ 2026-12-17 @ mavis
+    ## 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-list-stats-expiry-cache.md
+    ## 业务: 12/17 用户反馈「回收完成后重新拉列表, 碎片率还是没更新」。
+    ##   根因: MySQL 8.0 的 I_S 统计走 persistent stats, gh-ost 换名后新表继承
+    ##   影子表的统计 (空表状态), 而回收不改行数 => auto-recalc 永远不触发
+    ##   => 列表算出的碎片率虚高 (dev 实测 99.8% vs 真实 83.2%)。
+    ## 修法: cut-over 成功后对被回收的表跑一次 ANALYZE TABLE, 把统计刷成新的;
+    ##   配合 views.rebuild_list 的 `SET SESSION information_schema_stats_expiry = 0`
+    ##   (绕过 I_S 的 24 小时缓存), 列表立刻就能读到真值。
+    ## 位置放在通知之后、队列推进之前:
+    ##   - 通知不受 ANALYZE 耗时影响 (大表 ANALYZE 可能几分钟)
+    ##   - 队列推进在 ANALYZE 之后 => 下一个任务的 cut-over 不会撞上 ANALYZE 持有的 MDL
+    if task.task_type == "rebuild" and new_status == "success" and task.instance_id:
+        try:
+            from .rebuild import refresh_stats_after_rebuild
+            res = refresh_stats_after_rebuild(task, task.instance)
+            if res.get("ok"):
+                task.progress_message = "%s；统计已刷新 (ANALYZE %.1fs)" % (
+                    task.progress_message or "迁移完成（cut-over 成功）", res.get("elapsed", 0),
+                )
+            else:
+                task.progress_message = "%s；统计刷新失败：%s" % (
+                    task.progress_message or "迁移完成（cut-over 成功）",
+                    (res.get("msg") or "")[:120],
+                )
+            task.save(update_fields=["progress_message", "updated_at"])
+        except Exception:  # noqa: BLE001
+            logger.exception("refresh_stats_after_rebuild failed: task=%s", task.id)
+
     ## CUSTOM-MODIFIED: v0.4.5-alpha 终态后推进同表 rebuild 队列 @ 2026-08-06 @ mavis
     if task.task_type == "rebuild":
         # 延迟 import 防循环

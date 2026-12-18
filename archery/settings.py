@@ -494,6 +494,16 @@ if CUSTOM_DDL_SYNC_ENABLED:
     CUSTOM_GH_OST_REBUILD_CRON_ENABLED = env(
         "CUSTOM_GH_OST_REBUILD_CRON_ENABLED", default=False,
     )
+    ## CUSTOM-MODIFIED: v0.4.6 碎片回收成功后自动 ANALYZE 刷新统计 @ 2026-12-17 @ mavis
+    ## 关联: docs/changelogs/2026-12-17_gh-ost-rebuild-list-stats-expiry-cache.md
+    ## 业务: MySQL 8.0 的 INFORMATION_SCHEMA 统计走 persistent stats。gh-ost 换名后
+    ##   新表继承的是影子表的空表统计, 而碎片回收**不改行数** =>
+    ##   InnoDB auto-recalc (行数变化 > 10%) 永远不会触发 => 统计停在旧值,
+    ##   碎片回收列表算出来的碎片率虚高 (12/17 dev 实测 99.8% vs 真实 83.2%)。
+    ## 关掉这个开关 => 回收完列表里的碎片率会一直是回收前的旧值。
+    CUSTOM_GH_OST_REBUILD_ANALYZE_AFTER = env(
+        "CUSTOM_GH_OST_REBUILD_ANALYZE_AFTER", default=True,
+    )
 
 # LDAP
 ENABLE_LDAP = env("ENABLE_LDAP", False)

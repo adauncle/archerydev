@@ -1481,6 +1481,20 @@ def rebuild_list(request: HttpRequest) -> JsonResponse:
             "host": host, "port": port,
         }, status=500)
 
+    # ★ 12/17 修: MySQL 8.0 的 INFORMATION_SCHEMA.TABLES 统计默认走**数据字典缓存**,
+    #   information_schema_stats_expiry 默认 **86400 秒 (24 小时)**
+    #   => 碎片回收完成后重新拉列表, 读到的还是**回收前**的 DATA_LENGTH/INDEX_LENGTH,
+    #      碎片率看起来一点没变 (实测 prod instance 5: 缓存口径 99.8% / 实时口径 16.5%,
+    #      而 SHOW TABLE STATUS 显示 Create_time 就是回收时刻、Rows=269063 —— 回收确实成功)。
+    #   设为 0 = 每次都实时从存储引擎读统计。
+    #   - MySQL 5.7 没有这个变量 => SET 报错就忽略, 5.7 行为保持不变;
+    #   - 这是**会话级**变量, 只影响本连接, 不改任何服务器配置。
+    try:
+        with conn.cursor() as _stat_cur:
+            _stat_cur.execute("SET SESSION information_schema_stats_expiry = 0")
+    except Exception:  # noqa: BLE001  (5.7 没这个变量, 忽略即可)
+        pass
+
     try:
         with conn.cursor() as cur:
             # 8/25 改: LEFT JOIN <表空间表> 拿 FILE_SIZE (ibd 实际大小),

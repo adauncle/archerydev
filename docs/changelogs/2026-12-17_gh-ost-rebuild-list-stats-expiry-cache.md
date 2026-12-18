@@ -1,0 +1,179 @@
+# 碎片回收完成后碎片率不更新 —— I_S 的 24 小时缓存 + MySQL 8.0 的 persistent stats 两层都没打通
+
+> 日期：2026-12-17
+> 类型：fix（用户当场反馈的问题）
+> 影响模块：`sql/extensions/ddl_gh_ost/views.py`（`rebuild_list`）、`sql/extensions/ddl_gh_ost/services/rebuild.py`（新增 `refresh_stats_after_rebuild`）、`sql/extensions/ddl_gh_ost/services/poller.py`（终态收尾）、`archery/settings.py`（新增开关）
+> 关联：`docs/changelogs/2026-12-17_gh-ost-rebuild-select-pagination-sort.md`（分页+排序）、`docs/changelogs/2026-12-17_gh-ost-rebuild-list-tablespace-compat.md`、`docs/changelogs/2026-12-17_gh-ost-rebuild-list-unsigned-underflow-1690.md`（同一天同一批发布）
+
+---
+
+## 1. 症状
+
+用户在 110 prod 上选中多个表执行碎片回收，**回收全部成功**，但**重新拉取列表后碎片率一点没变**，
+看起来像"白干了一场"。
+
+排查结论先放前面：**回收本身是真成功的**（`ext_ddl_ghost_task` 里 12 条 rebuild 任务全 success，
+`Create_time` 就是 cut-over 那一刻），**是列表读到的数字没跟上**。
+
+## 2. 根因：两层缓存，第二层是主角
+
+碎片率的算法是 `free = ibd_file_size − DATA_LENGTH − INDEX_LENGTH`，其中：
+
+| 量 | 来源 | 是不是"实时" |
+|---|---|---|
+| `ibd_file_size` | `INFORMATION_SCHEMA.INNODB_TABLESPACES.FILE_SIZE` | **是**（磁盘实际文件大小） |
+| `DATA_LENGTH` / `INDEX_LENGTH` | `INFORMATION_SCHEMA.TABLES` | **不是**（统计信息） |
+
+统计信息这一侧有**两层**缓存，两层都不通，列表就永远显示回收前的数字：
+
+### 第 1 层：`INFORMATION_SCHEMA` 自己的 24 小时缓存
+
+`information_schema_stats_expiry` 默认 **86400 秒（24 小时）**：
+
+```
+110 prod instance 5 (172.20.2.9:6446, MySQL 8.0.22):
+  @@information_schema_stats_expiry = 86400
+```
+
+不设这个变量，列表读的是 24 小时内第一次读到的统计值，之后怎么回收都不变。
+
+### 第 2 层（主角）：MySQL 8.0 的 **persistent stats** 不跟着换名刷新
+
+MySQL 8.0 的 I_S 统计取自 **persistent stats**（`mysql.innodb_table_stats`），
+而 gh-ost 的 cut-over 是**原子换名**：
+
+```
+RENAME TABLE `t` TO `_t_del`, `_t_gho` TO `t`;
+```
+
+换名后：
+
+- 新表对象继承的是**影子表 `_t_gho` 的统计**；
+- 影子表是 gh-ost 建出来瞬间的空表 ⇒ `DATA_LENGTH ≈ 16KB`；
+- **碎片回收不改行数** ⇒ InnoDB auto-recalc（触发条件是行数变化 > 10%）**永远不会触发**；
+  ⇒ 统计会一直停在旧值。
+
+于是列表算出 `free = 9MB(新 ibd) − 16KB(旧统计) ≈ 9MB` ⇒ **碎片率 ≈ 99.8%**，虚高。
+
+> 注：5.7 上这条路走的是"活数据重算"，所以 5.7 表现好、8.0 表现差。
+> **prod 的回收目标 instance 5 打的是 MySQL 8.0.22**（实测确认），不是 5.7。
+
+## 3. 修法：两层各打一层
+
+### 第 1 层：列表读的时候绕过 I_S 的 24 小时缓存
+
+`views.rebuild_list` 连上目标库后立刻：
+
+```python
+try:
+    with conn.cursor() as _stat_cur:
+        _stat_cur.execute("SET SESSION information_schema_stats_expiry = 0")
+except Exception:  # 5.7 没这个变量也能忽略（5.7 有, 但行为不变）
+    pass
+```
+
+- `= 0` = 每次都重新取统计，不吃 24 小时缓存；
+- **会话级**变量，只影响本连接，**不改服务器配置**；
+- 5.7 也能执行（5.7 有这个变量），行为不受影响。
+
+### 第 2 层：回收成功后主动刷新这张表的统计
+
+新增 `services/rebuild.py::refresh_stats_after_rebuild(task, instance)`，
+在 poller 的**终态收尾**里调用（`poller._finalize_task`，仅 `task_type == "rebuild"` 且 `success`）：
+
+```sql
+ANALYZE TABLE `db`.`tbl`
+```
+
+- 位置放在**钉钉通知之后、队列推进之前**：
+  - 通知不受 ANALYZE 耗时影响（大表 ANALYZE 可能几分钟）；
+  - 队列推进在 ANALYZE 之后 ⇒ 下一个任务的 cut-over 不会撞上 ANALYZE 持有的 MDL。
+- **失败不影响任务终态**：回收已经成功，统计刷新失败只写进 `task.progress_message`，
+  不把 success 改成 failed。
+- 开关：`CUSTOM_GH_OST_REBUILD_ANALYZE_AFTER`（默认开，环境变量可关）。
+
+## 4. 验证（134 dev 端到端真跑）
+
+探针：`scripts/_probe_134_e2e_rebuild_frag_stats.py`
+（造碎片表 → 用**产品自己的** gh-ost 命令行真跑回收 → 走**产品的** `rebuild_list` 视图读碎片率
+→ 调用**产品的** `refresh_stats_after_rebuild` → 再读）
+
+| 阶段 | `.ibd` | 实时口径 `DATA_LENGTH` | **列表显示碎片率** |
+|---|---|---|---|
+| 回收前 | 11534336 | 3686400 | 68.0% |
+| 回收完成、**未刷新统计** | 9437184 | **16384** | **99.8%（虚高）** |
+| 调用 `refresh_stats_after_rebuild` 之后 | 9437184 | 1589248 | **83.2%** ✅ |
+
+- gh-ost 真跑：`rc=0`，`Copy: 50000/50000 100.0%`；
+- **数据无损**：回收前后真实行数都是 50000；
+- **回收确实压实**：`.ibd` 11534336 → 9437184（**收缩 18.2%**）；
+- 刷新后列表值与实时口径**逐位一致**（83.2% vs 83.2%），刷新前后确实变了（99.8% → 83.2%）；
+- ANALYZE 耗时：小表 **0.026s**；
+- 演练临时表（含 `_gho` / `_del` 残留）**已清理干净，0 残留**。
+
+### 4.1 机理复现（134 dev，MySQL 8.0.22，gh-ost 同款换名拓扑）
+
+探针：`scripts/_probe_134_stats_expiry_rename.py` —— 复刻 gh-ost 的
+`CREATE TABLE ... LIKE` + 灌数据 + `RENAME TABLE` cut-over：
+
+| 读法 | `DATA_LENGTH` | 说明 |
+|---|---|---|
+| 默认读（expiry=86400，吃 I_S 缓存） | 16384 | 换名前的旧值 |
+| 实时读（expiry=0） | 114688 | 影子表的统计（建表时的早期状态） |
+| 实时读（expiry=0，影子表 ANALYZE 过） | 11026432 | 完整真值 |
+
+⇒ 证实"实时读"只解决第 1 层；第 2 层必须靠 `ANALYZE TABLE`。
+
+### 4.2 prod 侧现状核对（只读）
+
+- 110 prod instance 5 = **MySQL 8.0.22**，`stats_expiry=86400`，
+  `innodb_stats_auto_recalc=1`、`innodb_stats_persistent=1`；
+- prod 上 12-17 16:38 那批回收的表，`Create_time` 全部 = cut-over 时刻 ⇒ **回收确实换过表**；
+- prod 那批表的 persistent stats 目前**仍是回收前那一版**（`n_rows` 与回收前行数一致），
+  所以 prod 上现在显示的碎片率（16.5% / 56.9% / 73.2% / 88.7% / 16.5%）
+  是"回收前的已用量 ÷ 回收后的文件大小"，**不是真值**。
+
+### 4.3 dev 回归
+
+- 全量 `pytest --reuse-db`：见 §6；
+- 134 dev 已部署本次改动（`rebuild.py` / `poller.py` / `settings.py` / `views.py`），
+  两个服务 `active`。
+
+## 5. 影响面与边界
+
+- 只在 `task_type == "rebuild"`（碎片回收）成功后跑 ANALYZE；
+  **gh-ost DDL 工单（task_type=ghost）不跑**（本次不扩大范围）；
+- ANALYZE 只作用于 **DBA 明确勾选回收的那张表**，不碰其他表、不碰业务数据；
+  `ANALYZE TABLE` 不删数据、不改数据，只重算统计；
+- 列表侧改动只加一条会话级 `SET`，**不改服务器任何配置**；
+- 新增开关 `CUSTOM_GH_OST_REBUILD_ANALYZE_AFTER` 默认开，可用环境变量关掉。
+
+## 6. 回归结果
+
+- `tests/` 全量：`pytest --reuse-db` → **660 passed / 7 failed / 2 skipped**，
+  与基线逐项一致（7 failed 是钉钉 OA 线既有夹具 FK 1452，与本次无关）。
+
+## 7. 部署状态
+
+| 环境 | 第 1 层（`views.py` stats_expiry） | 第 2 层（`ANALYZE` 自动刷新） |
+|---|---|---|
+| 134 dev | ✅ 已部署 | ✅ 已部署 |
+| 110 prod | ✅ 已部署（12-17 20:02:30 重启生效） | ⏳ **待授权发布** |
+
+> prod 目前只有第 1 层：**列表不再吃 24 小时缓存**，但 persistent stats 还没被刷新，
+> 所以 8.0 上碎片率仍可能虚高。第 2 层上线后才是完整修复。
+
+## 8. 教训
+
+1. **"回收成功" ≠ "回收后的数字能看到"**：
+   I_S 统计和文件大小**不同源**，换名重建表之后统计不会自动跟上。
+   做"物理重写类"操作的产品，必须主动把统计刷新纳入流程，否则页面在骗人。
+2. **同一个症状可能有两层根因**：
+   `information_schema_stats_expiry`（I_S 缓存）和 persistent stats（InnoDB 统计）
+   都在"缓存"，只修一层只会把"陈旧的错值"换成"新鲜的错值"——
+   修前 dev 上 99.8%，修后（只修第 1 层）仍可能虚高。
+3. **auto-recalc 靠不住**：
+   它的触发条件是行数变化 > 10%，而**碎片回收恰恰不改行数**，所以它永远不会帮我们刷新统计。
+4. **验证要在真环境跑真流程**：
+   dev 上合成一个"换名"就能确定性复现第 2 层（`scripts/_probe_134_stats_expiry_rename.py`），
+   但**只有真跑一次 gh-ost 才能看出列表最终显示的是 99.8% 还是 83.2%**。
