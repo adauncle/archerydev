@@ -37,7 +37,7 @@
 
 不设这个变量，列表读的是 24 小时内第一次读到的统计值，之后怎么回收都不变。
 
-### 第 2 层（主角）：MySQL 8.0 的 **persistent stats** 不跟着换名刷新
+### 第 2 层：MySQL 8.0 的 **persistent stats** 不一定跟着换名刷新
 
 MySQL 8.0 的 I_S 统计取自 **persistent stats**（`mysql.innodb_table_stats`），
 而 gh-ost 的 cut-over 是**原子换名**：
@@ -50,10 +50,15 @@ RENAME TABLE `t` TO `_t_del`, `_t_gho` TO `t`;
 
 - 新表对象继承的是**影子表 `_t_gho` 的统计**；
 - 影子表是 gh-ost 建出来瞬间的空表 ⇒ `DATA_LENGTH ≈ 16KB`；
-- **碎片回收不改行数** ⇒ InnoDB auto-recalc（触发条件是行数变化 > 10%）**永远不会触发**；
-  ⇒ 统计会一直停在旧值。
+- **碎片回收不改行数** ⇒ InnoDB auto-recalc（触发条件是行数变化 > 10%）**不会因为回收而触发**；
+  ⇒ 统计可能一直是旧值。
 
 于是列表算出 `free = 9MB(新 ibd) − 16KB(旧统计) ≈ 9MB` ⇒ **碎片率 ≈ 99.8%**，虚高。
+
+> **这一层在 prod 那批大表上没显形**（大表 + gh-ost 复制跑几分钟 ⇒ 复制过程中影子表被反复打开，
+> auto-recalc 触发过，统计已是刷新过的值；12-18 补刷 38 张表实测 27 张逐位未变印证了这点）。
+> 它在**小表 / 快复制**场景下确定显形（134 dev 端到端实测：列表 99.8% vs 真值 83.2%）。
+> ⇒ 第 1 层治"读到旧值"，第 2 层治"读到不完整的值"，**两层都要补**。
 
 > 注：5.7 上这条路走的是"活数据重算"，所以 5.7 表现好、8.0 表现差。
 > **prod 的回收目标 instance 5 打的是 MySQL 8.0.22**（实测确认），不是 5.7。
@@ -128,10 +133,20 @@ ANALYZE TABLE `db`.`tbl`
 
 - 110 prod instance 5 = **MySQL 8.0.22**，`stats_expiry=86400`，
   `innodb_stats_auto_recalc=1`、`innodb_stats_persistent=1`；
-- prod 上 12-17 16:38 那批回收的表，`Create_time` 全部 = cut-over 时刻 ⇒ **回收确实换过表**；
-- prod 那批表的 persistent stats 目前**仍是回收前那一版**（`n_rows` 与回收前行数一致），
-  所以 prod 上现在显示的碎片率（16.5% / 56.9% / 73.2% / 88.7% / 16.5%）
-  是"回收前的已用量 ÷ 回收后的文件大小"，**不是真值**。
+- prod 上 12-17 16:38 那批回收的表，`Create_time` 全部 = cut-over 时刻 ⇒ **回收确实换过表**。
+
+> **订正（12-18 补刷后）**：本节初稿写的是"prod 那批表的 persistent stats 仍是回收前那一版，
+> 所以 prod 显示的碎片率不是真值" —— **这个结论错了**。
+> 12-18 对这 38 张表逐张跑 ANALYZE 补刷后：**27 张碎片率逐位未变，11 张只微调 0.2~5.5 个百分点**
+> （见 §7.2）⇒ **prod 那批表的统计本来就是准的**。
+>
+> 差别在哪：dev 演练用的是 5 万行小表、gh-ost 复制只用 1 秒 ⇒ 影子表的统计在换名前还是空表状态；
+> prod 是 10 万~140 万行的大表、gh-ost 复制跑了几分钟 ⇒ **复制过程中影子表被反复打开/关闭，
+> auto-recalc 触发过**，影子表统计已经是刷新过的值 ⇒ 换名后新表继承到的是准值。
+>
+> ⇒ 真正让用户"碎片率不更新"的是**第 1 层**（I_S 的 24 小时缓存，回收完成 28 分钟后列表仍读旧值）；
+> **第 2 层是隐患而非 prod 那批表的主因**（小表 / 快复制场景下确定显形，dev 已复现）。
+> 两层都补上是对的 —— 第 1 层治"读到旧值"，第 2 层治"读到不完整的值"。
 
 ### 4.3 dev 回归
 
@@ -179,6 +194,38 @@ ANALYZE TABLE `db`.`tbl`
   ②restart 时 gunicorn 对 worker 的 SIGTERM 记录。
 
 > prod 目前两层都已上线：列表不再吃 24 小时缓存，且回收成功后会自动刷新 persistent stats。
+
+### 7.2 110 prod 补刷记录（12-18 12:3x，产品负责人授权）
+
+12-17 那批**已经回收过**的表是在第 2 层上线**之前**回收的，persistent stats 不一定是最新的，
+所以用产品自己的 `refresh_stats_after_rebuild()` 逐张补了一次 ANALYZE。
+
+- 范围：`DdlGhostTask` 里 `task_type=rebuild` 且 `status=success` 且 `finished_at >= 2026-12-17`
+  的 **38 张表**（全在 instance 5，`.ibd` 合计 2397.5 MB）；
+- 结果：**38 张全部成功，0 失败**；`.ibd` 文件大小**逐张未变**（ANALYZE 不动文件）；
+- 耗时：**38 张合计约 2.5 秒**（单张 0.0~0.3s）——
+  InnoDB 的 `ANALYZE TABLE` 是**采样统计**（`innodb_stats_persistent_sample_pages`），
+  不是全表扫描，成本比预估低两个数量级；
+- 碎片率变化：**27 张逐位未变，11 张微调 0.2~5.5 个百分点**：
+
+| task | 表 | 补刷前 | 补刷后 |
+|---|---|---|---|
+| #147 | `hly_accesscard.accesscard_vehicle_review_vehiclepic` | 8.2% | **2.7%** |
+| #158 | `hly_accesscard.vehicle_risk_hit` | 60.6% | **53.5%** |
+| #135 | `hly_base_info.baseinfo_fileupload_md5id` | 12.9% | 10.4% |
+| #136 | `hly_accesscard.accesscard_cancelcardapply` | 12.3% | 11.2% |
+| #140 | `hly_usercenter.credit_score_attribute_record_billinfo` | 14.4% | 13.0% |
+| #146 | `hly_accesscard.accesscard_cardsubsidiary` | 16.2% | 13.1% |
+| #131 | `nacos_k8s.his_config_info` | 82.6% | 84.0% |
+| #143 | `hly_crontab.monitor_xxl_job_log` | 66.1% | 66.6% |
+| #151 | `hly_accesscard.accesscard_cancelaccountapply_progress` | 88.7% | 88.5% |
+| #152 | `hly_accesscard.risk_hit_vehicle` | 73.2% | 72.9% |
+| #165 | `hly_accesscard.vehicle_transport_type` | 44.6% | 44.5% |
+
+- 这批结果**订正了本 changelog §4.2 初稿的结论**（prod 那批表的统计本来就是准的，详见 §4.2 的订正框）；
+- 只重算统计：**不删数据、不改数据、不删表、不动 `.ibd`**。
+
+探针：`scripts/_probe_110_analyze_rebuilt_tables.py`（只做 ANALYZE + SELECT）
 
 ## 8. 教训
 
