@@ -225,6 +225,14 @@ ANALYZE TABLE `db`.`tbl`
 - 这批结果**订正了本 changelog §4.2 初稿的结论**（prod 那批表的统计本来就是准的，详见 §4.2 的订正框）；
 - 只重算统计：**不删数据、不改数据、不删表、不动 `.ibd`**。
 
+产品级复核（探针 `scripts/_probe_110_list_after_backfill.py`，只读）：
+
+| 检查 | 结果 |
+|---|---|
+| 视图同口径逐张算（`expiry=0`，`free = max(0, ibd−D−I)`） | **11/11 与补刷后真值一致** |
+| 列表返回体直接比对（`sort_by=pct`，能在 TOP200 里的那 2 张） | **2/2 一致**（`nacos_k8s.his_config_info` 84.0%、`accesscard_cancelaccountapply_progress` 88.5%） |
+| 其余 9 张 | 碎片率不高，进不了前 200 属正常（列表页只返回 TOP200） |
+
 探针：`scripts/_probe_110_analyze_rebuilt_tables.py`（只做 ANALYZE + SELECT）
 
 ## 8. 教训
