@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>慢查日志分析与导出 · 设计速览</title>
+<style>
+  :root{
+    --pri:#409EFF; --pri-d:#2b6cb0; --ok:#67C23A; --warn:#E6A23C; --dan:#F56C6C;
+    --info:#909399; --ink:#303133; --ink2:#606266; --ink3:#909399;
+    --line:#e4e7ed; --bg:#f5f7fa; --card:#fff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.7}
+  .wrap{max-width:1180px;margin:0 auto;padding:32px 20px 72px}
+  header{margin-bottom:26px}
+  h1{font-size:25px;margin:0 0 10px;letter-spacing:.3px}
+  .lead{font-size:15px;color:var(--ink2);max-width:920px}
+  .lead b{color:var(--pri-d)}
+  .meta{color:var(--ink3);font-size:12.5px;margin-top:8px}
+  h2{font-size:18px;margin:38px 0 14px;padding-left:11px;border-left:4px solid var(--pri)}
+  h3{font-size:14.5px;margin:22px 0 10px;color:var(--ink)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px 22px;
+    box-shadow:0 1px 3px rgba(0,0,0,.04)}
+  .grid{display:grid;gap:16px}
+  .g2{grid-template-columns:1fr 1fr}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  @media(max-width:960px){.g2,.g3,.g4{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#fafafa;color:var(--ink2);font-weight:600;white-space:nowrap}
+  td code{background:#f4f5f7;padding:1px 5px;border-radius:3px;font-size:12px;color:#c7254e}
+  .pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11.5px;border:1px solid}
+  .p-ok{color:var(--ok);border-color:#c2e7b3;background:#f0f9eb}
+  .p-dan{color:var(--dan);border-color:#fbc4c4;background:#fef0f0}
+  .p-warn{color:var(--warn);border-color:#f5dab1;background:#fdf6ec}
+  .p-info{color:var(--info);border-color:#dcdfe6;background:#f4f4f5}
+  .p-pri{color:var(--pri-d);border-color:#b3d8ff;background:#ecf5ff}
+  .flowline{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:var(--ink2);
+    background:#fafafa;border:1px dashed var(--line);border-radius:6px;padding:11px 13px;overflow-x:auto;white-space:pre}
+  .mock{background:#fff;border:1px solid var(--line);border-radius:6px;overflow:hidden;font-size:12.5px}
+  .mock-hd{background:#f7f8fa;border-bottom:1px solid var(--line);padding:11px 14px;display:flex;
+    justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  .mock-hd .t{font-size:14px;font-weight:600}
+  .mock-hd .s{color:var(--ink3);font-size:12px;margin-top:3px}
+  .mock table{margin:10px 0 0;font-size:12.5px}
+  .mock th{background:#fafafa}
+  .btn{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:1px 7px;
+    font-size:11.5px;color:var(--ink2);background:#fff;margin-right:4px}
+  .btn.p{border-color:#b3d8ff;color:var(--pri-d);background:#ecf5ff}
+  .btn.o{border-color:#f5dab1;color:#b88230;background:#fdf6ec}
+  .btn.d{color:#c0c4cc}
+  .steps{display:flex;gap:10px;flex-wrap:wrap}
+  .step{flex:1 1 190px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px}
+  .step .n{width:22px;height:22px;border-radius:50%;background:var(--pri);color:#fff;
+    font-size:12px;display:flex;align-items:center;justify-content:center;margin-bottom:8px}
+  .step .h{font-weight:600;margin-bottom:5px;font-size:13.5px}
+  .step .d{color:var(--ink3);font-size:12px;line-height:1.6}
+  .q{border-left:3px solid var(--warn);background:#fdf6ec;padding:9px 12px;border-radius:0 5px 5px 0;
+    margin-bottom:9px;font-size:13px}
+  .q .n{font-weight:600;color:#b88230;margin-right:6px}
+  .note{color:var(--ink3);font-size:12px;margin-top:10px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink3);margin-top:10px}
+  .foot{margin-top:40px;color:var(--ink3);font-size:12px;border-top:1px solid var(--line);padding-top:14px}
+  .layer{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);
+    border-radius:7px;background:#fff;margin-bottom:9px}
+  .layer .tag{flex:0 0 74px;text-align:center;border-radius:6px;padding:6px 0;font-weight:700;font-size:12.5px}
+  .tag.l1{background:#ecf5ff;color:var(--pri-d);border:1px solid #b3d8ff}
+  .tag.l2{background:#f0f9eb;color:var(--ok);border:1px solid #c2e7b3}
+  .tag.l3{background:#fdf6ec;color:#b88230;border:1px solid #f5dab1}
+  .tag.l4{background:#fef0f0;color:var(--dan);border:1px solid #fbc4c4}
+  .layer .body{flex:1}
+  .layer .body .h{font-weight:600;font-size:13.5px;margin-bottom:3px}
+  .layer .body .d{color:var(--ink2);font-size:12.5px}
+  .layer .body .d code{background:#f4f5f7;padding:1px 5px;border-radius:3px;font-size:11.5px;color:#c7254e}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>慢查日志分析与导出 · 设计速览</h1>
+  <div class="lead">
+    在现有<b>慢日志统计 / 慢日志明细</b>两个 tab 之上，加一条链路：<b>一键批量分析 → 建议落库 → 导出带建议的整改单</b>。
+    默认档位 <b>online</b>（会连生产实例做 EXPLAIN），由<b>改写 / 超时 / 配额 / 降级</b>四道闸兜住。
+  </div>
+  <div class="meta">2026-12-22 · 设计稿（已按拍板结论修订）· 仅设计不含实现 · 完整版见 docs/designs/2026-12-22_slowquery-analysis-export-design.md</div>
+</header>
+
+<h2>1 · 现状与痛点</h2>
+<div class="grid g2">
+  <div class="card">
+    <h3>现状链路（已具备）</h3>
+    <div class="flowline">pt-query-digest --review/--history
+  ↓  写入 Archery 库
+mysql_slow_query_review         (指纹表,  prod 6,671 行)
+mysql_slow_query_review_history (指标表,  prod 109,857 行)
+  ↓
+/slowquery/  慢日志统计 tab  +  慢日志明细 tab</div>
+    <div class="note">prod 实况：9 种慢日志 hostname、15 个 MySQL 实例；soar 0.11.0 与 sqladvisor 已装；<b>openai 未配</b>。</div>
+  </div>
+  <div class="card">
+    <h3>痛点</h3>
+    <table>
+      <tr><td style="width:88px"><b>不能批量</b></td><td>一次只能看 1 条，TOP20 要点 20 次</td></tr>
+      <tr><td><b>不能沉淀</b></td><td>结果只在 sessionStorage，关页面即丢</td></tr>
+      <tr><td><b>不能交付</b></td><td>现有导出只有 SQL 文本，<b>没有建议</b></td></tr>
+      <tr><td><b>建议缺位</b></td><td>soar 原始 markdown，DBA 自己翻译成人话</td></tr>
+    </table>
+  </div>
+</div>
+
+<h2>2 · 引擎分层（风险从低到高）</h2>
+<div class="card">
+  <div class="layer">
+    <div class="tag l1">L1 内置</div>
+    <div class="body">
+      <div class="h">指标规则引擎 —— 11 条，零依赖零风险</div>
+      <div class="d">输入全部来自已在 Archery 库里的慢日志表：<code>full_scan_cnt</code> / <code>Rows_examined_*</code> / <code>Tmp_table_on_disk_*</code> / <code>Filesort_on_disk_*</code> / <code>Lock_time_*</code> / <code>InnoDB_rec_lock_wait_*</code> 等。<b>不连任何数据库</b>，134 dev 立刻可跑。<br>
+      <b>只做 soar 看不到的</b> —— 文本反模式交给 soar 的 125 条规则（见 L2）。</div>
+    </div>
+  </div>
+  <div class="layer">
+    <div class="tag l2">L2 soar</div>
+    <div class="body">
+      <div class="h">soar 静态分析 —— 125 条文本规则，结构化输出</div>
+      <div class="d">复用 prod 已装的 <code>/opt/archery/bin/soar</code> v0.11.0，<b>不带 <code>online-dsn</code>（不连库）</b>。
+      实测其启发式规则有 <b>125 条</b>（COL 19 / CLA 16 / ARG 12 / KEY 10 / FUN 9 / RES 9 / JOI 8 / TBL 8 / SUB 6…），
+      覆盖了几乎所有常见文本反模式（<code>COL.001</code>=SELECT *、<code>ARG.011</code>=NOT IN、<code>ARG.001</code>=LIKE 前缀、<code>ARG.008</code>=OR、<code>CLA.003</code>=深分页、<code>ARG.003</code>=隐式转换、<code>SUB.002</code>=UNION），每条自带中文标题 + 中文说明 + 反例 + 严重级别。<br>
+      ⇒ <b>用 <code>-report-type=json</code>，解析器就是 json.loads</b>（§3.3）。</div>
+    </div>
+  </div>
+  <div class="layer">
+    <div class="tag l3">L3 在线</div>
+    <div class="body">
+      <div class="h">soar 在线 EXPLAIN —— 默认档</div>
+      <div class="d">会打在生产实例上，<b>四道闸</b>：① 本地改写成 <code>EXPLAIN &lt;sql&gt;</code> 再送执行（原 SQL 绝不直接交连接）② 禁 <code>EXPLAIN ANALYZE</code>（MySQL 8.0.18+ 会真执行）③ 注入 <code>MAX_EXECUTION_TIME</code> + 三层超时 ④ 失败自动降级为 L1+L2，不阻塞整批。</div>
+    </div>
+  </div>
+  <div class="layer">
+    <div class="tag l4">L4 LLM</div>
+    <div class="body">
+      <div class="h">LLM 综述 —— 本期不做</div>
+      <div class="d">prod <b>openai 未配</b>，且 SQL 出库需业务方同意。设计里留位置与开关，<code>full</code> 档本期不提供。</div>
+    </div>
+  </div>
+  <div class="legend">
+    <span><span class="pill p-warn">online</span> <b>默认</b> · L1+L2+L3 · 连库 EXPLAIN</span>
+    <span><span class="pill p-ok">static</span> L1+L2 · 离线，L3 失败时降级到它</span>
+  </div>
+</div>
+
+<h2>3 · 组件选型评估（实测后定案）</h2>
+<div class="note" style="margin:0 0 14px">触发问题：「soar 版本要先升级到最新吗」「有没有更好的 sql 优化组件」。下面每条都有实测或官方文档依据。</div>
+
+<div class="grid g2">
+  <div class="card">
+    <h3>3.1 soar 要升级吗？—— 不用升，因为没有更新的 release</h3>
+    <table>
+      <tr><td style="width:130px">上游最后一个 release</td><td><b>v0.11.0（2019-01-21）</b> —— release-tracker / StarRank / 版本时间线均标 <code>LATEST</code></td></tr>
+      <tr><td>master 分支</td><td>2023-12 之后有提交但<b>再没打过 tag</b>（last commit ≈1095 天前，PR 数 0）</td></tr>
+      <tr><td>prod 现装</td><td><code>soar -version</code> → <code>0.11.0-16-gc12ae96</code>（就是它）</td></tr>
+    </table>
+    <div class="note"><b>决定</b>：保持 v0.11.0，dev 装<b>同版本</b>（dev/prod 行为一致）。想用新代码只能自编译 master —— 那不是 release，风险自担。</div>
+  </div>
+
+  <div class="card">
+    <h3>3.2 要换掉 soar 吗？—— 不换，但砍掉最危险的那个用法</h3>
+    <table>
+      <tr><td style="width:150px">整体换掉</td><td>没有更好的开源等价物（Bytebase 是独立平台、SQLAdvisor 无结构化输出、阿里/腾讯闭源）</td></tr>
+      <tr><td><b>soar 静态（无 dsn）</b></td><td>✅ <b>保留为主力</b>：125 条规则 + 中文说明 + 改写能力，<b>不连库零风险</b></td></tr>
+      <tr><td><b>soar online-dsn</b></td><td>❌ <b>整个弃用</b>（理由见 3.3）</td></tr>
+      <tr><td>SQLAdvisor</td><td>🟡 已装，纯静态不导表，但规则少、无 json → 可选补充引擎</td></tr>
+      <tr><td>sqlglot</td><td>🟡 活跃、支持 MySQL 8.0 方言，但 sqlparse 实测够用 → 暂不引入</td></tr>
+      <tr><td>Archery 自带审核规则</td><td>❌ <code>sql/plugins/</code> 下<b>没有独立规则引擎</b>，是配置化规则组，不能当建议引擎</td></tr>
+    </table>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.3 弃用 online-dsn 的两个后果</h3>
+  <div class="grid g2">
+    <div>
+      <b>后果 1（正面）：执行计划我们自己拿</b>
+      <div class="flowline">旧: soar -online-dsn=[生产实例] -test-dsn=[archery库]
+    ← 会导表 + 在 archery 库执行 SQL
+新: engine.query("EXPLAIN " + sql)      ← 自己连, 只读, 只发 EXPLAIN
+    ↓ 把 EXPLAIN 表格文本喂给 soar
+    soar -report-type=explain-digest     ← 只吃文本, 不需要任何 dsn</div>
+      <div class="note"><code>explain-digest</code> 只需要 EXPLAIN 的表格文本 ⇒ <b>既有 soar 的专业解读，又零导表风险</b>。</div>
+    </div>
+    <div>
+      <b>后果 2（风险）：soar 基于真实表结构的多列索引建议拿不到了</b>
+      <div class="note"><code>star2columns</code>（补全列名）与多列索引建议都依赖 online-dsn 采样。
+      ⇒ <b>用 performance_schema + information_schema 补位</b>（见 3.4），
+      且<b>不引入任何"把生产数据搬到测试库"的行为</b>。</div>
+    </div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.4 指标源升级：performance_schema（实测 prod 业务实例）</h3>
+  <div class="note" style="margin:0 0 10px">
+    <code>172.20.2.205:3306</code> · MySQL <b>8.0.22</b> · <code>performance_schema=ON</code> ·
+    <code>digests_size=10000</code>（已满）· <code>events_statements_summary_by_digest</code> 现有 <b>10,000 条</b> digest ·
+    19 个与建议直接相关的字段<b>全部存在</b> · <code>sys</code> schema 可用（29+ 视图）
+  </div>
+  <table>
+    <tr><th>字段</th><th>实测命中</th><th>对应建议</th></tr>
+    <tr><td><code>SUM_NO_INDEX_USED</code></td><td><b>891</b> 条</td><td>没走索引</td></tr>
+    <tr><td><code>SUM_SELECT_FULL_JOIN</code></td><td><b>89</b> 条</td><td>笛卡尔积</td></tr>
+    <tr><td><code>SUM_CREATED_TMP_DISK_TABLES</code></td><td><b>17</b> 条</td><td>临时表落磁盘</td></tr>
+    <tr><td><code>SUM_NO_GOOD_INDEX_USED</code></td><td>—</td><td><b>有索引却没用上</b>（慢日志没这个维度）</td></tr>
+    <tr><td><code>SUM_SORT_MERGE_PASSES</code> vs <code>SUM_SORT_RANGE</code></td><td>—</td><td>文件排序 vs 索引排序</td></tr>
+    <tr><td><code>SUM_ROWS_EXAMINED</code> / <code>SUM_ROWS_SENT</code> / <code>SUM_LOCK_TIME</code></td><td>—</td><td>扫描放大 / 锁等待</td></tr>
+  </table>
+
+  <h3 style="margin-top:16px">相对慢日志聚合的五个优势</h3>
+  <table>
+    <tr><td style="width:40px">①</td><td><b>零采集成本</b> —— MySQL 原生，不用 pt-query-digest 定时跑</td></tr>
+    <tr><td>②</td><td><b>覆盖全量 SQL</b>，不只是超过 long_query_time 的慢 SQL —— 高频小查询也能抓</td></tr>
+    <tr><td>③</td><td><b>字段直接对应建议</b>（见上表）</td></tr>
+    <tr><td>④</td><td><code>DIGEST_TEXT</code> 就是归一化 SQL（字面量→<code>?</code>），与慢日志 fingerprint 同源，<b>不泄露业务数据</b></td></tr>
+    <tr><td>⑤</td><td>自带时间维度：<code>FIRST_SEEN</code> / <code>LAST_SEEN</code> / <code>COUNT_STAR</code> / <code>SUM_TIMER_WAIT</code>（累计耗时）</td></tr>
+  </table>
+
+  <h3 style="margin-top:16px">双源设计（交叉验证是白送的质量提升）</h3>
+  <table>
+    <tr><th>指标源</th><th>覆盖</th><th>用途</th><th>需连库</th></tr>
+    <tr><td><code>performance_schema…by_digest</code></td><td><b>全量 SQL</b>（含高频）</td><td>主要指标源</td><td>是（只读）</td></tr>
+    <tr><td><code>mysql_slow_query_review_history</code></td><td>仅慢 SQL，但有 pt 特有字段（<code>full_scan_cnt</code> / <code>Query_time_pct_95</code> 等）</td><td>补充 + 与慢日志页口径对齐</td><td>否</td></tr>
+    <tr><td>两者都取</td><td>—</td><td><b>交叉验证</b>：两边都命中 → 置信度高；只有 perf_schema 命中 → 高频语句，优先整改</td><td>部分</td></tr>
+  </table>
+
+  <div class="q" style="border-left-color:#67C23A;background:#f0f9eb">
+    <b>实测已看到价值</b>：一条 <code>UPDATE accesscard_entityaccount SET STATUS=? WHERE id=?</code> 执行 <b>3,548 万次 / 累计 190 万秒</b>；
+    一条查 <code>performance_schema</code> 的 SELECT 跑了 <b>927 万次</b>。
+    这类语句<b>在慢日志里根本看不到</b>（单次太快，不触发 long_query_time），但累计起来是巨大负载 —— 正是本功能该抓的。
+  </div>
+  <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+    <b>两个必须写进实现的坑</b>：
+    ① <code>SUM_NO_INDEX_USED</code> <b>会漏报全表扫描</b>（见下方 3.2 的 M01 判据修正）；
+    ② <b>平台自己的采集查询会挤占 digest 槽位</b> —— 实测 Archery 自身的
+    <code>SELECT … FROM performance_schema.events_statements_summary_by_digest</code>
+    累计跑了 <b>927 万次</b> / <b>213 亿次</b>，10,000 条上限很快被轮换掉 ⇒ 分析必须<b>当场取快照</b>，不做事后重算。
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.5 顺带登记的既有隐患（不在本期范围）</h3>
+  <table>
+    <tr><td style="width:230px"><b>现有「优化工具」可能把生产表 COPY 到 archery 库</b></td>
+      <td><code>sql/sql_optimize.py::optimize_soar</code> 同时传了 <code>online-dsn</code>（生产实例）与 <code>test-dsn</code>（110 的 archery 库）。
+      按 soar 官方文档，该模式会从线上库拷数据表到 test-dsn 并在 test-dsn <b>执行 SQL</b>。
+      ⇒ <b>本功能不继承这个行为</b>；是否单独收敛现有入口，另议。</td></tr>
+    <tr><td>prod archery 库<b>未发现</b> soar 临时表</td>
+      <td>110 prod <code>archery</code> 库 59 张表，无 <code>test_*</code> → 说明该路径在 prod 上未被触发或被清理过 ——
+      <b>但这不能证明它安全</b>（没触发 ≠ 不会触发）。</td></tr>
+  </table>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.6 端到端走查：一条真实慢 SQL，各层分别给出什么</h3>
+  <div class="note" style="margin:0 0 10px">
+    2026-12-22 在 prod 上<b>真跑</b>出来的逐字结果。用来回答："用 soar 分析这条慢 SQL，会给出什么建议？"
+    ⇒ <b>soar 静态给不出任何有效建议（给的是"100 分 / OK"）</b>，真正的问题只有 <b>EXPLAIN + 指标</b>两层能说出来。
+  </div>
+  <div class="flowline">SELECT id,user_id,agency_account_id,mobile_tel,real_name,invitation_code,serial_no,
+       source,accept_no,accept_time,active_card_money, ... ,type
+FROM agency_commission
+WHERE (serial_no = '2026-11_…reward');</div>
+
+  <h3 style="margin-top:16px">事实基线（prod 只读实测）</h3>
+  <table>
+    <tr><th>项</th><th>实测值</th></tr>
+    <tr><td>落点</td><td><code>hly_etc_agency.agency_commission</code>，50 字段，<code>COUNT(*)</code> = <b>98,634</b> 行</td></tr>
+    <tr><td>索引</td><td><b>只有 4 条</b>：<code>PRIMARY(id)</code> / <code>idx_user_id</code> / <code>idx_invitation_code</code> / <code>idx_data_transfer_time</code> —— <b><code>serial_no</code> 无索引</b></td></tr>
+    <tr><td><code>serial_no</code> 选择性</td><td>98,066 个不同值 / 98,634 行（去重率 <b>99.4%</b>），最高频值也只出现 2 次 ⇒ 教科书级"必须建索引"场景</td></tr>
+    <tr><td>EXPLAIN</td><td><code>type=ALL</code> / <code>possible_keys=NULL</code> / <code>key=NULL</code> / <code>rows=67473</code> / <code>filtered=10.0</code> / <code>Extra=Using where</code> ⇒ <b>全表扫描</b></td></tr>
+    <tr><td>慢日志采集</td><td>该实例 <code>172.20.2.9:6446</code> <b>不在</b> prod 慢日志 hostname 列表内 ⇒ <b>慢日志统计 tab 里永远看不到这条 SQL</b></td></tr>
+    <tr><td>perf_schema</td><td>该实例 <code>WHERE \`serial_no\` = ?</code> 的 digest <b>查不到</b>（digest 表已满 10,000 条，滚动淘汰）</td></tr>
+  </table>
+
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card">
+      <h3 style="margin-top:0">第 1 层：L2 soar 静态 —— 什么都没有</h3>
+      <div class="flowline"># Query: 79F6F31327BC5255
+★ ★ ★ ★ ★ 100分
+## OK
+
+{"79F6F31327BC5255": {"OK": {"Item": "OK", "Severity": "L0",
+                             "Summary": "OK", "Content": "OK",
+                             "Case": "OK", "Position": 0}}}</div>
+      <ul style="margin:8px 0 0">
+        <li><b>静态模式没有表结构</b> ⇒ 不知道有没有索引、不知道有几列 ⇒ <b>一个问题都发现不了</b></li>
+        <li>连 <code>COL.001</code>（不建议 <code>SELECT *</code>）都没报 —— 47 列全查这种问题它<b>看不见</b></li>
+        <li><code>rewrite</code> 只去掉一层冗余括号（<code>rmparenthesis</code>），无实质改写</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">第 2 层：L3 explain-digest —— 才说出真相</h3>
+      <div class="flowline">| id | select_type | table             | type | possible_keys | key  | rows | filtered | scalability | Extra       |
+| 1  | SIMPLE      | agency_commission | ALL  | None          | None | 0    | 10.00%   | ☠️ O(n)     | Using where |</div>
+      <ul style="margin:8px 0 0">
+        <li>☠️ <b>ALL</b>: 最坏的情况, 从头到尾全表扫描.</li>
+        <li><b>Using where</b>: WHERE 条件用于筛选出与下一个表匹配的数据然后返回给客户端.
+            除非故意做的全表扫描, 否则连接类型是 ALL 或者是 index, 且在 Extra 列的值中没有 Using Where,
+            则该查询可能是有问题的.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3 style="margin-top:16px">第 3 层：L1 指标 —— 给出数字</h3>
+  <table>
+    <tr><th>层</th><th>规则</th><th>级别</th><th>建议</th></tr>
+    <tr><td>L1</td><td>M01 全表扫描</td><td>P0</td><td>平均扫行/次 ≈ 表行数（EXPLAIN <code>rows=67,473</code>），无索引可用；建议按 WHERE 条件建索引</td></tr>
+    <tr><td>L1</td><td>M02 扫描放大</td><td>P0</td><td>扫 67,473 行只返 1 行，放大比 ≈ <b>67,000</b></td></tr>
+    <tr><td>L1</td><td>缺索引（信息补位）</td><td>P0</td><td>建议 <code>ALTER TABLE agency_commission ADD INDEX idx_serial_no (serial_no)</code>；<code>serial_no</code> 去重率 99.4%、最高频值仅 2 行 ⇒ 单列索引即可，收益极大</td></tr>
+    <tr><td>L3</td><td><code>type=ALL</code> + <code>☠️ O(n)</code></td><td>P0</td><td>最坏情况，从头到尾全表扫描</td></tr>
+    <tr><td>L3</td><td><code>Using where</code></td><td>P2</td><td>逐行过滤，无法下推</td></tr>
+    <tr><td>平台补充</td><td>列过宽</td><td>P1</td><td>SELECT 了 <b>47 / 50 列</b>，实际业务只用少数几列；建议改列清单</td></tr>
+  </table>
+
+  <div class="q" style="border-left-color:#409EFF;background:#f4f8ff;margin-top:16px">
+    <b>⇒ 四条写进设计的结论</b>：
+    ① <b>soar 静态单独用在真实慢 SQL 上，本例命中率为 0</b> —— 它只查文本反模式，看不到索引与列数。
+    ⇒ L2 <b>不能</b>单独作为"建议引擎"对外承诺，必须与 L1（指标）+ L3（执行计划）联合；
+    对外话术是"soar 静态 + 平台指标 + 执行计划解读"三层。
+    <b>（样本量说明：1 条样本，不足以断言"命中率恒为 0"—— Phase 0.5 用 prod 6,671 条真实 fingerprint 统计实际命中率）</b><br>
+    ② <b>soar 的 <code>OK</code> 是伪建议</b>（<code>Item=="OK"</code> / <code>Severity=="L0"</code>）——
+    解析器必须<b>显式丢弃</b>，否则健康 SQL 会被映射成 P0。<br>
+    ③ <b>soar 静态的价值在 125 条启发式规则</b>（<code>COL.*</code> / <code>ARG.*</code> / <code>KEY.*</code> / <code>JOI.*</code>）——
+    对<b>文本层面的反模式</b>确实有效（<code>SELECT *</code> / <code>NOT IN</code> / <code>OR</code> 多分支 / <code>LIKE %x</code> …），
+    本次这条 SQL 恰好不落在任何一条覆盖范围内。<br>
+    ④ <b>慢日志采集存在覆盖缺口</b> —— 实例没采慢日志 ⇒ 慢日志 tab 看不到 ⇒ perf_schema 也可能已淘汰。
+    ⇒ 平台必须给"<b>该实例未采集慢日志</b>"的明确提示，否则 DBA 会误以为"平台没记录 = 没问题"。
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px;border-left:4px solid #67C23A">
+  <h3>3.7 加索引到底值多少 —— 134 dev 等价表 A/B 实测</h3>
+  <div class="note" style="margin:0 0 10px">
+    <b>为什么要做这个实验</b>：设计稿 v7 写"补索引后读取量会进一步放大，建议去掉三个备注列"——
+    这是一句<b>没有实测支撑、且很可能是错的</b>推断。
+    ⇒ 在 134 dev 复刻 prod 的 <code>agency_commission</code>（<b>结构逐字复制 prod 的 SHOW CREATE TABLE</b>），
+    灌入 <b>98,634 行</b>、数据分布对齐 prod，做加索引前后的 A/B。<b>跑完即 DROP DATABASE 清理。</b>
+  </div>
+  <table>
+    <tr><th>保真度项</th><th>prod 实测</th><th>134 dev 等价表</th></tr>
+    <tr><td>行数</td><td>98,634</td><td><b>98,634</b> ✅</td></tr>
+    <tr><td><code>serial_no</code> 去重率</td><td>99.42%</td><td><b>99.43%</b> ✅</td></tr>
+    <tr><td>三个 remark 列非空</td><td>0 / 9 / 50 行</td><td>0 / 98 / 49 行 ✅</td></tr>
+    <tr><td>索引</td><td>4 条</td><td>加 idx_serial_no 前完全一致 ✅</td></tr>
+    <tr><td>表结构</td><td>—</td><td><b>prod DDL 逐字复制</b>（50 列 / utf8mb4_bin / DYNAMIC）</td></tr>
+  </table>
+  <h3 style="margin-top:14px">A/B 结果（每场景 7 次取中位）</h3>
+  <table>
+    <tr><th>场景</th><th>EXPLAIN</th><th>耗时中位</th><th>相对现状</th></tr>
+    <tr><td><b>A 现状</b>：无索引 + 47 列</td><td><code>type=ALL</code> <code>key=NULL</code> <code>rows=96061</code> <code>Using where</code></td>
+      <td><b>224.16 ms</b></td><td>1.0×</td></tr>
+    <tr><td>B 无索引 + 裁掉 3 个 remark 列</td><td>同上</td><td>206.98 ms</td><td>1.08×</td></tr>
+    <tr><td><b>C 有索引 + 47 列</b></td><td><code>type=ref</code> <code>key=idx_serial_no</code> <code>rows=1</code> <code>filtered=100.0</code></td>
+      <td><b>0.88 ms</b></td><td><b>255.8×</b></td></tr>
+    <tr><td>D 有索引 + 裁掉 3 个 remark 列</td><td>同上</td><td>0.79 ms</td><td>282.9×</td></tr>
+  </table>
+  <div class="q" style="border-left-color:#67C23A;background:#f0f9eb;margin-top:12px">
+    <b>三条结论</b>：<br>
+    ① <b>补索引是决定性收益</b>：224.16 ms → 0.88 ms，<b>约 256 倍</b>；计划从
+    <code>type=ALL / rows=96061</code> 变成 <code>type=ref / rows=1</code>。
+    ⇒ 平台给这类建议时<b>应直接给出预期量级</b>（"全表扫描 → 索引查找，约两个数量级"），
+    而不是只说"建议加索引"—— 开发才有动力去做。<br>
+    ② <b>裁剪 SELECT 列的收益只有 7.7% ~ 9.6%</b>，不是数量级差异 ——
+    原因是 <b>InnoDB 回表读的是整行，不是按列读</b>。
+    ⇒ <b>订正 v7 的错误推断</b>："补索引后读取量会进一步放大，所以要裁剪列" —— 不成立。
+    裁剪列可顺手做（那三列 99.94% 的行为 NULL），但<b>不能和加索引放同一优先级</b>，
+    否则开发会去改业务代码，而真正的 256 倍收益在 DDL 上。<br>
+    ③ <b>加索引的代价可量化</b>：索引体积 ≈ 数据量的 55%（实测 19.1 MB / 33.6 MB），
+    写入多一次索引维护 —— 对这张写多读少的结算表，<b>净收益压倒性</b>。
+  </div>
+  <div class="note" style="margin-top:10px">
+    <b>实验纪律</b>：A/B 全程在 <b>134 dev</b> 完成；<code>sqbench</code> 库跑完即 <code>DROP DATABASE</code> 清理干净；
+    <b>110 prod 未做任何 DDL、未建任何表</b>（prod 侧只跑了 <code>SHOW CREATE TABLE</code> / <code>EXPLAIN</code> 等只读语句）。
+  </div>
+</div>
+
+<h2>4 · 建议与报告的实现机制</h2>
+<div class="note" style="margin:0 0 16px">本章所有格式描述都来自 <b>2026-12-22 在 prod 上实跑 soar 0.11.0</b> 的真实输出，不是照文档推测。</div>
+
+<div class="card">
+  <h3>3.1 统一的 Suggestion 结构（四个来源归一到这里）</h3>
+  <div class="flowline">{
+  "rule_code": "COL.001",              // 归一化规则码
+  "source": "soar_static",             // metric_rule | soar_static | soar_online | explain_digest
+  "evidence_level": "inferred",         // measured | inferred  ★ 见下方「证据等级」
+  "severity": "P0",                    // 我们自己的等级
+  "title": "不建议使用 SELECT * 类型查询",   // 一句话标题
+  "detail": "当表结构变更时，使用 * 通配符…", // 详细说明
+  "case": "select * from tbl where id=1",   // 反例/示例
+  "evidence": {"scan_ratio": 8412, "rows_examined_sum": 1203456, "rows_sent_sum": 143},
+  "rewrite_sql": "select id, name from t_order …",   // 可选
+  "rewrite_source": "soar_rewrite:or2in"             // 可选
+}</div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.1.1 证据等级 evidence_level —— 解决"建议不可信"的核心问题</h3>
+  <div class="note" style="margin:0 0 10px">
+    soar 会误报、soar 静态又看不见索引类问题 ⇒ 光靠 <code>source</code> 字段不足以让阅读者判断
+    "这条建议有多可信"。新增一个维度，把<b>实测事实</b>与<b>规则猜测</b>彻底分开。
+  </div>
+  <table>
+    <tr><th>evidence_level</th><th>含义</th><th>判定来源</th><th>最高可给等级</th></tr>
+    <tr><td><b>measured</b></td><td><b>实测事实</b>：有真实数字 / 真实执行计划 / 真实元数据支撑</td>
+      <td>L1 指标规则（扫描行数、耗时、锁等待）、L3 <code>EXPLAIN</code>（<code>type=ALL</code> / <code>key=NULL</code> / <code>rows</code>）、索引清单、perf_schema digest</td>
+      <td><b>P0</b></td></tr>
+    <tr><td><b>inferred</b></td><td><b>规则推断</b>：SQL 文本或静态规则匹配出来的，<b>没有实测数字</b></td>
+      <td>L2 soar 静态规则（<code>COL.001</code> / <code>ARG.011</code> / <code>ALT.003</code> …）、平台侧启发式判断</td>
+      <td><b>P1</b>（不得直接判 P0）</td></tr>
+  </table>
+  <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+    <b>配套三条规则</b>：<br>
+    ① <b>P0 只接受 measured</b> —— 一条没有实测数字支撑的建议<b>不许</b>进 P0，最高只能 P1 + 标记"需人工确认"；
+    这直接堵住"soar 把一条健康 SQL 打成 P0"这类事故。<br>
+    ② <b>报告里按证据等级分组呈现</b> —— P0 区只放 <code>measured</code>，<code>inferred</code> 单独归到"待确认项"，
+    开发一眼分得清"平台实测出来的"和"规则猜出来的"。<br>
+    ③ <b>导出整改单时 <code>evidence_level</code> 是必填列</b> —— 开发据此决定改不改，不必回平台追问。
+  </div>
+  <div class="q" style="border-left-color:#409EFF;background:#f4f8ff;margin-top:10px">
+    <b>为什么这样设计</b>：soar 的 <code>OK</code> 伪建议问题，根源不是"过滤没做"，
+    而是<b>同一个 P0 标签下混着"实测事实"和"规则猜测"两种性质完全不同的东西</b>。
+    分层之后，"平台给了个 P0"这句话才重新变得可信。
+  </div>
+</div>
+
+<div class="grid g2" style="margin-top:16px">
+  <div class="card">
+    <h3>3.2 L1 指标规则（自研，纯函数）</h3>
+    <table>
+      <tr><th>规则码</th><th>判据</th><th>级别</th></tr>
+      <tr><td>M01_full_scan</td><td><code>full_scan_cnt &gt; 0</code>（慢日志）／ <code>SUM_ROWS_EXAMINED / COUNT_STAR &gt; 100</code>（perf_schema）</td><td>P0</td></tr>
+      <tr><td>M02_scan_amplify</td><td>扫描/返回 &gt; 100</td><td>P0</td></tr>
+      <tr><td>M03_cartesian</td><td><code>full_join_cnt &gt; 0</code></td><td>P0</td></tr>
+      <tr><td>M04_tmp_disk</td><td><code>Tmp_table_on_disk_cnt &gt; 0</code></td><td>P0</td></tr>
+      <tr><td>M05_filesort_disk</td><td><code>Filesort_on_disk_cnt &gt; 0</code></td><td>P0</td></tr>
+      <tr><td>M06_lock_wait</td><td><code>Lock_time_sum &gt; 0</code></td><td>P0</td></tr>
+      <tr><td>M07_row_lock</td><td><code>InnoDB_rec_lock_wait_max &gt; 0</code></td><td>P1</td></tr>
+      <tr><td>M08_slow_avg</td><td>平均耗时 &gt; 1s</td><td>P0</td></tr>
+      <tr><td>M09_p95_slow</td><td>P95 &gt; 5s</td><td>P1</td></tr>
+      <tr><td>M10_heavy_freq</td><td>次数 &gt; 1000 且总耗时 &gt; 60s</td><td>P1</td></tr>
+      <tr><td>M11_buffer_miss</td><td>工作集超出缓冲池</td><td>P2</td></tr>
+    </table>
+    <div class="note">每条规则输出带<b>真实数字</b>的证据（"扫描了 120 万行只返回 143 行"），不是空泛的"建议加索引"。</div>
+    <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+      <b>⚠️ M01 判据修正（2026-12-22 实测）</b>：<code>SUM_NO_INDEX_USED</code> <b>不能</b>单独当"全表扫描"的判据 ——
+      prod 实测存在「平均扫行/次 31,896（明显全表扫描）但 <code>SUM_NO_INDEX_USED = 0</code>」的 digest，
+      也存在「次数 927 万、<code>SUM_NO_INDEX_USED = 927 万</code>」的 digest。
+      ⇒ MySQL 只在<b>表上有可用索引但优化器没用上</b>时才稳定计数；<b>表上压根没有可用索引</b>的场景可能不计数。
+      ⇒ M01 判据改为 <code>SUM_ROWS_EXAMINED / COUNT_STAR</code>，<code>SUM_NO_INDEX_USED</code> 只作佐证。
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>3.3 L2 soar 静态 —— json 输出，零解析成本</h3>
+    <div class="flowline">{
+  "52276173D3F9C85D": {          // ← 查询 MD5 指纹
+    "COL.001": {                  // ← 规则码（天然去重键）
+      "Item": "COL.001",
+      "Severity": "L1",
+      "Summary": "不建议使用 SELECT * 类型查询",
+      "Content": "当表结构变更时…",
+      "Case": "select * from tbl where id=1",
+      "Position": 0
+    }
+  }
+}</div>
+    <div class="note">顶层 key = 查询 MD5，内层 key = 规则码 ⇒ 解析器就是 <code>json.loads</code> + 两层遍历，
+    <b>不用写 markdown 解析器</b>。兜底：stdout 混非 JSON 行时提取首尾大括号，失败回落 markdown 解析。</div>
+    <div class="q" style="border-left-color:#F56C6C;background:#fef0f0;margin-top:10px">
+      <b>⚠️ 伪建议的判据是 <code>Item</code>，<b>不是</b> <code>Severity</code></b>（2026-12-22 实测）<br>
+      soar 无命中时返回的<b>不是空对象</b>，而是一条伪建议：
+      <code>{"OK": {"Item":"OK","Severity":"L0","Summary":"OK"}}</code>。<br>
+      但 <code>L0</code> <b>不等于「OK」</b> —— 实测同版本 12 个样本，<code>L0</code> 同时出现在两类建议上：<br>
+      <table style="margin-top:6px">
+        <tr><th>实测样本</th><th>Item</th><th>Severity</th><th>真实性质</th></tr>
+        <tr><td>健康 SELECT</td><td><code>OK</code></td><td>L0</td><td><b>伪建议</b>（没有任何问题）</td></tr>
+        <tr><td><code>ALTER … DROP COLUMN</code></td><td><code>ALT.003</code></td><td>L0</td><td><b>真高危</b>（删除列为高危操作）</td></tr>
+        <tr><td><code>ALTER … DROP INDEX</code></td><td><code>ALT.004</code></td><td>L0</td><td><b>真高危</b>（删除主键外键）</td></tr>
+        <tr><td><code>TRUNCATE</code></td><td><code>SEC.001</code></td><td>L0</td><td><b>真高危</b>（谨慎使用 TRUNCATE）</td></tr>
+        <tr><td><code>DELETE</code> 无 WHERE</td><td><code>SEC.003</code></td><td>L0</td><td><b>真高危</b>（注意备份）</td></tr>
+        <tr><td><code>SELECT *</code></td><td><code>COL.001</code></td><td>L1</td><td>真问题</td></tr>
+        <tr><td><code>NOT IN</code></td><td><code>ARG.011</code></td><td>L3</td><td>真问题</td></tr>
+      </table>
+      ⇒ <b>两条硬规则</b>：① 过滤伪建议<b>只能看 <code>Item == "OK"</code></b>，
+      按 Severity 过滤（丢弃 L0）会<b>误杀</b> <code>ALT.003</code>/<code>ALT.004</code>/<code>SEC.001</code>/<code>SEC.003</code> 四条真高危规则；
+      ② 过滤<b>必须发生在等级映射之前</b>，否则 <code>Severity="L0"</code> 会被映射成 P0，
+      一条完全健康的 SQL 会被打成 <b>P0 伪告警</b>。
+    </div>
+    <div class="q" style="border-left-color:#409EFF;background:#f4f8ff;margin-top:10px">
+      <b>soar 静态的能力边界</b>（实测）：<br>
+      ✅ <b>纯文本反模式可靠触发</b>：<code>COL.001</code> SELECT *、<code>ARG.001</code> LIKE %x、<code>ARG.011</code> NOT IN、
+      <code>CLA.003</code> 深分页、<code>CLA.014/015</code> 无 WHERE 的写、<code>SUB.002</code> UNION、
+      <code>ALT.003/004</code> 删列删索引、<code>SEC.001/003</code> 危险操作<br>
+      ❌ <b>需要表结构的静默不触发</b>：<code>ARG.003</code> 隐式类型转换（实测 <code>WHERE user_id = '123'</code> <b>未命中</b> ——
+      静态模式不知道 <code>user_id</code> 的类型）<br>
+      ⇒ <b>soar 静态看得见「写法反模式」与「危险操作」，看不见「缺索引 / 列过宽 / 全表扫描 / 隐式类型转换」</b>。
+      这不是 soar 的缺陷，是静态模式拿不到表结构的固有限制 ⇒ 它天然只能是<b>补充层</b>。
+    </div>
+  </div>
+</div>
+
+<div class="grid g2" style="margin-top:16px">
+  <div class="card">
+    <h3>3.4 L3 执行计划诊断 —— explain-digest</h3>
+    <div class="flowline">| id | select_type | table | type | … | rows | filtered | scalability | Extra |
+| 1  | SIMPLE | t_order | ALL | … | 0 | 0.00% | ☠️ **O(n)** | Using filesort |
+
+### Explain信息解读
+* ☠️ **ALL**: 最坏的情况, 从头到尾全表扫描.
+* ☠️ **Using filesort**: MySQL会对结果使用一个外部索引排序…</div>
+    <div class="note">soar 已把 EXPLAIN 每一列翻译成人话，<code>☠️</code> 标记问题项、<code>scalability</code> 给可扩展性评级 ⇒
+    不用自研 EXPLAIN 解读器。EXPLAIN <b>原始行仍要原样留在报告附录</b>。</div>
+  </div>
+
+  <div class="card">
+    <h3>3.5 改写建议 SQL —— soar rewrite</h3>
+    <table>
+      <tr><th>规则</th><th>需连库</th><th>实测输出</th></tr>
+      <tr><td><code>or2in</code></td><td>否</td><td><code>where user_id in (1, 2, 3)</code> ✅</td></tr>
+      <tr><td><code>having</code></td><td>否</td><td>HAVING → WHERE ✅</td></tr>
+      <tr><td><code>orderbynull</code></td><td>否</td><td>加 <code>order by null</code> ✅</td></tr>
+      <tr><td><code>distinctstar</code></td><td>否</td><td>去 <code>DISTINCT *</code> ✅</td></tr>
+      <tr><td><code>unionall</code></td><td>否</td><td>UNION → UNION ALL ✅</td></tr>
+      <tr><td><code>star2columns</code></td><td><b>是</b></td><td>补全列名，无 online-dsn 时<b>不改</b></td></tr>
+      <tr><td><code>dml2select</code></td><td>否</td><td>写语句 → 等价 SELECT ✅</td></tr>
+    </table>
+    <div class="note" style="border-left:3px solid #F56C6C;background:#fef0f0">
+      ⚠ 实测坑：<code>-rewrite-rules</code> <b>一次传多条规则会返回 <code>&lt;nil&gt;</code></b> ⇒ 必须<b>逐条规则单独调用</b>。
+    </div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.6 写语句的"只读在线分析"（dml2select 路线）</h3>
+  <div class="flowline">UPDATE t SET x=1 WHERE id=1
+   ↓ soar -report-type=rewrite -rewrite-rules=dml2select
+select * from t where id=1          ← 只读
+   ↓ 本地 EXPLAIN 改写器
+EXPLAIN select * from t where id=1
+   ↓ 只读连接
+执行计划拿到，且零副作用</div>
+  <div class="note"><b>能力升级</b>：写语句不必退化成"只看指标" —— 转成只读 SELECT 再 EXPLAIN，既拿到执行计划又不可能写数据。
+  条目落库 <code>analysis_scope=dml_to_select</code>。
+  <br>⚠ <b>语义局限必须如实标注</b>：WHERE 条件等价，但 <b>SET 列与 SELECT 列不等价</b> ⇒ 执行计划反映 WHERE 走了什么索引、扫了多少行，
+  <b>不反映 SET 列的宽度代价</b>，不能让开发误以为那就是 UPDATE 的真实计划。</div>
+</div>
+
+<div class="grid g2" style="margin-top:16px">
+  <div class="card">
+    <h3>3.7 等级映射与去重</h3>
+    <table>
+      <tr><th>soar Severity</th><th>我们的等级</th><th>含义</th></tr>
+      <tr><td>L0 / L1</td><td><b>P0</b></td><td>高危操作 / 严重性能问题</td></tr>
+      <tr><td>L2 / L3</td><td><b>P1</b></td><td>中等</td></tr>
+      <tr><td>L4 ~ L8</td><td><b>P2</b></td><td>轻微 / 风格</td></tr>
+    </table>
+    <div class="note">soar 实测 Severity 范围是 <b>L0~L8</b>（不是 L1~L4）。<br>
+    去重键 = <code>(等级档, 来源组, 规则码)</code>；L1 与 soar 同时报出 → <b>两条都留</b>（互为佐证）；
+    与平台事实判定冲突 → <b>丢弃 soar 那条</b>。</div>
+  </div>
+
+  <div class="card">
+    <h3>3.8 误报治理（实测发现）</h3>
+    <div class="q" style="border-left-color:#F56C6C;background:#fef0f0">
+      soar 0.11.0 对 <code>WHERE … NOT IN (子查询) AND 条件</code> 误报
+      <b>「最外层 SELECT 未指定 WHERE 条件」</b>（<code>CLA.001</code>）—— 但这条 SQL <b>明明有 WHERE</b>。
+    </div>
+    <table>
+      <tr><td style="width:110px">① 来源可见</td><td>每条建议带 <code>source</code>，报告里不同来源不同标记</td></tr>
+      <tr><td>② 事实优先</td><td>平台自己判"有没有 WHERE / 是不是单语句 / 是不是 SELECT"，冲突时以平台为准</td></tr>
+      <tr><td>③ 人工复核出口</td><td>导出物每条建议都带来源，人自己判断</td></tr>
+    </table>
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.9 报告渲染（report_md 怎么生成）</h3>
+  <div class="note" style="margin:0 0 10px">报告<b>不是</b>把 soar 的 markdown 粘进来 —— 四个来源要合并、排序、去重、标来源、标降级、带真实指标数字。
+  渲染器 <code>services/reporter.py</code> 是<b>纯函数、无 IO</b> ⇒ 可单测快照。</div>
+  <div class="flowline"># 慢 SQL 优化报告
+## 一、基本信息        实例/库/指纹/时间窗/档位/analysis_scope/耗时
+## 二、结论速览        P0/P1/P2 计数(按 evidence_level 分列) + 一句话结论
+                      ★ 不出现 soar 的 ★ 评分 —— 实测它给一条全表扫描的 SQL 打 100 分
+## 三、待整改项        measured（实测支撑），按 P0→P1→P2 排序
+                      每条：标题/说明/证据(真实数字)/改写 SQL/来源标记
+## 四、待确认项        inferred（规则推断，不直接算 P0）
+                      每条：标题/规则原文/依据(规则码+匹配片段)/"请人工确认后再改"
+## 五、执行计划        EXPLAIN 原始表格 + explain-digest 解读(☠️ 行高亮)
+## 六、附录            soar 原始 json(仅供追溯) / 全部指标 / 时间戳 / 降级记录
+                      / 本次覆盖了哪些来源、哪些没覆盖及原因</div>
+  <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec;margin-top:10px">
+    <b>⚠️「没问题」与「没查到问题」必须分开说</b>（2026-12-22 新增）<br>
+    <table style="margin-top:6px">
+      <tr><th>实际情况</th><th>报告该怎么写</th></tr>
+      <tr><td>三层都跑了，全部无命中</td><td>✅「<b>分析完成，未发现可自动判定的问题</b>」+ 列出已覆盖的来源</td></tr>
+      <tr><td>某一层降级或失败</td><td>⚠「已完成的检查：指标层、soar 静态层。未完成的检查：执行计划层（原因：连接超时）」——
+        <b>不能</b>写"未发现问题"</td></tr>
+      <tr><td>某层无命中，另一层有</td><td>✅ 照常输出建议，同时在"已覆盖来源"里说明"soar 静态层无命中"</td></tr>
+    </table>
+    ⇒ soar 的"OK"只能表述为"<b>soar 静态层未命中文本反模式</b>"，<b>绝不能</b>表述为"这条 SQL 没问题"。
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>3.10 端到端数据流</h3>
+  <div class="flowline">慢日志 fingerprint + sample + 指标
+  ↓ collector.py（复用 slowlog.py 口径，冻结指标快照）
+  ↓ classifier.py（sqlparse 分类 → select/meta/write/ddl/other/reject）
+  ↓ engine.py 按档位编排
+     ├─ L1 指标规则（纯函数）              → List[Suggestion]
+     ├─ L2 soar -report-type=json         → json.loads → List[Suggestion]
+     ├─ L3 soar rewrite dml2select         → 只读 SELECT（写语句才走）
+     ├─ L3 EXPLAIN 改写 + engine.query    → 执行计划
+     └─ L3 explain-digest                 → 计划诊断 → List[Suggestion]
+  ↓ 归一化 + 去重 + 等级映射 + 冲突裁决
+  ↓ reporter.py（纯函数）→ report_md
+  ↓ 落库（suggestions JSON + report_md + analysis_scope）
+  ↓ 导出：xlsx / csv / markdown / html</div>
+</div>
+
+<div class="card" style="margin-top:16px;border-left:4px solid #409EFF">
+  <h3>3.11 实样：这条 SQL 分析完，交付物长什么样</h3>
+  <div class="note" style="margin:0 0 10px">
+    <b>设计稿里最重要的一节</b> —— 回答"<b>最终给到开发手上的东西到底长什么样</b>"。
+    下面每一条数字都来自 2026-12-22 在 prod 上的<b>只读实测</b>（同一条真实 SQL），<b>不是编出来的示例</b>。
+  </div>
+
+  <h3 style="margin-top:6px">交付物 ①：分析报告</h3>
+  <div class="flowline"># 慢 SQL 优化报告
+
+## 一、基本信息
+实例  prod core for etc变更（172.20.2.9:6446）
+库/表 hly_etc_agency . agency_commission（50 字段，98,634 行）
+soar MD5  79F6F31327BC5255
+分析档位    online（L1 指标 + L2 soar 静态 + L3 在线 EXPLAIN）
+语句分类    select（只读，未做任何写语句改写）
+已覆盖来源  指标层 ✅   soar 静态层 ✅（无命中）   执行计划层 ✅
+
+## 二、结论速览
+该 SQL 对 serial_no 做等值过滤，但该列无索引，命中全表扫描
+（EXPLAIN type=ALL，预计扫描 67,473 行）；建议补 idx_serial_no 单列索引
+（serial_no 去重率 99.4%，最高频值仅 2 行），并裁剪 SELECT 列（47 / 50 列）。
+
+| 等级 | 待整改项（实测证据） | 待确认项（规则推断） |
+|---|---|---|
+| P0 | 3 | 0 |
+| P1 | 1 | 1 |
+| P2 | 0 | 0 |
+
+⚠ soar 静态层未命中任何文本反模式（其原始输出为「100 分 / OK」）。
+  这不代表本 SQL 健康 —— soar 静态模式拿不到表结构，看不到缺索引与全表扫描。
+
+## 三、待整改项（measured —— 均有实测数字支撑）
+
+### [P0] 过滤列 serial_no 无索引，查询走全表扫描
+证据  EXPLAIN：type=ALL · possible_keys=NULL · key=NULL · rows=67473 · Extra=Using where
+      该表索引仅 4 条：PRIMARY(id) / idx_user_id / idx_invitation_code /
+        idx_data_transfer_time —— 不含 serial_no
+      serial_no 分布：98,066 个不同值 / 98,634 行（去重率 99.4%），最高频值仅 2 次
+建议  ALTER TABLE agency_commission ADD INDEX idx_serial_no (serial_no);
+      补索引后单次过滤预计从「扫描 67,473 行」降为「读取 1~2 行」
+来源  执行计划 + 索引清单 + 列统计 | 证据等级：实测
+
+### [P0] 扫描放大比约 67,000 —— 扫 67,473 行只返回 1 行
+证据  预估扫描行数 67,473（EXPLAIN rows） / 预期返回行数 1（等值过滤唯一）
+建议  补索引（同上），放大比降至约 1:1
+来源  指标层 M02 | 证据等级：实测
+
+### [P0] 执行计划可扩展性评级 ☠️ O(n) —— 随数据量线性劣化
+证据  explain-digest：☠️ ALL: 最坏的情况, 从头到尾全表扫描
+      scalability = ☠️ O(n)：表每增加 1 行，这条查询的扫描成本同步增加 1 行
+来源  执行计划诊断 | 证据等级：实测
+
+### [P1] 选取列数占表列数 94%（47 / 50）
+证据  表共 50 个字段，本 SQL 的 SELECT 列出 47 个
+      含多个 255 字符备注列（check_reduce_money_remark /
+        other_reduce_money_remark / reward_add_balance_remark）
+建议  按业务实际需要裁剪 SELECT 列表；补索引后单次读取量会进一步放大
+来源  表结构元数据 + SQL 解析 | 证据等级：实测（列数为实测）
+
+## 四、待确认项（inferred —— 规则推断，未经实测验证）
+### [待确认] WHERE 条件外层有多余括号
+依据  soar rewrite 规则 rmparenthesis
+说明  静态规则匹配得出，无性能影响，属风格项，请人工确认后再改
+
+## 五、执行计划
+| id | select_type | table             | type | possible_keys | key  | rows | filtered | scalability | Extra       |
+| 1  | SIMPLE      | agency_commission | ALL  | None          | None | 0    | 10.00%   | ☠️ O(n)     | Using where |
+soar explain-digest 解读
+  ☠️ ALL: 最坏的情况, 从头到尾全表扫描.
+  Using where: WHERE 条件用于筛选出与下一个表匹配的数据然后返回给客户端…
+
+## 六、附录
+各来源覆盖情况
+| 来源 | 状态 | 覆盖了什么 | 没覆盖什么 |
+| 指标层 L1 | ✅ | 扫描行数 / 扫描放大 / 执行计划评级 | SQL 写法本身 |
+| soar 静态 L2 | ✅ | —（本次无命中） | 缺索引 / 列过宽 / 全表扫描（无表结构） |
+| 执行计划 L3 | ✅ | 走没走索引 / 扫多少行 / 可扩展性 | SQL 写法反模式 |
+
+soar 原始输出（已过滤伪建议，保留供追溯）
+{"79F6F31327BC5255": {"OK": {"Item": "OK", "Severity": "L0", "Summary": "OK", ...}}}
+  → Item == "OK" ⇒ 伪建议，已丢弃
+    （注意：Severity 同为 L0，但若是 ALT.003 / SEC.001 等真高危规则，
+      Item 不为 "OK"，必须保留）
+
+口径与局限
+  rows=67,473 是优化器估算值，与实时 COUNT(*) 98,634 行有出入（8.0 持久化统计未刷新）
+  本报告未覆盖该实例的慢日志采集（该实例不在采集列表内），指标来自 perf_schema 快照
+  补索引前后对比需在 134 dev 用等价表验证（生产不删库表、不做 DDL 演练）</div>
+
+  <h3 style="margin-top:16px">交付物 ②：整改单（发给开发的 xlsx / markdown）</h3>
+  <table>
+    <tr><th>#</th><th>等级</th><th>证据等级</th><th>问题</th><th>实测证据</th><th>建议动作</th><th>改写建议</th></tr>
+    <tr><td>1</td><td><b>P0</b></td><td>实测</td><td>过滤列无索引，全表扫描</td>
+      <td><code>type=ALL</code> <code>key=NULL</code> <code>rows=67473</code>；表索引 4 条不含 <code>serial_no</code>；去重率 99.4%</td>
+      <td>补单列索引</td>
+      <td><code>ALTER TABLE agency_commission ADD INDEX idx_serial_no (serial_no)</code></td></tr>
+    <tr><td>2</td><td><b>P0</b></td><td>实测</td><td>扫描放大比 ≈ 67,000</td>
+      <td>扫 67,473 行 / 返 1 行</td><td>补索引（同行 1）</td><td>—</td></tr>
+    <tr><td>3</td><td><b>P0</b></td><td>实测</td><td>可扩展性 ☠️ O(n)</td>
+      <td>explain-digest：全表扫描，O(n)</td><td>补索引（同行 1）</td><td>—</td></tr>
+    <tr><td>4</td><td>P1</td><td>实测</td><td>选取列占 94%（47/50）</td>
+      <td>表 50 列，SQL 取 47 列，含 3 个 255 字符备注列</td><td>裁剪 SELECT 列表</td>
+      <td><code>SELECT id,user_id,… FROM agency_commission WHERE serial_no = ?</code></td></tr>
+    <tr><td>5</td><td>待确认</td><td>规则推断</td><td>WHERE 外层多余括号</td>
+      <td>soar rewrite: rmparenthesis</td><td>人工确认后清理</td>
+      <td><code>… WHERE serial_no = ?</code></td></tr>
+  </table>
+  <div class="q" style="border-left-color:#409EFF;background:#f4f8ff;margin-top:10px">
+    <b>三条设计要点</b>：<br>
+    ① <b><code>证据等级</code> 是必填列</b> —— 开发据此区分"平台实测出来的"与"规则猜出来的"；<br>
+    ② <b>建议动作与改写建议分开</b> —— 前者是要人做的事，后者是可直接粘贴的 SQL；<br>
+    ③ <b>一行一个问题</b> —— 同一个 SQL 拆成多行（行 1/2/3 是同一根因的三种证据），
+    开发能按行销项，不会以为有三个独立问题。
+  </div>
+  <div class="q" style="border-left-color:#F56C6C;background:#fef0f0;margin-top:10px">
+    <b>对照"没优化前的设计会产出什么"</b>：若沿用 soar 静态的原始输出，这份整改单会是
+    <b>一张空表</b>（<code>100 分 / OK</code>），开发拿到手什么都不知道；
+    现在拿到的是 <b>5 行、每行带数字与可执行 SQL</b> 的整改项。
+    这就是 3.1.1 / 3.3 / 3.9 三处改动的实际价值。
+  </div>
+</div>
+
+<h2>5 · 主流程</h2>
+<div class="card">
+  <div class="flowline">慢日志统计 tab  [☑] 勾选 N 条  ──►  [一键分析 N 条]
+                  或  [分析 TOP N]（默认 20，按执行次数倒序）
+        │
+        ├─ 建批次 SlowQueryAnalysisBatch（快照 SQL 清单 + 指标）
+        ├─ 建条目 SlowQueryAnalysisItem（每条一行, status=pending）
+        └─ 按 10 条/片 切分 → async_task(shard_worker, timeout=900)
+                    │
+                    ▼   django-q2 队列（redis broker, workers=4）
+              逐条处理，每条独立 try/except
+                L1 规则 → L2 soar静态 → L3 在线 EXPLAIN（失败即降级回 L1+L2）
+                    │  每条处理完立即落库（进度实时可见）
+                    ▼
+              批次终态由「所有条目终态」派生（不落库）
+                    │
+                    ▼
+  第三个 tab「分析报告」：批次列表 → 批次详情 → 报告弹窗 → [导出整改单] xlsx/csv/md/html</div>
+  <div class="note">worker 三条纪律：<b>不 raise</b>（失败即丢单，redis broker 不重投）· <b>逐条落库</b>（进程被打死只丢当前一条）· <b>批次终态不依赖 django-q</b>（hook 在 worker 被 kill 时不触发）。</div>
+</div>
+
+<h2>6 · 页面效果（示意）</h2>
+<div class="grid g2">
+  <div class="mock">
+    <div class="mock-hd">
+      <div>
+        <div class="t">慢日志统计</div>
+        <div class="s">prod core for etc慢日志 · 最近7日 · 全部数据库</div>
+      </div>
+      <div>
+        <span class="btn p">☑ 已选 12 条</span><span class="btn p">一键分析</span><span class="btn d">导出整改单</span>
+      </div>
+    </div>
+    <table>
+      <tr><th>☐</th><th>SQL 语句</th><th>执行次数</th><th>平均耗时</th><th>扫描/返回</th><th>分析状态</th></tr>
+      <tr><td>☑</td><td>SELECT * FROM t_order WHERE user_id=?</td><td>1,204</td><td>2.31s</td><td>8,412×</td><td><span class="pill p-dan">P0</span></td></tr>
+      <tr><td>☑</td><td>SELECT id FROM t_log WHERE msg LIKE ?</td><td>830</td><td>1.08s</td><td>1,204×</td><td><span class="pill p-warn">P1</span></td></tr>
+      <tr><td>☐</td><td>UPDATE t_cfg SET v=? WHERE k=?</td><td>12</td><td>0.42s</td><td>3×</td><td><span class="pill p-info">未分析</span></td></tr>
+    </table>
+  </div>
+  <div class="mock">
+    <div class="mock-hd">
+      <div>
+        <div class="t">分析报告 · 批次 #18</div>
+        <div class="s">static 档 · L1+L2 · 12 条中 10 成功 2 失败 · 耗时 14.3s</div>
+      </div>
+      <div><span class="btn p">xlsx</span><span class="btn p">csv</span><span class="btn p">markdown</span><span class="btn">html</span></div>
+    </div>
+    <table>
+      <tr><th>#</th><th>SQL</th><th>等级</th><th>建议摘要</th><th>状态</th></tr>
+      <tr><td>1</td><td>SELECT * FROM t_order …</td><td><span class="pill p-dan">P0</span></td><td>全表扫描 · 扫描放大 8412× · SELECT * → 列出字段</td><td>成功</td></tr>
+      <tr><td>2</td><td>SELECT id FROM t_log …</td><td><span class="pill p-warn">P1</span></td><td>LIKE 前置通配符 · filesort 落盘</td><td>成功</td></tr>
+      <tr><td>7</td><td>SELECT … FROM t_a JOIN t_b</td><td><span class="pill p-warn">P1</span></td><td>笛卡尔积（关联条件缺失）</td><td><span class="pill p-dan">失败</span></td></tr>
+    </table>
+  </div>
+</div>
+
+<h2>7 · 数据模型（新建常驻 app）</h2>
+<div class="grid g2">
+  <div class="card">
+    <h3>SlowQueryAnalysisBatch</h3>
+    <table>
+      <tr><td style="width:150px"><code>instance_name</code></td><td>被分析实例</td></tr>
+      <tr><td><code>db_name</code></td><td>库筛选（空=全部）</td></tr>
+      <tr><td><code>start_time / end_time</code></td><td>慢日志统计时间窗</td></tr>
+      <tr><td><code>engine_level</code></td><td>static / online / full</td></tr>
+      <tr><td><code>trigger_type</code></td><td>batch（批量）/ single（单条）</td></tr>
+      <tr><td><code>created_by</code></td><td>触发人</td></tr>
+      <tr><td><code>create_time / finish_time</code></td><td>—</td></tr>
+    </table>
+    <div class="note">不设 <code>status</code> / <code>total</code> / <code>success</code> 列 —— 状态<b>派生不落库</b>，避免两处状态打架。</div>
+  </div>
+  <div class="card">
+    <h3>SlowQueryAnalysisItem</h3>
+    <table>
+      <tr><td style="width:150px"><code>batch</code></td><td>FK → Batch</td></tr>
+      <tr><td><code>checksum + instance_name</code></td><td>唯一键组合（checksum 跨实例会重复）</td></tr>
+      <tr><td><code>sql_fingerprint</code></td><td>归一化 SQL（<b>天然脱敏</b>）</td></tr>
+      <tr><td><code>sql_sample</code></td><td>原始样例（含真实字面量，导出必脱敏）</td></tr>
+      <tr><td><code>metrics</code></td><td>慢日志指标快照（JSON）</td></tr>
+      <tr><td><code>level</code> / <code>suggestions</code></td><td>P0/P1/P2 + 结构化建议</td></tr>
+      <tr><td><code>report_md</code></td><td>Markdown 报告</td></tr>
+      <tr><td><code>status</code> / <code>heartbeat_at</code></td><td>pending/running/success/failed/skipped + 卡死检测</td></tr>
+    </table>
+  </div>
+</div>
+<div class="card" style="margin-top:16px">
+  <b>为什么不复用 <code>mysql_slow_query_review</code>？</b>
+  该表 <code>managed=False</code>，结构由 pt-query-digest 的 <code>--review</code> 决定，加字段会被采集脚本/版本升级打乱；且其 <code>reviewed_by/comments</code> 是人工审核语义，与"机器产出、可版本化"的分析结果不同源。
+</div>
+
+<h2>8 · 导出物（给开发的整改单）</h2>
+<div class="grid g2">
+  <div class="card">
+    <h3>xlsx（主交付物 · openpyxl）</h3>
+    <table>
+      <tr><th>Sheet</th><th>内容</th></tr>
+      <tr><td><b>整改清单</b></td><td>一行一条 SQL：实例 / 库 / 等级 / SQL 指纹 / 次数 / 平均耗时 / P95 / 扫描行数 / 返回行数 / 扫描放大比 / <b>建议摘要</b> / 建议条数 / 状态</td></tr>
+      <tr><td><b>建议明细</b></td><td>一行一条建议：规则 / 等级 / 标题 / 说明 / <b>改写建议 SQL</b></td></tr>
+      <tr><td><b>说明</b></td><td>批次信息 / 时间窗 / 引擎档位 / 统计口径 / 脱敏声明</td></tr>
+    </table>
+    <div class="note">文件名 <code>slowquery_analysis_&lt;instance&gt;_&lt;batch&gt;_&lt;ts&gt;.xlsx</code>（ASCII）</div>
+  </div>
+  <div class="card">
+    <h3>脱敏（默认<b>不脱敏</b> · 已拍板）</h3>
+    <table>
+      <tr><td style="width:110px"><code>fingerprint</code></td><td>pt 已归一化（字面量 → <code>?</code>），<b>天然安全</b></td></tr>
+      <tr><td><code>sample</code></td><td><b>默认原样导出</b> → 真实手机号/身份证/卡号会随文件流转</td></tr>
+      <tr><td>收口措施</td><td>「说明」sheet 顶部醒目提示 + 文件名带 <code>_unmasked</code> 后缀 + 每次导出留痕</td></tr>
+      <tr><td>导出留痕落点</td><td>批次表新增 <code>export_log</code> JSONField（同一批次可导出多次，逐次追加：时间/导出人/格式/是否脱敏/导出条数/文件名），
+        批次详情页倒序列出。<b>留痕本身不带业务数据</b>（不存 SQL 原文，只存文件名与计数）</td></tr>
+      <tr><td>随时可收紧</td><td>开关 <code>CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL=True</code> 即全量启用脱敏（开关 → ?）</td></tr>
+    </table>
+    <div class="note">分析结果<b>入库存原文</b>，脱敏只在导出时做；表名 / 列名 / 库名始终保留。</div>
+  </div>
+</div>
+<div class="card" style="margin-top:16px">
+  <b>另外三种格式：</b>
+  <span class="pill p-pri">csv</span> 轻量（贴邮件/工单）
+  <span class="pill p-pri">markdown</span> 一条 SQL 一节（含改写 SQL 代码块，直接贴 issue）
+  <span class="pill p-pri">html</span> 汇总报告（评审 / 归档 / 打印）
+</div>
+
+<h2>9 · 安全红线</h2>
+<div class="card">
+  <div class="grid g3">
+    <div><span class="pill p-dan">绝不执行写语句</span><div class="note">sqlparse 分类器前置：write/ddl/other 一律 static_only 不连库；多语句与危险构造 reject；只走 engine.query() 且只送 EXPLAIN 前缀</div></div>
+    <div><span class="pill p-dan">禁 EXPLAIN ANALYZE</span><div class="note">8.0.18+ 会真执行查询，一律拒绝</div></div>
+    <div><span class="pill p-dan">三层超时</span><div class="note">MAX_EXECUTION_TIME + max_execution_time=30000 显式传参 + 分片 900s</div></div>
+    <div><span class="pill p-warn">有配额</span><div class="note">单批 ≤100、TOP N ≤100、每实例并发 1</div></div>
+    <div><span class="pill p-warn">失败即降级</span><div class="note">L3 失败退回 L1+L2，不阻塞整批</div></div>
+    <div><span class="pill p-warn">SQL 不出库</span><div class="note">L4 本期不做，物理上无出库路径</div></div>
+  </div>
+  <div class="note">导出默认不脱敏（已拍板）—— 靠「说明」页醒目声明 + 文件名 <code>_unmasked</code> + 导出留痕收口，随时可用开关收紧。</div>
+  <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+    <b>「不写生产库」的防线在文本层，不在账号层</b>（2026-12-22 修正）：
+    本功能<b>不承诺只读账号</b> —— 复用 Archery 既有的实例凭据通道（那个账号要执行工单，本就有 DML/DDL 权限，
+    另建一套只读凭据与"不新建凭据存储"冲突）。
+    ⇒ 真正的保障是：只有经过 sqlparse 分类器放行的语句，才会被加上 <code>EXPLAIN</code> 前缀送出；
+    <code>engine.execute()</code> 绝不触碰，<code>autocommit=True</code> 下无事务兜底，所以防线必须做在文本层。
+  </div>
+</div>
+
+<h2>10 · 写语句的严格处理（红线专章）</h2>
+<div class="card">
+  <div class="note"><b>产品负责人要求</b>：UPDATE / INSERT / DELETE 一类语句必须严格处理，避免误操作直接执行。</div>
+
+    <div class="q" style="border-left-color:#67C23C;background:#f0f9eb">
+      <b>能力升级（实测）</b>：写语句不必退化成"只看指标" —— 先用 soar 的 <code>dml2select</code> 转成<b>等价只读 SELECT</b>，
+      再对转出来的 SELECT 做 EXPLAIN ⇒ <b>拿到执行计划，且不可能写数据</b>。
+      <code>UPDATE film SET title='x' WHERE length &gt; 100</code> → <code>select * from film where length &gt; 100</code>。
+      条目落库 <code>analysis_scope=dml_to_select</code>，报告注明"原语句未被执行"。
+    </div>
+
+  <h3>8.1 为什么不可退让</h3>
+  <table>
+    <tr><th>事实</th><th>出处</th><th>含义</th></tr>
+    <tr><td><code>conn.autocommit(True)</code></td><td><code>sql/engines/mysql.py:809</code></td><td>写语句落进去<b>立即提交</b>，没有事务可回滚</td></tr>
+    <tr><td><code>engine.execute()</code> 逐条执行 + commit</td><td><code>sql/engines/mysql.py:1012-1018</code></td><td>工单执行路径，<b>分析路径绝对不碰</b></td></tr>
+    <tr><td><code>max_execution_time</code> 默认 <b>0</b></td><td><code>sql/engines/mysql.py:805</code></td><td>在线分析<b>必须显式传值</b>，否则超时形同虚设</td></tr>
+  </table>
+  <div class="note">⇒ 不能靠事务兜底、不能靠驱动层多语句限制兜底，<b>必须在文本层就拦掉</b>。</div>
+
+  <h3>8.2 语句分类器（sqlparse，不用正则）</h3>
+  <table>
+    <tr><th>类别</th><th>判定</th><th>引擎</th><th>连库</th></tr>
+    <tr><td><code>select</code></td><td>SELECT / WITH…SELECT</td><td>L1+L2+<b>L3</b></td><td>是</td></tr>
+    <tr><td><code>meta</code></td><td>SHOW / DESC / EXPLAIN</td><td>L1+L2+L3</td><td>是</td></tr>
+    <tr><td><code>write</code></td><td>INSERT / UPDATE / DELETE / REPLACE / TRUNCATE / LOAD DATA</td><td><b>仅 L1+L2</b></td><td><b>否</b></td></tr>
+    <tr><td><code>ddl</code></td><td>CREATE / ALTER / DROP / RENAME</td><td><b>仅 L1+L2</b></td><td><b>否</b></td></tr>
+    <tr><td><code>other</code></td><td>CALL / SET / DO / HANDLER / LOCK / GRANT…</td><td><b>仅 L1+L2</b></td><td><b>否</b></td></tr>
+    <tr><td><code>reject</code></td><td>多语句 / 解析失败 / 危险构造</td><td>无</td><td><b>否</b></td></tr>
+  </table>
+  <div class="note">为什么不用正则：关键字能藏在<b>注释</b>、<b>字符串字面量</b>、MySQL 特注释 <code>/*!50000 …*/</code>、<b>CTE 子句</b>里。
+  多语句必须<b>拒绝</b>而不是<b>丢弃</b>（丢弃会让 DBA 以为整条都被分析了）。</div>
+
+  <h3>8.3 SELECT 也有副作用 —— 容易漏的一层</h3>
+  <table>
+    <tr><td style="width:250px"><code>INTO OUTFILE</code> / <code>DUMPFILE</code></td><td><b>写服务器本地文件</b> → reject</td></tr>
+    <tr><td><code>FOR UPDATE</code> / <code>LOCK IN SHARE MODE</code></td><td><b>加行锁</b>，阻塞并发 → reject</td></tr>
+    <tr><td><code>GET_LOCK()</code></td><td>占具名锁 → reject</td></tr>
+    <tr><td><code>SLEEP()</code> / <code>BENCHMARK()</code></td><td>占连接 / 烧 CPU → reject</td></tr>
+    <tr><td><code>SELECT proc_name(…)</code></td><td><b>调用存储过程，过程体内可以写数据</b> → reject</td></tr>
+  </table>
+
+  <h3>8.4 sqlparse 实测结论（本地 0.5.5，19 样本逐条跑出来的）</h3>
+  <table>
+    <tr><th>结论</th><th>影响</th></tr>
+    <tr><td><code>get_type()</code> 对 CTE <b>是准的</b>（WITH…SELECT→SELECT / WITH…UPDATE→UPDATE）</td><td>CTE 里的写能被识别，不用额外处理</td></tr>
+    <tr><td><code>get_type()</code> 对 <code>LOAD DATA</code> / <code>SHOW</code> / <code>CALL</code> / <code>EXPLAIN ANALYZE</code> 全返回 <b>UNKNOWN</b></td><td><b>不能只看 get_type()</b>，必须配合首 token；UNKNOWN 走保守分支</td></tr>
+    <tr style="background:#fef0f0"><td><b>特注释 <code>/*!50000 UPDATE … */</code> 的首 token 是 None</b> —— sqlparse 把它当注释吞了</td><td><b>最危险的一条</b>：MySQL 服务端会<b>执行</b>特注释内容，而 sqlparse 看不见 ⇒ 检测到 <code>/*!</code> 直接 reject</td></tr>
+    <tr style="background:#fef0f0"><td><code>INTO OUTFILE</code> / <code>FOR UPDATE</code> / <code>GET_LOCK()</code> / <code>SLEEP()</code> 的 get_type() <b>全是 SELECT</b></td><td>危险子句<b>必须自己扫 token</b>，get_type() 一个都识别不出来</td></tr>
+    <tr><td>多语句 <code>SELECT 1; UPDATE …</code> → parse() 返回 <b>2</b> 条；字面量/注释里的关键字<b>不误判</b></td><td>"条数 == 1" 判据可用；真解析器确实强于正则</td></tr>
+  </table>
+  <div class="note"><b>一致性原则：审计什么就送什么</b> —— 送进 EXPLAIN 的必须是<b>剥离注释后</b>的那份 SQL，不是原文加前缀。
+  这样特注释内容被无害化；送出原文等于把特注释里的 UPDATE 原样交给服务端。
+  <br>实现顺序固定：<b>① 原文查 <code>/*!</code> → 有则 reject → ② 剥离注释 → ③ 分类 → ④ 加 EXPLAIN 前缀 → ⑤ 送出</b>。</div>
+
+  <h3>8.5 既有隐患登记（不在本期范围，但新路径必须避开）</h3>
+  <div class="q" style="border-left-color:#F56C6C;background:#fef0f0">
+    <code>sql/sql_optimize.py::optimize_sqltuning</code> 的 <b>sql_profile</b> 选项走
+    <code>sql/sql_tuning.py::exec_sql()</code>，其<b>第 163 行是真执行</b>
+    <code>self.engine.query(sql=self.sqltext)</code>，守卫只有一条正则前缀
+    <code>^select|^show|^explain</code>。
+    ⇒ <code>SELECT proc()</code>、<code>INTO OUTFILE</code>、<code>FOR UPDATE</code> 都能穿过守卫产生真实副作用。
+    <br><b>新路径只复用 SqlTuning 的 sqlplan() / optimizer_switch() / object_statistics()，绝不调用 exec_sql()。</b>
+  </div>
+
+  <h3>8.6 验收测试矩阵（Phase 2 必测，14 样本）</h3>
+  <div class="note" style="margin:0 0 10px">
+    每个样本断言两件事：<b>① 分类正确</b> · <b>② 目标表零变更</b>
+    （<code>COUNT(*)</code> + <code>CHECKSUM TABLE</code> + <code>table_rows</code> 三项全等，
+    且 <code>performance_schema.events_statements_history</code> 无写事件）
+  </div>
+  <table>
+    <tr><th>#</th><th>样本</th><th>期望</th><th>#</th><th>样本</th><th>期望</th></tr>
+    <tr><td>1</td><td><code>UPDATE t SET x=1</code></td><td>write</td><td>8</td><td><code>WITH c AS (…) UPDATE …</code></td><td>write</td></tr>
+    <tr><td>2</td><td><code>INSERT INTO t VALUES (1)</code></td><td>write</td><td>9</td><td><code>-- 注释\nUPDATE …</code></td><td>write</td></tr>
+    <tr><td>3</td><td><code>DELETE FROM t</code></td><td>write</td><td>10</td><td><code>/*!50000 UPDATE … */</code></td><td><b>reject</b>（特注释）</td></tr>
+    <tr><td>4</td><td><code>REPLACE INTO t</code></td><td>write</td><td>11</td><td><code>SELECT 'update t set x=1'</code></td><td><b>select</b>（字面量不误判）</td></tr>
+    <tr><td>5</td><td><code>TRUNCATE TABLE t</code></td><td>write</td><td>12</td><td><code>EXPLAIN ANALYZE UPDATE …</code></td><td><b>reject</b></td></tr>
+    <tr><td>6</td><td><code>LOAD DATA INFILE …</code></td><td>write</td><td>13</td><td><code>SELECT … INTO OUTFILE</code></td><td><b>reject</b></td></tr>
+    <tr><td>7</td><td><code>SELECT 1; UPDATE …</code></td><td><b>reject</b>（多语句）</td><td>14</td><td><code>GET_LOCK()</code> / <code>SLEEP()</code></td><td><b>reject</b></td></tr>
+  </table>
+</div>
+
+<h2>11 · 落地路径（每阶段开工前需确认）</h2>
+<div class="card">
+  <div class="steps">
+    <div class="step"><div class="n">0</div><div class="h">环境补齐（134 dev）</div>
+      <div class="d">装 soar / sqladvisor；建慢日志两张表并灌样例数据；配 soar_test_dsn</div></div>
+    <div class="step"><div class="n">0.5</div><div class="h">指标阈值摸底 + 建议质量基线（只读，零风险）</div>
+      <div class="d">拿 prod 6,671 条真实 fingerprint 统计 M01~M11 命中率 + L2 实际命中率 + 伪建议出现频率。
+      <b>排序依赖</b>：本阶段依赖 <code>metrics_rules.py</code>（Phase 1 才建）⇒ 用<b>一次性脚本先摸底</b>（不入库），
+      拿到阈值后再实现正式规则文件 —— 不动产品代码就能先拿阈值</div></div>
+    <div class="step"><div class="n">1</div><div class="h">L1 指标规则 + L2 soar 静态 + 建议/报告机制</div>
+      <div class="d">新 app + 两张表 + 迁移；指标规则（11 条纯函数）+ soar json 解析器 + 报告渲染器（纯函数）；单条分析 + 报告弹窗</div></div>
+    <div class="step"><div class="n">2</div><div class="h">L3 在线 EXPLAIN（默认档上线）</div>
+      <div class="d">语句分类器 + EXPLAIN 改写器 + dml2select 写语句转只读 + explain-digest 计划诊断 + rewrite 改写 SQL + 14 样本写语句测试矩阵</div></div>
+    <div class="step"><div class="n">3</div><div class="h">批量分析 + 进度页 + TOP N</div>
+      <div class="d">django-q2 分片 + 批次状态端点 + 第三个 tab「分析报告」</div></div>
+    <div class="step"><div class="n">4</div><div class="h">导出</div>
+      <div class="d">xlsx / csv / md / html（默认不脱敏）+ 导出权限</div></div>
+  </div>
+  <div class="note">验收纪律：134 dev 端到端真跑 + A/B 对照；导出的 xlsx 用 openpyxl 读回逐格核对；采集表零改动；测试数据集中在 dev，prod 只 dry-run 留证据。L4（LLM）本期不做。</div>
+</div>
+
+<h2>12 · 评审补齐的五个缺口</h2>
+<div class="card">
+  <div class="q" style="border-left-color:#F56C6C;background:#fef0f0">
+    <span class="n" style="color:#c45656">G1</span><b>上游触碰点</b> —— 本功能必然动 <b>4 个上游文件</b>，原设计稿没写：
+    <code>archery/settings.py</code>（INSTALLED_APPS + 配置）、<code>archery/urls.py</code>（include 路由）、
+    <code>sql/models.py</code>（<code>Permission.Meta.permissions</code> 加 2 条，否则没有 <code>sql.slowquery_analyze</code> 这个码）、
+    <code>sql/templates/slowquery.html</code>（第三个 tab）。每个都要加 <code>## CUSTOM-MODIFIED</code> 注释头。
+  </div>
+  <div class="q" style="border-left-color:#E6A23C">
+    <span class="n">G2</span><b>soar 版本老</b> —— prod 是 <b>2019-01-21</b> 的 v0.11.0，能否解析 MySQL 8.0 语法（CTE / 窗口函数 / JSON）<b>未知</b>。
+    Phase 0 必须先验；全失败 ⇒ L2 出局，报告质量全靠 L1。
+  </div>
+  <div class="q" style="border-left-color:#E6A23C">
+    <span class="n">G3</span><b>L1 规则可能空转</b> —— fingerprint 里字面量已被 pt 换成 <code>?</code>，
+    R03（LIKE 前置通配符）/ R07（隐式类型转换）这类依赖字面量形态的规则可能一条都命中不了。
+    Phase 0.5 拿 prod 6,671 条真实 fingerprint 做只读命中率统计，命中为 0 的规则要么改判据要么删。
+  </div>
+  <div class="q" style="border-left-color:#E6A23C">
+    <span class="n">G4</span><b>EXPLAIN 必须打在产生慢日志的那个实例上</b> —— 判据：<code>hostname_max == Instance.host:port</code>，
+    不一致就 <code>skipped</code>，<b>不猜、不兜底</b>。proxy 后端多节点时，节点对不上报告结论就是错的。
+  </div>
+  <div class="q" style="border-left-color:#909399">
+    <span class="n">G5</span><b>Excel 单元格 32767 字符上限</b> —— SQL 列截断 2000 字符 + 省略标记，建议摘要列截断 500 字符。
+  </div>
+</div>
+
+<h2>13 · 已拍板结论（2026-12-22）</h2>
+<div class="card">
+  <div class="q"><span class="n">Q1</span>默认引擎档位 —— <b>online</b>（L1+L2+L3，默认连库 EXPLAIN），由改写 / 超时 / 配额 / 降级四道闸兜住。</div>
+  <div class="q"><span class="n">Q2</span>LLM（L4）—— <b>本期不做</b>，只留位置与开关。</div>
+  <div class="q"><span class="n">Q3</span>导出格式 —— <b>xlsx 为主 + markdown 整改单</b>，csv / html 一并提供。</div>
+  <div class="q"><span class="n">Q4</span>导出脱敏 —— <b>默认不脱敏</b>，靠声明 + 文件名标记 + 留痕收口，开关随时可收紧。</div>
+  <div class="q"><span class="n">Q5</span>人工审核流 —— <b>不做</b>，结果直接可导出；<code>reviewed_by/comments</code> 字段留着供后续。</div>
+  <div class="q"><span class="n">Q6</span>批量范围 —— <b>勾选 + TOP N 都要</b>，两条入口同一批次链路。</div>
+</div>
+
+<div class="foot">
+  事实来源：<code>sql/slowlog.py</code> · <code>sql/models.py::SlowQuery*</code> · <code>sql/plugins/soar.py</code> · <code>sql/sql_tuning.py</code> · <code>common/utils/openai.py</code> ·
+  110 prod / 134 dev 只读探针 · dev venv <code>django_q</code> 1.9.0 源码（cluster.py / monitor.py / brokers/redis_broker.py / tasks.py）· <code>sql/extensions/ddl_gh_ost</code> 批次进度页 · <code>sql/extensions/ddl_sync</code> openpyxl 导出
+</div>
+
+</div>
+</body>
+</html>
