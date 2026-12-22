@@ -179,7 +179,15 @@ online 档额外从目标实例的 `performance_schema` 取 digest 指标（§3.
 | M08_slow_avg | `Query_time_sum / ts_cnt > 1.0` | 平均耗时 {avg}s，已是慢 SQL | P0 |
 | M09_p95_slow | `Query_time_pct_95 > 5.0` | P95 耗时 {p95}s，存在长尾 | P1 |
 | M10_heavy_freq | `ts_cnt > 1000` 且 `Query_time_sum > 60` | 高频且高总耗时，累计占用 {total}s，优先优化 | P1 |
-| M11_buffer_miss | `InnoDB_pages_distinct_max` 远大于 `InnoDB_buffer_pool_pages` | 工作集超出缓冲池，读放大严重 | P2 |
+| M11_buffer_miss | `InnoDB_pages_distinct_max` > 目标实例 `innodb_buffer_pool_size / innodb_page_size` | 工作集超出缓冲池，读放大严重 | P2 |
+
+> **⚠️ M11 的判据修正（Phase 0 实测，重要）**：
+> v7 设计稿把分母写成了 `InnoDB_buffer_pool_pages` —— **这个字段在慢日志表里根本不存在**
+> （`mysql_slow_query_review_history` 共 105 列，已逐列核对；与 buffer pool 相关的只有
+> `InnoDB_pages_distinct_*` 四个聚合列）。
+> ⇒ **分母只能从目标实例现场取**（`@@innodb_buffer_pool_size / @@innodb_page_size`），
+> 即 **M11 是 `online` 档专属规则**；`static` 档拿不到分母 ⇒ **不判定**，不能瞎猜阈值。
+> 报告里要写明"该规则需要连接实例，未在本次分析中判定"，而不是默默跳过。
 
 > 每条规则的输出是**结构化 Suggestion**（见 §3.7.1），`evidence` 里带上实际数值
 > （如 `{"scan_ratio": 8412, "rows_examined_sum": 1203456, "rows_sent_sum": 143}`），
@@ -522,7 +530,7 @@ soar 无命中时返回的**不是空对象**，而是一条伪建议：
 {"79F6F31327BC5255": {"OK": {"Item": "OK", "Severity": "L0", "Summary": "OK", ...}}}
 ```
 
-**而 `L0` 并不等于「OK」** —— 实测同一条真实 SQL 的 14 个样本，`L0` 同时出现在两类完全不同的建议上：
+**而 `L0` 并不等于「OK」** —— 实测 14 个样本，`L0` 同时出现在**三类**完全不同的建议上：
 
 | 实测样本 | `Item` | `Severity` | `Summary` | 真实性质 |
 |---|---|---|---|---|
@@ -531,6 +539,7 @@ soar 无命中时返回的**不是空对象**，而是一条伪建议：
 | `ALTER TABLE … DROP COLUMN` | `ALT.003` | **L0** | 删除列为高危操作 | **真高危** |
 | `ALTER TABLE … DROP INDEX` | `ALT.004` | **L0** | 删除主键和外键为高危操作 | **真高危** |
 | `TRUNCATE TABLE t_order` | `SEC.001` | **L0** | 请谨慎使用 TRUNCATE 操作 | **真高危** |
+| `SELECT t.id FROM t_order t` | `ALI.001` | **L0** | 建议使用 AS 关键字显示声明一个别名 | **风格建议**（无害，但不是 bug） |
 | `SELECT *` | `COL.001` | L1 | 不建议使用 SELECT * 类型查询 | 真问题 |
 | `DELETE` 无 WHERE | `CLA.014` | L2 | 删除全表时建议使用 TRUNCATE 替代 DELETE | 真问题 |
 | `NOT IN` | `ARG.011` | L3 | 不要使用负向查询 | 真问题 |
@@ -539,19 +548,54 @@ soar 无命中时返回的**不是空对象**，而是一条伪建议：
 | `LIMIT 1000000, 20` | `CLA.003` | L2 | 不建议使用带 OFFSET 的 LIMIT 查询 | 真问题 |
 | `UPDATE` 无 WHERE | `CLA.015` | L4 | UPDATE 未指定 WHERE 条件 | 真问题 |
 
+⇒ **`L0` 一共承担了三种完全不同的语义**：伪建议（`OK`）/ 真高危（`ALT.*` `SEC.*`）/ 风格建议（`ALI.*`）。
+**这从反面再次证明：过滤判据只能是 `Item`，绝不能是 `Severity`** ——
+按 Severity 丢 L0 会同时误杀「真高危」和「风格建议」两类有效内容。
+
 ⇒ **两条硬规则**：
 
-1. **过滤伪建议只能看 `Item == "OK"`，绝不能看 `Severity`** ——
-   按 Severity 过滤（丢弃 L0）会**误杀** `ALT.003` / `ALT.004` / `SEC.001` / `SEC.003` 这四条真高危规则；
-2. **`Item == "OK"` 的过滤必须发生在等级映射之前** —— 否则 `Severity="L0"` 会被映射成 P0，
-   一条完全健康的 SQL 会被打成 **P0 伪告警**（设计稿 v7 的解析器示例漏了这一步，本轮已修正）。
+1. **过滤伪建议只能看 `Item`，绝不能看 `Severity`** ——
+   按 Severity 过滤（丢弃 L0）会**误杀** `ALT.003` / `ALT.004` / `SEC.001` / `SEC.003`（真高危）
+   与 `ALI.001`（风格建议）；
+2. **`Item` 过滤必须发生在等级映射之前** —— 否则 `Severity="L0"` 会被映射成 P0，
+   一条完全健康的 SQL 会被打成 **P0 伪告警**（设计稿 v7 的解析器示例漏了这一步，已修正）。
+
+##### 第二类伪建议：`ERR.000` —— soar 解析不了 ≠ SQL 有问题（Phase 0 实测，2026-12-22）
+
+soar 0.11.0 的**内置 SQL 解析器**（build-in parser）**不支持 CTE 与窗口函数**。
+遇到这类 SQL，它吐的**不是规则命中，而是一条解析错误**：
+
+```json
+{"C459D6292D5AFF59": {
+   "ERR.000": {
+     "Item": "ERR.000",
+     "Severity": "L8",
+     "Summary": "No available MySQL environment, build-in sql parse failed: line 1 column 4 near \"WITH cte AS (SELECT id FROM t_order) SELECT id FROM cte\"",
+     "Content": "line 1 column 4 near \"WITH cte AS (SELECT id FROM t_order) SELECT id FROM cte\"",
+     "Case": "", "Position": 0}}}
+```
+
+markdown 形态 = `☆ ☆ ☆ ☆ ☆ 0分` + `## MySQL execute failed`。
+
+⚠ **不过滤的话，这条会被映射成 P2 建议、标题是「MySQL execute failed」——
+而这条 SQL 完全合法，只是 soar 的解析器不认识它。**
+⇒ 这是**比 `OK` 更危险的一类伪建议**（`OK` 只是噪音，`ERR.000` 是**误导性告警**）。
+
+⇒ **解析器要过滤的伪建议有两个**：
+
+| `Item` | 含义 | 处理 |
+|---|---|---|
+| `OK` | soar 静态层未命中任何规则 | 丢弃（且**不得**表述为"这条 SQL 没问题"） |
+| **`ERR.000`** | **soar 内置解析器解析不了这条 SQL** | 丢弃，并在报告里标注「**soar 静态层未能解析该 SQL（内置解析器不支持该语法）**」，让"未覆盖"与"有问题"分得开 |
 
 ```python
 data = json.loads(stdout)            # {md5: {RULE: {...}}}
 for md5, rules in data.items():
     for code, r in rules.items():
         # ① 伪建议过滤必须放在最前面, 判据是 Item 而不是 Severity
-        if r.get("Item") == "OK":
+        #    OK      = 未命中任何规则 (噪音)
+        #    ERR.000 = soar 内置解析器解析不了这条 SQL (误导性告警, 更危险)
+        if r.get("Item") in ("OK", "ERR.000"):
             continue
         Suggestion(
             rule_code=r["Item"],
@@ -572,12 +616,19 @@ for md5, rules in data.items():
 
 | 类别 | 实测表现 | 例子 |
 |---|---|---|
-| **纯文本反模式**（不依赖表结构） | ✅ **可靠触发** | `COL.001` SELECT *、`ARG.001` LIKE %x、`ARG.011` NOT IN、`CLA.003` 深分页、`CLA.014/015` 无 WHERE 的写、`SUB.002` UNION、`ALT.003/004` 删列删索引、`SEC.001/003` 危险操作 |
+| **纯文本反模式**（不依赖表结构） | ✅ **可靠触发** | `COL.001` SELECT *、`ARG.001` LIKE %x、`ARG.011` NOT IN、`CLA.003` 深分页、`CLA.014/015` 无 WHERE 的写、`SUB.002` UNION、`ALT.003/004` 删列删索引、`SEC.001/003` 危险操作、`ALI.001` 别名风格 |
 | **需要表结构才能判定** | ❌ **静默不触发** | `ARG.003` 隐式类型转换（实测 `WHERE user_id = '123'` **未命中** —— 静态模式不知道 `user_id` 的类型，无从判断类型转换） |
+| **语法超出内置解析器能力** | ❌ **报解析错误 `ERR.000`** | **CTE（`WITH`）**、**窗口函数（`OVER` / `RANK` / `ROW_NUMBER`）** —— 不是规则命中，是 `build-in sql parse failed`（详见上节） |
+| **JSON 函数** | ✅ 能解析 | `JSON_EXTRACT` 正常解析（只报了 `FUN.001`） |
 
-⇒ **soar 静态看得见「写法反模式」与「危险操作」，看不见「缺索引 / 列过宽 / 全表扫描 / 隐式类型转换」**。
-这不是 soar 的缺陷，是**静态模式拿不到表结构**的固有限制 ——
-⇒ 它天然只能是**补充层**，缺的那一块由 L1（指标）与 L3（执行计划）补齐（§3.8.6 走查实证）。
+⇒ **soar 静态看得见「写法反模式」与「危险操作」，看不见「缺索引 / 列过宽 / 全表扫描 / 隐式类型转换」**，
+**且完全处理不了 CTE 与窗口函数**。
+这不是 soar 的缺陷，是**静态模式拿不到表结构 + 内置解析器只支持较老语法**的固有限制 ——
+⇒ 它天然只能是**补充层**，缺的那两块由 L1（指标）与 L3（执行计划）补齐（§3.8.6 走查实证）。
+
+> **⇒ G2 结论（Phase 0 实测已定案）**：**L2 保留**，但能力边界收窄为
+> 「**不用 CTE、不用窗口函数**的 SQL」。平台必须能表达"这条 SQL soar 看不了"这个状态，
+> 而不是把它当成"没问题"或"有错"（§3.7.9 的"未覆盖来源"清单）。
 
 
 #### 3.7.4 来源 C：L3 在线 EXPLAIN + explain-digest
@@ -690,19 +741,38 @@ L1 指标规则的等级由规则自己定义（§3.2.2），不走这个映射�
 
 #### 3.7.8 误报治理（实测发现）
 
-> **实测**：soar 0.11.0 对
+> **实测 1（`CLA.001` 误报）**：soar 0.11.0 对
 > `SELECT id FROM t_order WHERE user_id NOT IN (SELECT user_id FROM t_black) AND created_at > '2026-01-01'`
 > 报了 **"最外层 SELECT 未指定 WHERE 条件"（`CLA.001`）** —— 但这条 SQL **明明有 WHERE**。
 > 这是 soar 0.11.0 的**误报**（疑似没正确解析带子查询的 NOT IN 谓词）。
+>
+> **实测 2（`FUN.001` 误报，Phase 0 新增）**：
+> `SELECT user_id, COUNT(*) FROM t_order GROUP BY user_id HAVING COUNT(*) > 10`
+> 被报 **"避免在 WHERE 条件中使用函数或其他运算符"（`FUN.001`）** —— 但这条 SQL 的
+> **WHERE 里根本没有函数**，函数在 `HAVING` 子句里。⇒ soar 把 HAVING 里的
+> `COUNT(*)` 当成 WHERE 里的函数了。**这条误报比 `CLA.001` 更隐蔽**（CLA.001 至少
+> 一眼能看出"这 SQL 有 WHERE"）。
+>
+> **实测 3（`ALI.001` 风格建议，`Severity=L0`）**：
+> `SELECT t.id FROM t_order t WHERE ...` 被报 "建议使用 AS 关键字显示声明一个别名"
+> —— **这不是缺陷，是风格偏好**。`L0` 同时承载「伪建议 / 真高危 / 风格建议」三种语义，
+> 按 Severity 分级会把这类噪音与真高危混在一起（§3.7.3）。
 
-⇒ 不能盲信 soar 的输出。四条治理：
+⇒ 不能盲信 soar 的输出。**五条**治理：
 
 1. **来源可见**：建议带 `source` 字段，报告里不同来源用不同标记（平台指标规则 / soar 规则 / 执行计划诊断）；
 2. **事实判定优先**：平台自己判断「这条 SQL 有没有 WHERE」「是不是单语句」「是不是 SELECT」，
    与 soar 的判断冲突时**丢弃 soar 那条**（soar 误报的场景正属于此类）；
 3. **人工复核出口**：导出物里每条建议都带来源，开发/DBA 看到来源不同会自己判断；
 4. **证据等级 + 等级上限**（§3.7.1）：`inferred` 的建议最高只能 P1，
-   不允许与 `measured` 同级混排 —— 这条把「soar 误报」的后果从「多一条噪音」限制在「最多一条待确认项」。
+   不允许与 `measured` 同级混排 —— 这条把「soar 误报」的后果从「多一条噪音」限制在「最多一条待确认项」；
+5. **已知误报规则清单**（Phase 0 实测累积，落到代码里当断言）：
+
+| 规则码 | 误报形态 | 平台侧判定 |
+|---|---|---|
+| `CLA.001` | 带 `NOT IN (子查询)` 的 SQL 被报"未指定 WHERE 条件" | 平台自查「有无 WHERE」，有则丢弃这条 |
+| `FUN.001` | `HAVING COUNT(*)` 之类被报"WHERE 中使用函数" | 平台自查「函数是否真在 WHERE 里」，不在则丢弃 |
+| `ALI.001` | 别名风格建议（`Severity=L0`） | 归入 `inferred`，**不参与 P0/P1 判定**，只进"待确认项" |
 
 > **另一类实测发现：soar 静态会「静默不触发」**（不是误报，是该报没报）。
 > 例：`WHERE user_id = '123'` **未命中** `ARG.003`（隐式类型转换）——
@@ -1558,6 +1628,35 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 
 产出：dev 能跑通 L1 + L2。
 验收：dev 上手工跑一条慢 SQL，L1 出指标建议、L2 出 soar 结构化建议（json）。
+
+##### Phase 0 完成记录（2026-12-22，134 dev 实跑）
+
+| 项 | 动作 | 结果 |
+|---|---|---|
+| soar 二进制 | 从 prod 拷同版本（`/opt/archery/bin/soar`），md5 `41c698831dfd6b842d34b2a3824cdfad` | ✅ dev 版本 `0.11.0-16-gc12ae96`，与 prod **逐字节一致** |
+| sqladvisor | 从 prod 拷 + 补依赖 `libsqlparser-debug.so`（拷到 `/usr/local/sqlparser/lib/` + `ldconfig`） | ✅ 可执行（`errmsg.sys` 缺失的 ERROR 与 prod 一致，无害） |
+| 两张慢日志表 | 用 prod 的 `SHOW CREATE TABLE` 导出 DDL，在 dev 的 `archery_prod` 库建表 | ✅ `mysql_slow_query_review` 11 列 / `_review_history` 105 列，结构与 prod 一致 |
+| 样例数据 | 14 条，覆盖 M01~M11 每条规则 + soar 各类命中 + `ERR.000` + 健康基线 | ✅ 两表各 14 行；`hostname_max = 172.20.2.134:3306`（与设计稿 G4 的实例一致性校验口径对齐） |
+| demo 表 | `sqdemo` 库：`t_order` / `t_user` / `t_big_table` | ✅ 给 Phase 2 的 EXPLAIN 用（可直接执行） |
+| `sys_config` | `soar` / `sqladvisor` / `soar_test_dsn` | ✅ 全部指向 dev 本机 |
+| **G2 前置验证** | 7 条 MySQL 8.0 语法跑 prod 同版本 soar | ⚠ **部分不通过** —— CTE 与窗口函数吐 `ERR.000`（§3.7.3），**L2 保留但能力边界收窄** |
+
+**验收实测结果**
+
+| 项 | 结果 |
+|---|---|
+| 慢日志页查询（复刻 `slowlog.py::slowquery_review` 的 annotate 逻辑） | ✅ 能出数据 |
+| **M01~M11 每条规则是否都能命中** | ✅ **11/11 全部命中**（M01×2 M02×9 M03×1 M04×1 M05×1 M06×1 M07×1 M08×3 M09×1 M10×1 M11×1） |
+| soar 静态对 14 条样例的输出分布 | `OK`（伪建议）**5** 条 / `ERR.000`（解析不了）**1** 条 / 真实规则命中 **14** 条，涉及 12 个规则码 |
+| 健康基线样例 | ✅ 未命中任何指标规则、soar 返回 `OK` ⇒ 正好用来验证报告里「**未发现可自动判定的问题**」的正确表达 |
+
+**⇒ Phase 0 顺带修掉的三个设计稿错误**（详见 §3.2.2 / §3.7.3 / §3.7.8）：
+
+| # | 错误 | 修法 |
+|---|---|---|
+| **E4** | `M11_buffer_miss` 判据里的 `InnoDB_buffer_pool_pages` **在慢日志表里不存在**（105 列已逐列核对） | 分母改为从目标实例现场取（`@@innodb_buffer_pool_size / @@innodb_page_size`）⇒ **M11 变成 `online` 档专属规则**，`static` 档不判定 |
+| **E5** | 解析器只过滤了 `Item=="OK"`，漏了 `ERR.000` | 过滤条件改为 `Item in ("OK", "ERR.000")`；报告新增「soar 静态层未能解析该 SQL」的表达 |
+| **E6** | 误报治理只列了 `CLA.001` 一条 | 增至 5 条治理，并给出**已知误报规则清单**（`CLA.001` / `FUN.001` / `ALI.001`）供代码层写断言 |
 
 ### Phase 0.5 —— 指标阈值摸底 + 建议质量基线（只读，零风险）
 

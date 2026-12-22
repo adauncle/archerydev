@@ -450,7 +450,7 @@ WHERE (serial_no = '2026-11_…reward');</div>
       <tr><td>M08_slow_avg</td><td>平均耗时 &gt; 1s</td><td>P0</td></tr>
       <tr><td>M09_p95_slow</td><td>P95 &gt; 5s</td><td>P1</td></tr>
       <tr><td>M10_heavy_freq</td><td>次数 &gt; 1000 且总耗时 &gt; 60s</td><td>P1</td></tr>
-      <tr><td>M11_buffer_miss</td><td>工作集超出缓冲池</td><td>P2</td></tr>
+      <tr><td>M11_buffer_miss</td><td>工作集超出缓冲池（<b>online 档专属</b>：分母须现场取实例的 <code>innodb_buffer_pool_size/page_size</code>，慢日志表里没这字段）</td><td>P2</td></tr>
     </table>
     <div class="note">每条规则输出带<b>真实数字</b>的证据（"扫描了 120 万行只返回 143 行"），不是空泛的"建议加索引"。</div>
     <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
@@ -459,6 +459,14 @@ WHERE (serial_no = '2026-11_…reward');</div>
       也存在「次数 927 万、<code>SUM_NO_INDEX_USED = 927 万</code>」的 digest。
       ⇒ MySQL 只在<b>表上有可用索引但优化器没用上</b>时才稳定计数；<b>表上压根没有可用索引</b>的场景可能不计数。
       ⇒ M01 判据改为 <code>SUM_ROWS_EXAMINED / COUNT_STAR</code>，<code>SUM_NO_INDEX_USED</code> 只作佐证。
+    </div>
+    <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+      <b>⚠️ M11 判据修正（Phase 0 实测）</b>：v7 写的分母 <code>InnoDB_buffer_pool_pages</code>
+      <b>在慢日志表里根本不存在</b>（<code>mysql_slow_query_review_history</code> 共 105 列，已逐列核对；
+      与 buffer pool 相关的只有 <code>InnoDB_pages_distinct_*</code> 四个聚合列）。<br>
+      ⇒ 分母只能<b>从目标实例现场取</b>（<code>@@innodb_buffer_pool_size / @@innodb_page_size</code>）
+      ⇒ <b>M11 是 <code>online</code> 档专属规则</b>；<code>static</code> 档拿不到分母 ⇒ <b>不判定</b>，不能瞎猜阈值。
+      报告里要写明"该规则需要连接实例，未在本次分析中判定"，而不是默默跳过。
     </div>
   </div>
 
@@ -482,7 +490,7 @@ WHERE (serial_no = '2026-11_…reward');</div>
       <b>⚠️ 伪建议的判据是 <code>Item</code>，<b>不是</b> <code>Severity</code></b>（2026-12-22 实测）<br>
       soar 无命中时返回的<b>不是空对象</b>，而是一条伪建议：
       <code>{"OK": {"Item":"OK","Severity":"L0","Summary":"OK"}}</code>。<br>
-      但 <code>L0</code> <b>不等于「OK」</b> —— 实测同版本 12 个样本，<code>L0</code> 同时出现在两类建议上：<br>
+      但 <code>L0</code> <b>不等于「OK」</b> —— 实测同版本 13 个样本，<code>L0</code> 同时出现在<b>三类</b>建议上：<br>
       <table style="margin-top:6px">
         <tr><th>实测样本</th><th>Item</th><th>Severity</th><th>真实性质</th></tr>
         <tr><td>健康 SELECT</td><td><code>OK</code></td><td>L0</td><td><b>伪建议</b>（没有任何问题）</td></tr>
@@ -490,23 +498,38 @@ WHERE (serial_no = '2026-11_…reward');</div>
         <tr><td><code>ALTER … DROP INDEX</code></td><td><code>ALT.004</code></td><td>L0</td><td><b>真高危</b>（删除主键外键）</td></tr>
         <tr><td><code>TRUNCATE</code></td><td><code>SEC.001</code></td><td>L0</td><td><b>真高危</b>（谨慎使用 TRUNCATE）</td></tr>
         <tr><td><code>DELETE</code> 无 WHERE</td><td><code>SEC.003</code></td><td>L0</td><td><b>真高危</b>（注意备份）</td></tr>
+        <tr><td>表别名无 AS</td><td><code>ALI.001</code></td><td>L0</td><td><b>风格建议</b>（无害，不是 bug）</td></tr>
         <tr><td><code>SELECT *</code></td><td><code>COL.001</code></td><td>L1</td><td>真问题</td></tr>
         <tr><td><code>NOT IN</code></td><td><code>ARG.011</code></td><td>L3</td><td>真问题</td></tr>
       </table>
-      ⇒ <b>两条硬规则</b>：① 过滤伪建议<b>只能看 <code>Item == "OK"</code></b>，
-      按 Severity 过滤（丢弃 L0）会<b>误杀</b> <code>ALT.003</code>/<code>ALT.004</code>/<code>SEC.001</code>/<code>SEC.003</code> 四条真高危规则；
-      ② 过滤<b>必须发生在等级映射之前</b>，否则 <code>Severity="L0"</code> 会被映射成 P0，
-      一条完全健康的 SQL 会被打成 <b>P0 伪告警</b>。
+      ⇒ <b>L0 承担了三种语义</b>（伪建议 / 真高危 / 风格建议）⇒ <b>过滤判据只能是 <code>Item</code></b>，
+      按 Severity 丢 L0 会同时误杀「真高危」和「风格建议」。
+    </div>
+    <div class="q" style="border-left-color:#F56C6C;background:#fef0f0;margin-top:10px">
+      <b>⚠️ 第二类伪建议：<code>ERR.000</code> —— soar 解析不了 ≠ SQL 有问题</b>（Phase 0 实测）<br>
+      soar 0.11.0 的<b>内置 SQL 解析器不支持 CTE 与窗口函数</b>，遇到这类 SQL 吐的不是规则命中，
+      而是一条<b>解析错误</b>：<br>
+      <div class="flowline" style="margin-top:6px">{"C459D6292D5AFF59": {
+   "ERR.000": {"Item": "ERR.000", "Severity": "L8",
+     "Summary": "No available MySQL environment, build-in sql parse failed: …"}}}</div>
+      markdown 形态 = <code>☆ ☆ ☆ ☆ ☆ 0分</code> + <code>## MySQL execute failed</code>。<br>
+      ⚠ <b>不过滤的话，这条会被映射成 P2 建议、标题是「MySQL execute failed」—— 而这条 SQL 完全合法</b>，
+      只是 soar 的解析器不认识它 ⇒ 这是<b>比 <code>OK</code> 更危险的一类伪建议</b>（噪音 vs 误导性告警）。<br>
+      ⇒ <b>解析器要过滤的伪建议有两个</b>：<code>OK</code>（未命中任何规则）与
+      <code>ERR.000</code>（soar 解析不了）。过滤必须发生在<b>等级映射之前</b>。
     </div>
     <div class="q" style="border-left-color:#409EFF;background:#f4f8ff;margin-top:10px">
       <b>soar 静态的能力边界</b>（实测）：<br>
       ✅ <b>纯文本反模式可靠触发</b>：<code>COL.001</code> SELECT *、<code>ARG.001</code> LIKE %x、<code>ARG.011</code> NOT IN、
       <code>CLA.003</code> 深分页、<code>CLA.014/015</code> 无 WHERE 的写、<code>SUB.002</code> UNION、
-      <code>ALT.003/004</code> 删列删索引、<code>SEC.001/003</code> 危险操作<br>
-      ❌ <b>需要表结构的静默不触发</b>：<code>ARG.003</code> 隐式类型转换（实测 <code>WHERE user_id = '123'</code> <b>未命中</b> ——
-      静态模式不知道 <code>user_id</code> 的类型）<br>
-      ⇒ <b>soar 静态看得见「写法反模式」与「危险操作」，看不见「缺索引 / 列过宽 / 全表扫描 / 隐式类型转换」</b>。
-      这不是 soar 的缺陷，是静态模式拿不到表结构的固有限制 ⇒ 它天然只能是<b>补充层</b>。
+      <code>ALT.003/004</code> 删列删索引、<code>SEC.001/003</code> 危险操作、<code>ALI.001</code> 别名风格<br>
+      ❌ <b>需要表结构的静默不触发</b>：<code>ARG.003</code> 隐式类型转换（实测 <code>WHERE user_id = '123'</code> <b>未命中</b>）<br>
+      ❌ <b>语法超纲报解析错误</b>：<b>CTE（WITH）</b>、<b>窗口函数（OVER / RANK）</b> ⇒ <code>ERR.000</code><br>
+      ✅ JSON 函数（<code>JSON_EXTRACT</code>）能解析<br>
+      ⇒ <b>soar 静态看得见「写法反模式」与「危险操作」，看不见「缺索引 / 列过宽 / 全表扫描 / 隐式类型转换」</b>，
+      且<b>完全处理不了 CTE 与窗口函数</b> ⇒ 天然只能是<b>补充层</b>。<br>
+      ⇒ <b>G2 结论已定案：L2 保留，但能力边界收窄为「不用 CTE、不用窗口函数」的 SQL</b>，
+      平台必须能表达"这条 SQL soar 看不了"，而不是当成"没问题"或"有错"。
     </div>
   </div>
 </div>
@@ -998,6 +1021,46 @@ soar 原始输出（已过滤伪建议，保留供追溯）
       <div class="d">xlsx / csv / md / html（默认不脱敏）+ 导出权限</div></div>
   </div>
   <div class="note">验收纪律：134 dev 端到端真跑 + A/B 对照；导出的 xlsx 用 openpyxl 读回逐格核对；采集表零改动；测试数据集中在 dev，prod 只 dry-run 留证据。L4（LLM）本期不做。</div>
+</div>
+
+<div class="card" style="margin-top:16px;border-left:4px solid #67C23A">
+  <h3>Phase 0 完成记录（2026-12-22，134 dev 实跑）</h3>
+  <table>
+    <tr><th>项</th><th>动作</th><th>结果</th></tr>
+    <tr><td>soar 二进制</td><td>从 prod 拷同版本，md5 <code>41c698831dfd6b842d34b2a3824cdfad</code></td>
+      <td>✅ dev 版本 <code>0.11.0-16-gc12ae96</code>，与 prod <b>逐字节一致</b></td></tr>
+    <tr><td>sqladvisor</td><td>从 prod 拷 + 补依赖 <code>libsqlparser-debug.so</code>（<code>/usr/local/sqlparser/lib/</code> + <code>ldconfig</code>）</td>
+      <td>✅ 可执行</td></tr>
+    <tr><td>两张慢日志表</td><td>用 prod 的 <code>SHOW CREATE TABLE</code> 导出 DDL，在 dev 的 <code>archery_prod</code> 库建表</td>
+      <td>✅ <code>_review</code> 11 列 / <code>_review_history</code> 105 列，与 prod 一致</td></tr>
+    <tr><td>样例数据</td><td>14 条，覆盖 M01~M11 每条规则 + soar 各类命中 + <code>ERR.000</code> + 健康基线</td>
+      <td>✅ 两表各 14 行；<code>hostname_max = 172.20.2.134:3306</code>（对齐 G4 实例一致性口径）</td></tr>
+    <tr><td>demo 表</td><td><code>sqdemo</code> 库：<code>t_order</code> / <code>t_user</code> / <code>t_big_table</code></td>
+      <td>✅ 给 Phase 2 的 EXPLAIN 用</td></tr>
+    <tr><td><code>sys_config</code></td><td><code>soar</code> / <code>sqladvisor</code> / <code>soar_test_dsn</code></td>
+      <td>✅ 全部指向 dev 本机</td></tr>
+    <tr><td><b>G2 前置验证</b></td><td>7 条 MySQL 8.0 语法跑 prod 同版本 soar</td>
+      <td>⚠ <b>部分不通过</b> —— CTE 与窗口函数吐 <code>ERR.000</code>，<b>L2 保留但能力边界收窄</b></td></tr>
+  </table>
+  <h3 style="margin-top:14px">验收实测结果</h3>
+  <table>
+    <tr><th>项</th><th>结果</th></tr>
+    <tr><td>慢日志页查询（复刻 <code>slowlog.py::slowquery_review</code> 的 annotate 逻辑）</td><td>✅ 能出数据</td></tr>
+    <tr><td><b>M01~M11 每条规则是否都能命中</b></td>
+      <td>✅ <b>11/11 全部命中</b>（M01×2 M02×9 M03×1 M04×1 M05×1 M06×1 M07×1 M08×3 M09×1 M10×1 M11×1）</td></tr>
+    <tr><td>soar 静态对 14 条样例的输出分布</td>
+      <td><code>OK</code>（伪建议）<b>5</b> 条 / <code>ERR.000</code>（解析不了）<b>1</b> 条 / 真实规则命中 <b>14</b> 条，涉及 12 个规则码</td></tr>
+    <tr><td>健康基线样例</td><td>✅ 未命中任何指标规则、soar 返回 <code>OK</code> ⇒ 正好验证报告里「<b>未发现可自动判定的问题</b>」的正确表达</td></tr>
+  </table>
+  <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec;margin-top:12px">
+    <b>Phase 0 顺带修掉的三个设计稿错误</b>：<br>
+    ① <b>M11 判据引用了不存在的字段</b> —— <code>InnoDB_buffer_pool_pages</code> 在慢日志表里没有（105 列已逐列核对）
+    ⇒ 分母改为现场取实例参数 ⇒ <b>M11 变成 online 档专属规则</b>，static 档不判定。<br>
+    ② <b>解析器只过滤了 <code>OK</code>，漏了 <code>ERR.000</code></b>
+    ⇒ 过滤条件改为 <code>Item in ("OK","ERR.000")</code>，报告新增「soar 静态层未能解析该 SQL」的表达。<br>
+    ③ <b>误报治理只列了 <code>CLA.001</code> 一条</b> ⇒ 增至 5 条治理，
+    并给出<b>已知误报规则清单</b>（<code>CLA.001</code> NOT IN 子查询 / <code>FUN.001</code> HAVING 子句 / <code>ALI.001</code> 别名风格）供代码层写断言。
+  </div>
 </div>
 
 <h2>12 · 评审补齐的五个缺口</h2>
