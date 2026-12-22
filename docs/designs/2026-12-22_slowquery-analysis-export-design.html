@@ -329,7 +329,7 @@ WHERE (serial_no = '2026-11_…reward');</div>
     ① <b>soar 静态单独用在真实慢 SQL 上，本例命中率为 0</b> —— 它只查文本反模式，看不到索引与列数。
     ⇒ L2 <b>不能</b>单独作为"建议引擎"对外承诺，必须与 L1（指标）+ L3（执行计划）联合；
     对外话术是"soar 静态 + 平台指标 + 执行计划解读"三层。
-    <b>（样本量说明：1 条样本，不足以断言"命中率恒为 0"—— Phase 0.5 用 prod 6,671 条真实 fingerprint 统计实际命中率）</b><br>
+    <b>（样本量说明：1 条样本，不足以断言"命中率恒为 0"—— Phase 0.5 用 prod 6,671 条真实 fingerprint 统计实际命中率）</b><br>    <b>Phase 0.5 实测：全量命中率是 <b>82.46%</b>（5,500 / 6,670），但 <code>ALI.001</code> 一条就占 <b>62.95%</b> 的 SQL（纯风格建议）⇒ 命中率高不等于有价值，必须按规则码做降级治理（§3.7.8 E12）</b><br>
     ② <b>soar 的 <code>OK</code> 是伪建议</b>（<code>Item=="OK"</code> / <code>Severity=="L0"</code>）——
     解析器必须<b>显式丢弃</b>，否则健康 SQL 会被映射成 P0。<br>
     ③ <b>soar 静态的价值在 125 条启发式规则</b>（<code>COL.*</code> / <code>ARG.*</code> / <code>KEY.*</code> / <code>JOI.*</code>）——
@@ -438,40 +438,85 @@ WHERE (serial_no = '2026-11_…reward');</div>
 <div class="grid g2" style="margin-top:16px">
   <div class="card">
     <h3>3.2 L1 指标规则（自研，纯函数）</h3>
+    <div class="q" style="border-left-color:#F56C6C;background:#fef0f0">
+      <b>⚠️ 前置：慢日志表只有 31 个指标列可用（Phase 0.5 全量核对）</b><br>
+      prod 的 <code>mysql_slow_query_review_history</code> 共 <b>102 列</b>，数值列 <b>94 个</b>，
+      但<b>只有 32 个列有值</b>（<code>id</code> + <code>ts_cnt</code> + <code>Query_time_*</code>/
+      <code>Lock_time_*</code>/<code>Rows_sent_*</code>/<code>Rows_examined_*</code>/<code>Bytes_*</code> 各 6 个），
+      <b>另外 62 个数值列全表 109,857 行恒为 NULL</b>。<br>
+      根因：采集脚本是 <code>pt-query-digest</code>，而这批实例用的是 <b>native MySQL 慢日志</b>
+      （非 Percona 扩展格式）—— 慢日志里压根没有 <code>full_scan</code>/<code>tmp_disk_tables</code>/<code>InnoDB_*</code> 这些字段。<br>
+      ⇒ <b>依赖 NULL 列的规则不是"命中率低"，是永远零命中，必须删。</b>
+    </div>
     <table>
-      <tr><th>规则码</th><th>判据</th><th>级别</th></tr>
-      <tr><td>M01_full_scan</td><td><code>full_scan_cnt &gt; 0</code>（慢日志）／ <code>SUM_ROWS_EXAMINED / COUNT_STAR &gt; 100</code>（perf_schema）</td><td>P0</td></tr>
-      <tr><td>M02_scan_amplify</td><td>扫描/返回 &gt; 100</td><td>P0</td></tr>
-      <tr><td>M03_cartesian</td><td><code>full_join_cnt &gt; 0</code></td><td>P0</td></tr>
-      <tr><td>M04_tmp_disk</td><td><code>Tmp_table_on_disk_cnt &gt; 0</code></td><td>P0</td></tr>
-      <tr><td>M05_filesort_disk</td><td><code>Filesort_on_disk_cnt &gt; 0</code></td><td>P0</td></tr>
-      <tr><td>M06_lock_wait</td><td><code>Lock_time_sum &gt; 0</code></td><td>P0</td></tr>
-      <tr><td>M07_row_lock</td><td><code>InnoDB_rec_lock_wait_max &gt; 0</code></td><td>P1</td></tr>
-      <tr><td>M08_slow_avg</td><td>平均耗时 &gt; 1s</td><td>P0</td></tr>
-      <tr><td>M09_p95_slow</td><td>P95 &gt; 5s</td><td>P1</td></tr>
-      <tr><td>M10_heavy_freq</td><td>次数 &gt; 1000 且总耗时 &gt; 60s</td><td>P1</td></tr>
-      <tr><td>M11_buffer_miss</td><td>工作集超出缓冲池（<b>online 档专属</b>：分母须现场取实例的 <code>innodb_buffer_pool_size/page_size</code>，慢日志表里没这字段）</td><td>P2</td></tr>
+      <tr><th>规则码</th><th>判据（分级阈值）</th><th>实测命中（累计）</th><th>级别</th></tr>
+      <tr><td>M02_scan_amplify</td><td>扫描/返回 &gt; 1e6 / 1e4 / 100</td><td>13.24% / 41.80% / 62.01%</td><td>P0/P1/P2</td></tr>
+      <tr><td>M02b_zero_return</td><td><code>Rows_sent_sum=0</code> 且平均每次扫行 &gt; 1000</td><td>5.22%</td><td>P1</td></tr>
+      <tr><td>M06_lock_wait</td><td>锁等待占耗时比 &gt; 0.5 / 0.1</td><td>1.17% / 5.28%</td><td>P0/P1</td></tr>
+      <tr><td>M07_row_lock</td><td><code>Lock_time_pct_95</code> &gt; 1s / 0.5s</td><td>2.14% / 2.38%</td><td>P1/P2</td></tr>
+      <tr><td>M08_slow_avg</td><td>平均耗时 &gt; 10s / 3s / 1s</td><td>24.54% / 43.51% / 79.49%</td><td>P0/P1/P2</td></tr>
+      <tr><td>M09_p95_slow</td><td>P95 &gt; 30s / 10s</td><td>22.50% / 35.49%</td><td>P1/P2</td></tr>
+      <tr><td>M10_heavy_freq</td><td>次数 &gt; 10 万 / 1 万</td><td>2.16% / 5.40%</td><td>P1/P2</td></tr>
+      <tr><td>M14_total_burn</td><td>累计耗时 &gt; 86400s / 3600s</td><td>2.05% / 13.90%</td><td>P0/P1</td></tr>
+      <tr><td>M12_huge_in_list</td><td>IN 列表 &gt; 1000 / 100 个值</td><td>2.19% / 3.78%</td><td>P1/P2</td></tr>
+      <tr><td>M12b_long_stmt</td><td>语句长度 &gt; 30000 / 10000 字符</td><td>2.08% / 10.37%</td><td>P1/P2</td></tr>
+      <tr><td>M13_big_payload</td><td>平均每次返回 &gt; 100KB</td><td>1.71%</td><td>P2</td></tr>
     </table>
-    <div class="note">每条规则输出带<b>真实数字</b>的证据（"扫描了 120 万行只返回 143 行"），不是空泛的"建议加索引"。</div>
+    <div class="note">命中率为 prod <b>6,670 条真实指纹</b>上的实测值；每条规则输出带<b>真实数字</b>的证据（"扫描了 120 万行只返回 143 行"），不是空泛的"建议加索引"。</div>
     <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
-      <b>⚠️ M01 判据修正（2026-12-22 实测）</b>：<code>SUM_NO_INDEX_USED</code> <b>不能</b>单独当"全表扫描"的判据 ——
-      prod 实测存在「平均扫行/次 31,896（明显全表扫描）但 <code>SUM_NO_INDEX_USED = 0</code>」的 digest，
-      也存在「次数 927 万、<code>SUM_NO_INDEX_USED = 927 万</code>」的 digest。
-      ⇒ MySQL 只在<b>表上有可用索引但优化器没用上</b>时才稳定计数；<b>表上压根没有可用索引</b>的场景可能不计数。
-      ⇒ M01 判据改为 <code>SUM_ROWS_EXAMINED / COUNT_STAR</code>，<code>SUM_NO_INDEX_USED</code> 只作佐证。
+      <b>⚠️ 被删掉的 5 条规则（判据列恒为 NULL ⇒ 永久空转）</b><br>
+      <code>M01_full_scan</code>(<code>Full_scan_cnt</code>)、
+      <code>M03_cartesian</code>(<code>Full_join_cnt</code>)、
+      <code>M04_tmp_disk</code>(<code>Tmp_table_on_disk_cnt</code>)、
+      <code>M05_filesort_disk</code>(<code>Filesort_on_disk_cnt</code>)、
+      <code>M11_buffer_miss</code>(<code>InnoDB_pages_distinct_max</code>)<br>
+      ⇒ 它们的判断改由 <b>M02 扫描放大</b> + <code>online</code> 档的 <code>EXPLAIN</code>
+      （<code>type=ALL</code> / <code>Using temporary</code> / <code>Using filesort</code>）承担。
     </div>
     <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
-      <b>⚠️ M11 判据修正（Phase 0 实测）</b>：v7 写的分母 <code>InnoDB_buffer_pool_pages</code>
-      <b>在慢日志表里根本不存在</b>（<code>mysql_slow_query_review_history</code> 共 105 列，已逐列核对；
-      与 buffer pool 相关的只有 <code>InnoDB_pages_distinct_*</code> 四个聚合列）。<br>
-      ⇒ 分母只能<b>从目标实例现场取</b>（<code>@@innodb_buffer_pool_size / @@innodb_page_size</code>）
-      ⇒ <b>M11 是 <code>online</code> 档专属规则</b>；<code>static</code> 档拿不到分母 ⇒ <b>不判定</b>，不能瞎猜阈值。
-      报告里要写明"该规则需要连接实例，未在本次分析中判定"，而不是默默跳过。
+      <b>⚠️ M06 判据修正（Phase 0.5 实测）</b>：原判据 <code>Lock_time_sum &gt; 0</code> 实测<b>命中 99.27%</b> ——
+      慢日志的 <code>Lock_time</code> 只要发生过任何锁就 &gt; 0，等于"凡慢查必有锁等待" ⇒ <b>噪声规则</b>。<br>
+      ⇒ 改用<b>锁等待占总耗时的比例</b> <code>Lock_time_sum / Query_time_sum</code>（阈值 0.5 / 0.1）⇒ 实测命中 <b>1.17% / 5.28%</b>。
+    </div>
+    <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+      <b>⚠️ 为什么改成"分级阈值"而不是一个阈值</b>：慢日志里的 SQL <b>天然就是慢的</b>
+      （平均耗时的中位数已经是 <b>2.40s</b>），"平均耗时 &gt; 1s"天然命中 <b>79.49%</b> ——
+      它不是错规则，但对批量/汇总场景是噪音。<br>
+      ⇒ <b>同一条规则按量级分级</b>（P0 量级明确异常 / P1 值得看 / P2 只记录不进整改单），
+      分级后 P0 档命中率回落到 <b>2.05% ~ 24.54%</b>，可用于 TOP N 排序与整改单优先级。
     </div>
   </div>
 
+<div class="card" style="margin-top:16px;border-left:4px solid #409EFF">
+  <h3 style="margin-top:0">3.2.1 L1 的第二类：文本结构特征层（soar 看不见的那一类）</h3>
+  <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+    <b>为什么要单独一层（Phase 0.5 实测）</b>：prod 上有 <b>139 条</b>指纹的语句长度 &gt; 30,000 字符
+    （最长 <b>15,488,852</b> 字符），另有 <b>146 条</b>的 <code>IN</code> 列表超过 1,000 个值（最大 <b>650,976</b> 个）。<br>
+    ① 这类 SQL <b>soar 解析不了或慢到不能用</b> —— 15MB 那条用 <code>-query=</code> 传不进命令行（超 <code>MAX_ARG_STRLEN</code> 128KB），
+    换 stdin 传 <b>90 秒仍未结束</b>（122% CPU）；实测 10,339 字符的一条就要 <b>8.60s</b>。<br>
+    ② <b>指纹形态本身就是病态信号</b> —— 22 万个 ID 拼进一条 <code>IN</code> 是应用层批量查询反模式，
+    任何静态规则引擎只会说"这条 SQL 很长"，说不出"你该分批"。
+  </div>
+  <table>
+    <tr><th>特征</th><th>提取方式</th><th>实测分布</th></tr>
+    <tr><td><code>sample_len</code></td><td><code>len(sample)</code></td><td>P50=1,128 / P90=10,282 / P99=212,299 / max=15,488,852</td></tr>
+    <tr><td><code>max_in_list</code></td><td>正则 <code>\bin\s*\(([^()]*)\)</code> 取逗号数最多的块</td><td>P50=0 / P90=25 / P99=5,940 / max=650,976</td></tr>
+    <tr><td><code>comma_cnt</code></td><td><code>sample.count(",")</code></td><td>备用的粗粒度特征</td></tr>
+  </table>
+  <div class="note">这一层<b>不依赖 soar、不连库</b>，纯文本特征、秒级完成；它同时是 <b>L2 的前置闸门</b> ——
+  长度超限的指纹根本不送 soar（否则每条白等 30s 超时），改由 M12b 直接给"语句超长，建议拆分"的建议，
+  <b>报告里不会出现"没分析出结果"这种空洞结论</b>。</div>
+</div>
+
   <div class="card">
     <h3>3.3 L2 soar 静态 —— json 输出，零解析成本</h3>
+    <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec">
+      <b>L2 硬约束（Phase 0.5 实测）</b><br>
+      ① <b>长度闸门 ≤ 30,000 字符</b>：超过就不送 soar，改由 M12b 直接给建议（实测 139 条 / 2.08% 被拦下）；<br>
+      ② <b>单条超时 30s</b>；③ <b>输入必须是原始 <code>sample</code>，不能是 <code>fingerprint</code></b>
+      （<code>?</code> 占位符会让 soar 解析器直接失败 ⇒ 一律 <code>ERR.000</code>）；<br>
+      ④ <b><code>report-type=json</code></b>：输出 <code>{md5: {RULE: {...}}}</code>，直接 <code>json.loads</code>，不解析 markdown。
+    </div>
     <div class="flowline">{
   "52276173D3F9C85D": {          // ← 查询 MD5 指纹
     "COL.001": {                  // ← 规则码（天然去重键）
@@ -1054,12 +1099,82 @@ soar 原始输出（已过滤伪建议，保留供追溯）
   </table>
   <div class="q" style="border-left-color:#E6A23C;background:#fdf6ec;margin-top:12px">
     <b>Phase 0 顺带修掉的三个设计稿错误</b>：<br>
-    ① <b>M11 判据引用了不存在的字段</b> —— <code>InnoDB_buffer_pool_pages</code> 在慢日志表里没有（105 列已逐列核对）
+    ① <b>M11 判据引用了不存在的字段</b> —— <code>InnoDB_buffer_pool_pages</code> 在慢日志表里没有（102 列已逐列核对）
     ⇒ 分母改为现场取实例参数 ⇒ <b>M11 变成 online 档专属规则</b>，static 档不判定。<br>
     ② <b>解析器只过滤了 <code>OK</code>，漏了 <code>ERR.000</code></b>
     ⇒ 过滤条件改为 <code>Item in ("OK","ERR.000")</code>，报告新增「soar 静态层未能解析该 SQL」的表达。<br>
     ③ <b>误报治理只列了 <code>CLA.001</code> 一条</b> ⇒ 增至 5 条治理，
     并给出<b>已知误报规则清单</b>（<code>CLA.001</code> NOT IN 子查询 / <code>FUN.001</code> HAVING 子句 / <code>ALI.001</code> 别名风格）供代码层写断言。
+  </div>
+</div>
+
+<div class="card" style="margin-top:16px;border-left:4px solid #409EFF">
+  <h3>Phase 0.5 完成记录（2026-12-22，134 dev 实跑 · prod 只读数据）</h3>
+  <table>
+    <tr><th>规则码</th><th>分级命中</th><th>命中条数</th><th>命中率</th></tr>
+<tr><td><code>M02_scan_amplify</code></td><td>P0=883 / P1=1905 / P2=1348</td><td>4136</td><td>62.01%</td></tr>
+<tr><td><code>M02b_zero_return</code></td><td>P1=348</td><td>348</td><td>5.22%</td></tr>
+<tr><td><code>M06_lock_wait</code></td><td>P0=78 / P1=274</td><td>352</td><td>5.28%</td></tr>
+<tr><td><code>M07_row_lock</code></td><td>P1=143 / P2=16</td><td>159</td><td>2.38%</td></tr>
+<tr><td><code>M08_slow_avg</code></td><td>P0=1637 / P1=1265 / P2=2400</td><td>5302</td><td>79.49%</td></tr>
+<tr><td><code>M09_p95_slow</code></td><td>P1=1501 / P2=866</td><td>2367</td><td>35.49%</td></tr>
+<tr><td><code>M10_heavy_freq</code></td><td>P1=144 / P2=216</td><td>360</td><td>5.40%</td></tr>
+<tr><td><code>M12_huge_in_list</code></td><td>P1=146 / P2=106</td><td>252</td><td>3.78%</td></tr>
+<tr><td><code>M12b_long_stmt</code></td><td>P1=139 / P2=553</td><td>692</td><td>10.37%</td></tr>
+<tr><td><code>M13_big_payload</code></td><td>P2=114</td><td>114</td><td>1.71%</td></tr>
+<tr><td><code>M14_total_burn</code></td><td>P0=137 / P1=790</td><td>927</td><td>13.90%</td></tr>
+  </table>
+  <div class="note">被删掉 <b>5 条</b>规则（<code>M01_full_scan</code> / <code>M03_cartesian</code> /
+  <code>M04_tmp_disk</code> / <code>M05_filesort_disk</code> / <code>M11_buffer_miss</code>）——
+  判据列在慢日志表里<b>恒为 NULL</b>，永久空转。</div>
+  <div class="grid g2" style="margin-top:12px">
+    <div class="card">
+      <h3 style="margin-top:0">soar 静态产出</h3>
+      <table>
+        <tr><td>送分析</td><td>6531 条（闸门拦下 139 条 = 2.08%）</td></tr>
+        <tr><td>伪建议 <code>OK</code></td><td>974 条（14.60%）</td></tr>
+        <tr><td>伪建议 <code>ERR.000</code></td><td>457 条（6.85%）</td></tr>
+        <tr><td><b>命中真规则</b></td><td><b>5500 条（82.46%）</b></td></tr>
+        <tr><td>超时 / JSON 失败</td><td>22 / 16</td></tr>
+        <tr><td>单条 P50 / P90 / max</td><td>2.91 / 19.02 / 30.05 秒</td></tr>
+      </table>
+      <div class="note"><b>命中率 82.46% 与"本例命中率为 0"完全不矛盾</b> —— 那只是 1 条样本；
+      但 <code>ALI.001</code>（建议用 AS 声明别名）单条就占 <b>62.95%</b> 的 SQL，是纯风格噪音。</div>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">metric × soar 交叉表</h3>
+      <table>
+        <tr><td>两边都命中</td><td>5239 条（78.55%）</td></tr>
+        <tr><td><b>只有指标层命中</b></td><td><b>1133 条（16.99%）</b></td></tr>
+        <tr><td>只有 soar 命中</td><td>261 条（3.91%）</td></tr>
+        <tr><td>两边都没命中</td><td>37 条（0.55%）</td></tr>
+        <tr><td><b>并集覆盖率</b></td><td><b>99.45%</b></td></tr>
+      </table>
+      <div class="note">指标层独占的 <b>1133</b> 条里 P0 <b>383</b> 条 —— 这些是 soar 结构上根本看不到、
+      只有慢日志数据才能回答的问题。</div>
+    </div>
+  </div>
+  <div class="grid g2" style="margin-top:12px">
+    <div class="card">
+      <h3 style="margin-top:0">建议质量基线</h3>
+      <table>
+        <tr><td>平均每条 SQL 的建议条数</td><td><b>7.36 条</b>（P0 0.41 + P1 1.00 + P2 0.84 + soar 5.11）</td></tr>
+        <tr><td>一条建议都没有的 SQL</td><td>37 条（0.55%）</td></tr>
+        <tr><td>含 P0 建议的 SQL</td><td>2203 条（33.03%）</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Phase 0.5 修掉的六个设计稿错误</h3>
+      <div class="note">
+        <b>E7</b> 6 条规则的判据列在慢日志表里恒为 NULL ⇒ 永久零命中，删 5 条；<br>
+        <b>E8</b> M06 判据 <code>Lock_time_sum &gt; 0</code> 是噪声规则（命中 99.27%）⇒ 改用占比；<br>
+        <b>E9</b> 单阈值在批量场景是噪音 ⇒ 改分级阈值；<br>
+        <b>E10</b> L1 缺"文本结构特征层"（巨型 IN 列表 / 超长语句，soar 也处理不了）⇒ 新增；<br>
+        <b>E11</b> soar 调用缺长度闸门 ⇒ 加 30,000 字符闸门；<br>
+        <b>E12</b> "soar 静态命中率接近 0"是 1 条样本的印象 ⇒ 实测 <b>82.46%</b>，
+        但风格类规则占大头，必须按<b>规则码</b>做噪声治理。
+      </div>
+    </div>
   </div>
 </div>
 

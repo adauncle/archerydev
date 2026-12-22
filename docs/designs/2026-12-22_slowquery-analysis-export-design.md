@@ -136,8 +136,20 @@ pt-query-digest --review/--history  →  Archery 库
 L1 **不需要连任何数据库**（静态档），全部输入来自已经在 Archery 库里的两张慢日志表；
 online 档额外从目标实例的 `performance_schema` 取 digest 指标（§3.8.4）。
 
-- 文本输入：`SlowQuery.fingerprint`（pt-query-digest 归一化后的 SQL，字面量已被替换成 `?`）
-- 指标输入：`mysql_slow_query_review_history` 的聚合值 **+ `performance_schema.events_statements_summary_by_digest`**
+- **文本输入分两路，不能混用**（Phase 0.5 实测，重要）：
+  - **指标层 / 文本结构层**用 `SlowQuery.fingerprint`（pt-query-digest 归一化后的 SQL，字面量已被替换成 `?`）
+    —— 指纹足够做"语句长度 / IN 列表规模 / 子句形态"这类**与字面量无关**的统计；
+  - **soar 层（L2）必须用原始 `SlowQuery.sample`** ——
+    实测把 `fingerprint` 喂给 soar **一律返回 `ERR.000`**（`?` 占位符让 soar 自带的解析器直接失败），
+    **fingerprint 不是 soar 的输入**。
+- **指标输入**：`mysql_slow_query_review_history` 的聚合值
+  **+ `performance_schema.events_statements_summary_by_digest`（仅 `online` 档）**。
+- **聚合口径（Phase 0.5 修正）**：一条指纹可能出现在**多个 hostname / 多个库**下
+  （prod 实测：6,670 条指纹里 **439 条跨多个 hostname**、54 条跨多个库；
+  history 表按 `(checksum, hostname_max, db_max)` 分组有 **7,622 组**）。
+  ⇒ 指标必须**按 `checksum` 汇总**（SUM 列求和、MAX 列取最大），
+  **不能**按 `(checksum, host, db)` 分组后用 `checksum` 做 dict key ——
+  那会"后写覆盖先写"，把其余分组的指标丢掉（本项目第一版导出踩过这个坑）。
 
 ##### 3.2.1 L1 的定位：只做「指标驱动」，文本反模式交给 soar
 
@@ -165,51 +177,91 @@ online 档额外从目标实例的 `performance_schema` 取 digest 指标（§3.
 
 ##### 3.2.2 指标规则清单（L1 的全部内容）
 
-指标字段（`sql/models.py::SlowQueryHistory` 已有，全部现成）：
+> **⚠️ 前置：慢日志表只有 31 个指标列可用（Phase 0.5 全量核对，2026-12-22）**
+>
+> prod 的 `mysql_slow_query_review_history` 共 **102 列**，其中数值列 **94 个**；
+> 但**只有 32 个列有值**（`id` + `ts_cnt` + `Query_time_*` / `Lock_time_*` / `Rows_sent_*` /
+> `Rows_examined_*` / `Bytes_*` 各 6 个），
+> **另外 62 个数值列全表 109,857 行恒为 NULL**：
+> `Full_scan_*` / `Full_join_*` / `Tmp_table_*` / `Tmp_table_on_disk_*` / `Filesort_*` /
+> `Filesort_on_disk_*` / `QC_Hit_*` / `Rows_affected_*` / `Rows_read_*` / `Merge_passes_*` /
+> `InnoDB_IO_r_ops_*` / `InnoDB_IO_r_bytes_*` / `InnoDB_IO_r_wait_*` /
+> `InnoDB_rec_lock_wait_*` / `InnoDB_queue_wait_*` / `InnoDB_pages_distinct_*`。
+>
+> 根因：采集脚本是 `pt-query-digest`（`src/script/analysis_slow_query.sh`），
+> 而这批实例用的是 **native MySQL 慢日志**（不是 Percona 扩展格式）——
+> 慢日志里压根没有 `full_scan` / `tmp_disk_tables` / `InnoDB_*` 这些字段，
+> pt-query-digest 拿不到 ⇒ review/history 的对应列全 NULL。
+>
+> ⇒ **判据只能建在有值的 31 个指标列上。**
+> 依赖 NULL 列的规则不是"命中率偏低"，是**永远零命中**，必须删（见下表）。
 
-| 规则码 | 判据（指标 + 阈值） | 建议内容 | 级别 |
+**规则表（v3 口径 + 分级阈值；命中率为 prod 6,670 条真实指纹上的实测值，
+多档时按「命中该档**及以上**」的累计口径列示）**
+
+| 规则码 | 判据（指标 + 阈值） | 实测命中 | 建议内容 | 级别 | 来源 |
+|---|---|---|---|---|---|
+| M02_scan_amplify | `Rows_examined_sum / max(Rows_sent_sum,1)` > 1e6 / > 1e4 / > 100 | 13.24% / 41.80% / 62.01% | 扫描放大比 {ratio}：扫 {exam} 行只回 {sent} 行 | P0 / P1 / P2 | 指标层 |
+| M02b_zero_return | `Rows_sent_sum = 0` 且 `Rows_examined_sum / ts_cnt > 1000` | 5.22% | 平均每次扫描 {n} 行却一行未返回 | P1 | 指标层 |
+| M06_lock_wait | `Lock_time_sum / Query_time_sum` > 0.5 / > 0.1 | 1.17% / 5.28% | 锁等待占总耗时 {x}%（{lt}s / {qt}s） | P0 / P1 | 指标层 |
+| M07_row_lock | `Lock_time_pct_95` > 1.0s / > 0.5s | 2.14% / 2.38% | 锁等待 P95 {x}s，热点行/热点事务 | P1 / P2 | 指标层 |
+| M08_slow_avg | `Query_time_sum / ts_cnt` > 10 / > 3 / > 1 | 24.54% / 43.51% / 79.49% | 平均耗时 {x}s（执行 {n} 次） | P0 / P1 / P2 | 指标层 |
+| M09_p95_slow | `Query_time_pct_95` > 30 / > 10 | 22.50% / 35.49% | P95 耗时 {x}s，存在长尾 | P1 / P2 | 指标层 |
+| M10_heavy_freq | `ts_cnt` > 100,000 / > 10,000 | 2.16% / 5.40% | 执行 {n} 次，累计 {x} 秒 | P1 / P2 | 指标层 |
+| M14_total_burn | `Query_time_sum` > 86,400 / > 3,600 | 2.05% / 13.90% | 累计占用 {x} 万秒 | P0 / P1 | 指标层 |
+| M12_huge_in_list | `max_in_list` > 1,000 / > 100 | 2.19% / 3.78% | IN 列表约 {n} 个值（语句 {len} 字符） | P1 / P2 | 文本结构层 |
+| M12b_long_stmt | `sample_len` > 30,000 / > 10,000 | 2.08% / 10.37% | 语句长度 {n} 字符 | P1 / P2 | 文本结构层 |
+| M13_big_payload | `Bytes_sum / ts_cnt` > 100KB | 1.71% | 平均每次返回 {n} 字节 | P2 | 指标层 |
+
+**被删掉的规则（判据列在慢日志表里恒为 NULL ⇒ 永久空转）**
+
+| 原规则码 | 原判据 | 问题 | 替代路径 |
 |---|---|---|---|
-| M01_full_scan | 慢日志源：`full_scan_cnt > 0`；perf_schema 源：`SUM_ROWS_EXAMINED / max(COUNT_STAR,1) > 100`（平均扫行/次） | 发生全表扫描，没有可用索引；建议按 WHERE 条件建索引 | P0 |
-| M02_scan_amplify | `Rows_examined_sum / max(Rows_sent_sum,1) > 100` | 扫描放大比 {ratio}，索引选择性差；建议用覆盖索引或调整索引列顺序 | P0 |
-| M03_cartesian | `full_join_cnt > 0` | 出现笛卡尔积，关联条件缺失 | P0 |
-| M04_tmp_disk | `Tmp_table_on_disk_cnt > 0` | GROUP BY / DISTINCT 落磁盘；建议加过滤条件或调整分组索引 | P0 |
-| M05_filesort_disk | `Filesort_on_disk_cnt > 0` | ORDER BY 落磁盘；建议让排序走索引 | P0 |
-| M06_lock_wait | `Lock_time_sum > 0` | 锁等待 {lock}s；热点行/热点事务，改索引或错峰 | P0 |
-| M07_row_lock | `InnoDB_rec_lock_wait_max > 0` | InnoDB 行锁等待 {x}s；写热点，考虑分片或调事务粒度 | P1 |
-| M08_slow_avg | `Query_time_sum / ts_cnt > 1.0` | 平均耗时 {avg}s，已是慢 SQL | P0 |
-| M09_p95_slow | `Query_time_pct_95 > 5.0` | P95 耗时 {p95}s，存在长尾 | P1 |
-| M10_heavy_freq | `ts_cnt > 1000` 且 `Query_time_sum > 60` | 高频且高总耗时，累计占用 {total}s，优先优化 | P1 |
-| M11_buffer_miss | `InnoDB_pages_distinct_max` > 目标实例 `innodb_buffer_pool_size / innodb_page_size` | 工作集超出缓冲池，读放大严重 | P2 |
+| M01_full_scan | `Full_scan_cnt > 0` | 该列全 NULL | 改由 **M02 扫描放大** + `online` 档的 `EXPLAIN`（`type=ALL`）判定 |
+| M03_cartesian | `Full_join_cnt > 0` | 该列全 NULL | 改由 **M02**（`Rows_examined` 远大于 `Rows_sent`）+ `online` 档 EXPLAIN 判定 |
+| M04_tmp_disk | `Tmp_table_on_disk_cnt > 0` | 该列全 NULL | 只能由 `online` 档的 `EXPLAIN`（`Using temporary`）或 perf_schema 判定 |
+| M05_filesort_disk | `Filesort_on_disk_cnt > 0` | 该列全 NULL | 只能由 `online` 档的 `EXPLAIN`（`Using filesort`）判定 |
+| M11_buffer_miss | `InnoDB_pages_distinct_max` vs 缓冲池页数 | 该列全 NULL | 保持 **`online` 档专属**（Phase 0 已定；本阶段确认列本身也没数据） |
 
-> **⚠️ M11 的判据修正（Phase 0 实测，重要）**：
-> v7 设计稿把分母写成了 `InnoDB_buffer_pool_pages` —— **这个字段在慢日志表里根本不存在**
-> （`mysql_slow_query_review_history` 共 105 列，已逐列核对；与 buffer pool 相关的只有
-> `InnoDB_pages_distinct_*` 四个聚合列）。
-> ⇒ **分母只能从目标实例现场取**（`@@innodb_buffer_pool_size / @@innodb_page_size`），
-> 即 **M11 是 `online` 档专属规则**；`static` 档拿不到分母 ⇒ **不判定**，不能瞎猜阈值。
-> 报告里要写明"该规则需要连接实例，未在本次分析中判定"，而不是默默跳过。
+> **⚠️ M06 的判据修正（Phase 0.5 实测，重要）**：
+> 原判据是 `Lock_time_sum > 0` —— 实测**命中 99.27%**（6,621 / 6,670）。
+> 原因是 MySQL 慢日志的 `Lock_time` 只要发生过任何锁（含无竞争的行锁读）就 > 0，
+> 这个判据等于"凡慢查必有锁等待" ⇒ **噪声规则**，报告里每条都会挂一句无意义的"锁等待 0.0001s"。
+> ⇒ 改用**锁等待占总耗时的比例** `Lock_time_sum / Query_time_sum`（阈值 0.5 / 0.1）
+> ⇒ 实测命中 **1.17% / 5.28%**，且每一条都真的指向"时间花在等锁上"。
+
+> **⚠️ 为什么改成"分级阈值"而不是一个阈值（Phase 0.5 实测）**：
+> 慢日志里的 SQL **天然就是慢的**（`avg_qtime` 的中位数已经是 **2.40s**），
+> 所以"平均耗时 > 1s"这类判据**天然命中 79.49%** —— 它不是错规则，但对**批量/汇总**场景是噪音。
+> ⇒ **同一条规则按量级分级**：`P0`（量级明确异常）/ `P1`（值得看）/ `P2`（记录，不进整改单）。
+> 分级后 `P0` 档的命中率回落到 **2.05% ~ 24.54%**，可用于 TOP N 排序与整改单优先级。
 
 > 每条规则的输出是**结构化 Suggestion**（见 §3.7.1），`evidence` 里带上实际数值
 > （如 `{"scan_ratio": 8412, "rows_examined_sum": 1203456, "rows_sent_sum": 143}`），
 > 这样报告里能给出"扫描了 120 万行只返回 143 行"这种**具体数字**，而不是空泛的"建议加索引"。
 
-> **⚠️ M01 的判据修正（2026-12-22 实测，重要）**：
-> `SUM_NO_INDEX_USED` **不能**单独作为"全表扫描"的判据 —— prod 实测存在
-> 「平均扫行/次 31,896（明显全表扫描）但 `SUM_NO_INDEX_USED = 0`」的 digest，
-> 也存在「次数 9,275,563、`SUM_NO_INDEX_USED = 9,275,563`（全部命中）」的 digest。
-> ⇒ MySQL 只在**表上有可用索引但优化器没用上**时才稳定计数；
-> **表上压根没有可用索引**的场景可能不计数。
-> ⇒ **M01 的判据改为 `SUM_ROWS_EXAMINED / max(COUNT_STAR,1)`（平均扫行/次）**，
-> `SUM_NO_INDEX_USED` / `SUM_NO_GOOD_INDEX_USED` 只作**佐证**（写进 `evidence`，不参与判定）。
-> 详见 §3.8.4 与 §3.8.6。
+##### 3.2.3 L1 的第二类：文本结构特征层（soar 看不见的那一类）
 
-建议等级：
+> **为什么要单独一层（Phase 0.5 实测）**：
+> prod 上有 **139 条指纹的语句长度 > 30,000 字符**（最长 **15,488,852** 字符），
+> 另有 **146 条指纹的 `IN` 列表超过 1,000 个值**（最大 **650,976** 个）。
+> 这类 SQL：
+> 1. **soar 解析不了或慢到不能用** —— 15MB 那条用 `-query=` 传不进命令行（超 `MAX_ARG_STRLEN` 128KB），
+>    换 stdin 传 **90 秒仍未结束**（122% CPU）；实测 10,339 字符的一条就要 **8.60s**；
+> 2. **指纹形态本身就是病态信号** —— 22 万个 ID 拼进一条 `IN` 是**应用层批量查询反模式**，
+>    任何静态规则引擎都只会说"这条 SQL 很长"，说不出"你该分批"。
+>
+> ⇒ 这一层**不依赖 soar、不连库**，纯文本特征，**秒级**完成，且是 soar 结构上无法覆盖的部分。
 
-| 等级 | 判据 |
-|---|---|
-| **P0** | 全表扫描 / 笛卡尔积 / 临时表落盘 / filesort 落盘 / 平均耗时 > 1s / 扫描放大比 > 1000 / 行锁等待 |
-| **P1** | 明确反模式命中（R01~R09） |
-| **P2** | 风格类 / 疑似项 |
+| 特征 | 提取方式 | 实测分布 |
+|---|---|---|
+| `sample_len` | `len(sample)` | P50=1,128 / P90=10,282 / P99=212,299 / max=15,488,852 |
+| `max_in_list` | 正则 `in\s*\(([^()]*)\)` 取逗号数最多的块 | P50=0 / P90=25 / P99=5,940 / max=650,976 |
+| `comma_cnt` | `sample.count(",")` | 备用的粗粒度特征 |
+
+**这一层同时是 L2 的前置闸门**：`sample_len > 30,000` 的指纹**根本不送 soar**
+（否则每条都要白等 30s 超时；Phase 0.5 实测 139 条被闸门拦下，占 2.08%），
+改由 M12b 直接给出"语句超长，建议拆分"的建议 —— **报告里不能出现"没分析出结果"这种空洞结论**。
 
 ### 3.3 L2 / L3 soar 与 SqlTuning
 
@@ -217,9 +269,23 @@ online 档额外从目标实例的 `performance_schema` 取 digest 指标（§3.
 
 | 能力 | 复用点 | 参数 |
 |---|---|---|
-| soar 静态 | `sql/plugins/soar.py::Soar` + `generate_args2cmd` | `report-type=markdown`、`query`，**不带** `online-dsn` |
+| soar 静态 | `sql/plugins/soar.py::Soar` + `generate_args2cmd` | `report-type=json`、`query`，**不带** `online-dsn`；**输入必须是原始 `sample`，不能是 `fingerprint`** |
 | soar 在线 | `sql/sql_optimize.py::optimize_soar` 的现成参数组 | `online-dsn` / `test-dsn` / `allow-online-as-test=false` / `report-type=markdown` |
 | SqlTuning | `sql/sql_tuning.py::SqlTuning` | `sqlplan()` / `optimizer_switch()` / `object_statistics()` |
+
+**L2 的硬约束（Phase 0.5 实测，2026-12-22）**：
+
+1. **长度闸门 ≤ 30,000 字符**：超过就不送 soar，改由 §3.2.3 的 M12b 直接给建议。
+   实测依据：soar 对超长 SQL 的解析是**病态级慢** —— 6 字符 0.05s / 413 字符 0.47s /
+   1,141 字符 1.47s / 3,072 字符 1.86s / **10,339 字符 8.60s**；
+   而 prod 上最长的那条 **15,488,852 字符**，用 `-query=` 传直接 `OSError: [Errno 7] Argument list too long`
+   （超 `MAX_ARG_STRLEN` 128KB），换 stdin 传 **90 秒仍未结束**（122% CPU）。
+   prod 实测有 **139 条（2.08%）** 超 30,000 字符 —— 没有闸门的话，它们每条都要白等一个 30s 超时。
+2. **子进程超时 30s**：单条 soar 调用硬超时，超时记 `timeout` 并按 §3.7.3 的降级口径处理。
+3. **输入只能是原始 `sample`**：`fingerprint` 的 `?` 占位符会让 soar 自带解析器直接失败
+   ⇒ **一律返回 `ERR.000`**（Phase 0.5 已逐条验证）。fingerprint 只给指标层/文本结构层用。
+4. **`report-type=json`**：输出是 `{md5: {RULE: {...}}}`，直接 `json.loads` 即可，
+   **不需要解析 markdown**（markdown 还要额外处理 `★` 评分与 `## MySQL execute failed` 这类噪声块）。
 
 **L3 的硬约束**（默认档位就是它 —— 在线 EXPLAIN 一定会打在生产实例上）：
 
@@ -448,7 +514,7 @@ soar 的 `--allow-online-as-test` 开关一旦打开，soar 会**把线上库当
 
 ```python
 {
-  "rule_code": "COL.001",          # 归一化规则码（soar 用自己的码，L1 用 M01~M11）
+  "rule_code": "COL.001",          # 归一化规则码（soar 用自己的码，L1 用 M02~M14）
   "source": "soar_static",         # metric_rule | soar_static | soar_online | explain_digest
   "evidence_level": "inferred",     # measured | inferred  ★ 见下方"证据等级"
   "severity": "P0",                # 我们自己的等级（由 source 的原始级别映射而来）
@@ -651,8 +717,10 @@ for md5, rules in data.items():
 ```
 
 ⇒ **三个可用的产出**：
-1. `type = ALL` + `☠️` → 全表扫描 → 与 L1 的 M01 互相印证；
-2. `Extra` 里的 `Using filesort` / `Using temporary` / `Using where` → 分别对应 M05 / M04；
+1. `type = ALL` + `☠️` → 全表扫描 —— **`static` 档判不了这件事**（慢日志表的 `Full_scan_cnt` 恒 NULL，
+   M01 已删），**只有 `online` 档的 EXPLAIN 能给这个结论**；
+2. `Extra` 里的 `Using filesort` / `Using temporary` → 同样只有 `online` 档能判
+   （M04 / M05 已删，`Tmp_table_on_disk_cnt` / `Filesort_on_disk_cnt` 恒 NULL）；
 3. `scalability` 列（`☠️ O(n)`）→ 可扩展性评级，可直接进报告。
 
 > **为什么用它而不是自己解析 EXPLAIN**：soar 已经把 EXPLAIN 的每一列都翻译成了人话，
@@ -730,7 +798,7 @@ L1 指标规则的等级由规则自己定义（§3.2.2），不走这个映射�
 
 **去重键**：`(severity_bucket, source_group, subject_key)`，
 其中 `subject_key` 取规则码本身（soar 规则码唯一），或 L1 规则码。
-**同一问题被两个来源同时报出时**（例如 L1 的 M01 全表扫描 vs soar 的 `CLA.001`）：
+**同一问题被两个来源同时报出时**（例如 L1 的 M02 扫描放大 vs soar 的 `CLA.001`）：
 
 | 情形 | 处理 |
 |---|---|
@@ -778,6 +846,57 @@ L1 指标规则的等级由规则自己定义（§3.2.2），不走这个映射�
 > 例：`WHERE user_id = '123'` **未命中** `ARG.003`（隐式类型转换）——
 > 静态模式不知道 `user_id` 是字符串还是数字，无从判定类型转换。
 > ⇒ **"soar 没报"≠"没问题"**，必须靠 L1/L3 补齐表结构相关的判定（§3.7.3 能力边界表）。
+
+> **另一类实测发现：soar 静态会「静默不触发」**（不是误报，是该报没报）。
+> 例：`WHERE user_id = '123'` **未命中** `ARG.003`（隐式类型转换）——
+> 静态模式不知道 `user_id` 是字符串还是数字，无从判定类型转换。
+> ⇒ **"soar 没报"≠"没问题"**，必须靠 L1/L3 补齐表结构相关的判定（§3.7.3 能力边界表）。
+
+##### ⚠️ E12：soar 静态在真实数据上的命中率是 **82.46%**，但**大部分是风格噪音**（Phase 0.5 实测）
+
+> §3.8.6 那条"本例命中率为 0"是**1 条样本**的印象。
+> Phase 0.5 用 prod **6,670 条真实指纹**跑完 soar 静态（`-report-type=json`、原始 `sample`、
+> 30,000 字符闸门、30s 超时、16 并行），结论完全反过来：
+
+| 项 | 值 |
+|---|---|
+| 命中真规则的 SQL | **5,500 条（82.46%）** |
+| 伪建议 `Item=="OK"` | 974 条（14.60%） |
+| 第二类伪建议 `Item=="ERR.000"`（soar 解析不了） | 457 条（6.85%） |
+| 超时 / JSON 解析失败 | 22 / 16 |
+| 单条耗时 P50 / P90 / max | 2.91 / 19.02 / 30.05 秒 |
+
+**⇒ 命中率高 ≠ 有价值。** 各规则码命中 SQL 数（Top 8）：
+
+| 规则码 | 命中 SQL 数 | 占比 | 性质 |
+|---|---|---|---|
+| `ALI.001` | 4,199 | **62.95%** | **纯风格**（建议用 `AS` 声明别名），无害但不是缺陷 |
+| `CLA.001` | 2,257 | 33.84% | 已知误报（`NOT IN` 子查询） |
+| `SUB.001` | 2,088 | 31.30% | 子查询相关 |
+| `FUN.005` | 1,865 | 27.96% | 函数相关 |
+| `ALI.003` | 1,758 | 26.36% | 别名/风格类 |
+| `JOI.005` | 1,721 | 25.80% | JOIN 相关 |
+| `SUB.006` | 1,654 | 24.80% | 子查询相关 |
+| `ARG.006` | 1,565 | 23.46% | 参数/字面量相关 |
+
+**实测噪音细分**：
+命中集里**只有风格类规则**（`ALI.001`/`ALI.003`）的 SQL 有 **224 条（3.36%）**；
+命中集里**只有已知误报规则**（`CLA.001`/`FUN.001`/`ALI.001`）的有 **330 条（4.95%）**；
+剔除已知误报规则后仍命中 **5,170 条（77.51%）**，
+**每条 SQL 的 soar 建议数从平均 5.11 条降到 4.02 条**。
+
+⇒ **在已知误报清单之外，必须再加两条治理**（第 6、7 条）：
+
+6. **高频低价值规则降级**：规则码命中 SQL 数超过 **20%** 的，一律降为 `inferred` + **不进"待整改项"**，
+   只在报告附录里列"风格类提示"。按实测，首批降级清单为
+   `ALI.001` / `CLA.001` / `SUB.001` / `FUN.005` / `ALI.003` / `JOI.005` / `SUB.006` / `ARG.006` / `COL.001` / `CLA.012`。
+7. **每条 SQL 的建议数上限**：报告里**每条 SQL 最多输出 5 条建议**
+   （按 `P0 → P1 → P2` 排序后截断，其余折叠成「另有 N 条同类提示」）——
+   实测建议条数最长拖到 **23 条**，不设上限的话报告会被长尾淹没。
+
+> 这两条是**代码层的硬约束**，Phase 1 必须写单元测试断言：
+> ① 降级清单里的规则码产出的建议不得出现在"待整改项"；
+> ② 单条 SQL 的建议数不得超过 5。
 
 #### 3.7.9 报告渲染（`report_md` 怎么生成）
 
@@ -1095,7 +1214,7 @@ ALTER TABLE agency_commission ADD INDEX idx_serial_no (serial_no);
 | `digests_size=10000` 会**滚动淘汰**旧 digest | 分析时**当场取快照**落库（和慢日志指标一样冻结），不做事后重算 |
 | `SUM_TIMER_WAIT` 是皮秒 | 统一换算成秒再展示 |
 | 需要 `SELECT` 权限读 perf_schema | prod 的 Archery 账号已有（实测能查） |
-| **`SUM_NO_INDEX_USED` 会漏报全表扫描** | M01 改用 `SUM_ROWS_EXAMINED / COUNT_STAR`（平均扫行/次）判定，`SUM_NO_INDEX_USED` 只作佐证（§3.2.2、§3.8.6） |
+| **`SUM_NO_INDEX_USED` 会漏报全表扫描** | `static` 档已无 `Full_scan_cnt` 可用（M01 已删，见 §3.2.2）；`online` 档用 `SUM_ROWS_EXAMINED / COUNT_STAR`（平均扫行/次）判定，`SUM_NO_INDEX_USED` 只作佐证（§3.2.2、§3.8.6） |
 | **平台自身的采集查询会挤占 digest 槽位** | prod 实测：Archery 自己的 `SELECT … FROM performance_schema.events_statements_summary_by_digest` 累计跑了 **9,275,563 次** / **21,346,241,015 次** ⇒ 10,000 条上限很快被轮换掉，**必须当场取快照**（见上一行） |
 
 **⇒ 双源设计**：
@@ -1182,7 +1301,7 @@ json（解析器实际吃到的）：
 
 | 层 | 规则 | 级别 | 建议 |
 |---|---|---|---|
-| L1 | M01 全表扫描 | P0 | 平均扫行/次 ≈ 表行数（EXPLAIN `rows=67,473`），无索引可用；建议按 WHERE 条件建索引 |
+| L3 | 全表扫描（`type=ALL`） | P0 | 平均扫行/次 ≈ 表行数（EXPLAIN `rows=67,473`），无索引可用；建议按 WHERE 条件建索引 |
 | L1 | M02 扫描放大 | P0 | 扫 67,473 行只返 1 行，放大比 ≈ **67,000** |
 | L1 | 缺索引（信息补位） | P0 | 建议 `ALTER TABLE agency_commission ADD INDEX idx_serial_no (serial_no)`；`serial_no` 去重率 99.4%、最高频值仅 2 行 ⇒ 单列索引即可，收益极大 |
 | L3 | `type=ALL` + `☠️ O(n)` | P0 | 最坏情况，从头到尾全表扫描 |
@@ -1194,8 +1313,10 @@ json（解析器实际吃到的）：
 1. **soar 静态单独用在真实慢 SQL 上，本例命中率为 0** —— 它只查文本反模式，看不到索引与列数。
    ⇒ L2 **不能**单独作为"建议引擎"对外承诺，必须与 L1（指标）+ L3（执行计划）联合；
    对外的话术是"soar 静态 + 平台指标 + 执行计划解读"三层。
-   ⇒ **样本量说明**：这是 1 条样本的结论，不足以断言"命中率恒为 0"——
-   Phase 0.5 需用 prod 6,671 条真实 fingerprint 统计 L2 的实际命中率（已在 Phase 0.5 范围内）。
+   ⇒ **样本量说明（Phase 0.5 已补齐）**：这是 1 条样本的结论，不足以断言"命中率恒为 0"。
+   **Phase 0.5 用 prod 6,670 条真实指纹跑完全量后，实际命中率是 82.46%（5,500 / 6,670）** ——
+   与单样本印象完全相反。但 `ALI.001`（建议用 `AS` 声明别名）一条就命中 **62.95%** 的 SQL，
+   是**纯风格噪音** ⇒ **命中率高不等于有价值**，必须按规则码做降级治理（§3.7.8 E12）。
 2. **soar 的 `OK` 是伪建议**（`Item=="OK"` / `Severity=="L0"`）—— 解析器必须**显式丢弃**，
    否则健康 SQL 会被映射成 P0（§3.7.3 已有该要求，这里再确证一次）。
 3. **soar 静态的价值在 125 条启发式规则**（`COL.*` / `ARG.*` / `KEY.*` / `JOI.*` 等）——
@@ -1635,7 +1756,7 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 |---|---|---|
 | soar 二进制 | 从 prod 拷同版本（`/opt/archery/bin/soar`），md5 `41c698831dfd6b842d34b2a3824cdfad` | ✅ dev 版本 `0.11.0-16-gc12ae96`，与 prod **逐字节一致** |
 | sqladvisor | 从 prod 拷 + 补依赖 `libsqlparser-debug.so`（拷到 `/usr/local/sqlparser/lib/` + `ldconfig`） | ✅ 可执行（`errmsg.sys` 缺失的 ERROR 与 prod 一致，无害） |
-| 两张慢日志表 | 用 prod 的 `SHOW CREATE TABLE` 导出 DDL，在 dev 的 `archery_prod` 库建表 | ✅ `mysql_slow_query_review` 11 列 / `_review_history` 105 列，结构与 prod 一致 |
+| 两张慢日志表 | 用 prod 的 `SHOW CREATE TABLE` 导出 DDL，在 dev 的 `archery_prod` 库建表 | ✅ `mysql_slow_query_review` 9 列 / `_review_history` 102 列，结构与 prod 一致 |
 | 样例数据 | 14 条，覆盖 M01~M11 每条规则 + soar 各类命中 + `ERR.000` + 健康基线 | ✅ 两表各 14 行；`hostname_max = 172.20.2.134:3306`（与设计稿 G4 的实例一致性校验口径对齐） |
 | demo 表 | `sqdemo` 库：`t_order` / `t_user` / `t_big_table` | ✅ 给 Phase 2 的 EXPLAIN 用（可直接执行） |
 | `sys_config` | `soar` / `sqladvisor` / `soar_test_dsn` | ✅ 全部指向 dev 本机 |
@@ -1650,11 +1771,15 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 | soar 静态对 14 条样例的输出分布 | `OK`（伪建议）**5** 条 / `ERR.000`（解析不了）**1** 条 / 真实规则命中 **14** 条，涉及 12 个规则码 |
 | 健康基线样例 | ✅ 未命中任何指标规则、soar 返回 `OK` ⇒ 正好用来验证报告里「**未发现可自动判定的问题**」的正确表达 |
 
+> **⚠️ 本节记录的是 Phase 0 当时的规则集（M01~M11）。**
+> **Phase 0.5 已修订规则集**（删 5 条、改 2 条判据、新增分级阈值与文本结构层）——
+> 以 §3.2.2 的规则表为准，本节保留为历史记录。
+
 **⇒ Phase 0 顺带修掉的三个设计稿错误**（详见 §3.2.2 / §3.7.3 / §3.7.8）：
 
 | # | 错误 | 修法 |
 |---|---|---|
-| **E4** | `M11_buffer_miss` 判据里的 `InnoDB_buffer_pool_pages` **在慢日志表里不存在**（105 列已逐列核对） | 分母改为从目标实例现场取（`@@innodb_buffer_pool_size / @@innodb_page_size`）⇒ **M11 变成 `online` 档专属规则**，`static` 档不判定 |
+| **E4** | `M11_buffer_miss` 判据里的 `InnoDB_buffer_pool_pages` **在慢日志表里不存在**（102 列已逐列核对） | 分母改为从目标实例现场取（`@@innodb_buffer_pool_size / @@innodb_page_size`）⇒ **M11 变成 `online` 档专属规则**，`static` 档不判定 |
 | **E5** | 解析器只过滤了 `Item=="OK"`，漏了 `ERR.000` | 过滤条件改为 `Item in ("OK", "ERR.000")`；报告新增「soar 静态层未能解析该 SQL」的表达 |
 | **E6** | 误报治理只列了 `CLA.001` 一条 | 增至 5 条治理，并给出**已知误报规则清单**（`CLA.001` / `FUN.001` / `ALI.001`）供代码层写断言 |
 
@@ -1665,7 +1790,7 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 > 产出阈值与基线数字后，Phase 1 再按结论实现正式规则文件 —— **不动产品代码就能先拿到阈值**。
 
 - 拿 prod 的 6,671 条真实 `fingerprint` + 聚合指标，做一次**只读**统计（不连任何实例，只跑纯函数）：
-  - **M01~M11 每条指标规则的命中率**（命中条数 / 占比 / 样例）→ 阈值定得太松还是太紧，一眼看出来；
+  - **每条指标规则的命中率**（命中条数 / 占比 / 样例）→ 阈值定得太松还是太紧，一眼看出来；
   - 对**同一个 SQL** 跑一次 `soar -report-type=json`，看它报了几条规则、我们报了几条 →
     得到「soar 覆盖 vs 指标补充」的**并集覆盖率**，量化"指标规则到底补了 soar 多少"；
   - **同时统计 L2 的实际命中率**（§3.8.6 结论 ① 的样本量补齐）+ **伪建议 `Item=="OK"` 的出现频率**
@@ -1675,10 +1800,96 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 验收：每条指标规则要么有命中样例，要么有明确的调参/删除结论；
 **指标规则的命中率不能低于 1%**（否则是空转规则，要么改判据要么删）。
 
+##### Phase 0.5 完成记录（2026-12-22，134 dev 实跑，prod 只读数据）
+
+> **数据来源**：prod 只读导出 6,670 条真实指纹（`sample` 截断 32K + 聚合指标 + 文本结构特征）
+> ⇒ scp 到 134 dev ⇒ dev 上跑纯函数统计 + soar 静态（16 并行）。
+> **prod 只跑了 SELECT；prod 的 `/tmp` 临时文件用完即删。**
+
+**一、指标规则命中（v3 聚合口径：按 `checksum` 汇总全部 host/db 行）**
+
+| 规则码 | 分级命中 | 命中条数 | 命中率 |
+|---|---|---|---|
+| `M02_scan_amplify` | P0=883 / P1=1905 / P2=1348 | 4,136 | 62.01% |
+| `M02b_zero_return` | P1=348 | 348 | 5.22% |
+| `M06_lock_wait` | P0=78 / P1=274 | 352 | 5.28% |
+| `M07_row_lock` | P1=143 / P2=16 | 159 | 2.38% |
+| `M08_slow_avg` | P0=1637 / P1=1265 / P2=2400 | 5,302 | 79.49% |
+| `M09_p95_slow` | P1=1501 / P2=866 | 2,367 | 35.49% |
+| `M10_heavy_freq` | P1=144 / P2=216 | 360 | 5.40% |
+| `M12_huge_in_list` | P1=146 / P2=106 | 252 | 3.78% |
+| `M12b_long_stmt` | P1=139 / P2=553 | 692 | 10.37% |
+| `M13_big_payload` | P2=114 | 114 | 1.71% |
+| `M14_total_burn` | P0=137 / P1=790 | 927 | 13.90% |
+
+**被删掉的规则**（判据列在慢日志表里恒为 NULL ⇒ 永久空转）：
+
+| 被删规则码 | 原判据列 |
+|---|---|
+| `M01_full_scan` | `Full_scan_cnt` |
+| `M03_cartesian` | `Full_join_cnt` |
+| `M04_tmp_disk` | `Tmp_table_on_disk_cnt` |
+| `M05_filesort_disk` | `Filesort_on_disk_cnt` |
+| `M11_buffer_miss` | `InnoDB_pages_distinct_max` |
+
+**二、soar 静态产出（全量 6531 条送分析，长度闸门拦下 139 条 = 2.08%）**
+
+| 项 | 值 |
+|---|---|
+| 伪建议 `Item=="OK"` | 974 条（14.60%） |
+| 第二类伪建议 `Item=="ERR.000"` | 457 条（6.85%） |
+| **命中真规则的 SQL** | **5500 条（82.46%）** |
+| 超时 / JSON 解析失败 | 22 / 16 |
+| 单条耗时 P50 / P90 / max | 2.91 / 19.02 / 30.05 秒 |
+| 墙钟耗时 | 2343.2 秒（16 并行） |
+
+**三、metric × soar 交叉表（并集覆盖率）**
+
+| 交叉项 | 条数 | 占比 |
+|---|---|---|
+| 两边都命中 | 5239 | 78.55% |
+| **只有指标层命中（soar 看不到）** | **1133** | **16.99%** |
+| 只有 soar 命中 | 261 | 3.91% |
+| 两边都没命中 | 37 | 0.55% |
+| **并集覆盖率** | — | **99.45%** |
+
+> 指标层独占贡献的 1133 条里，P0 级 383 条、P1 级 496 条、P2 级 254 条 ——
+> **这批是 soar 结构上根本看不到、只有慢日志数据才能回答的问题**（扫描放大、锁等待占比、累计占用、巨型 IN 列表）。
+
+**四、建议质量基线**
+
+| 项 | 值 |
+|---|---|
+| 平均每条 SQL 的建议条数 | 7.36 条（P0 0.41 + P1 1.00 + P2 0.84 + soar 5.11） |
+| 一条建议都没有的 SQL | 37 条（0.55%） |
+| 含 P0 建议的 SQL | 2203 条（33.03%） |
+
+**五、Phase 0.5 修掉的设计稿错误（新增 E7~E12）**
+
+| # | 错误 | 修法 | 落点 |
+|---|---|---|---|
+| **E7** | 6 条规则（M01/M03/M04/M05/M07/M11）的判据列在慢日志表里**恒为 NULL** ⇒ 永久零命中 | 删掉 5 条（M07 改用 `Lock_time_pct_95`），判断改由 M02 + `online` 档 EXPLAIN 承担 | §3.2.2 |
+| **E8** | M06 判据 `Lock_time_sum > 0` 是**噪声规则**（命中 99.27%） | 改用 `Lock_time_sum / Query_time_sum`，阈值 0.5 / 0.1 | §3.2.2 |
+| **E9** | 单阈值写法在批量场景是噪音（"平均耗时 > 1s" 命中 79.49%） | 改为**分级阈值**，P0 档命中率回落到 2.05%~24.54% | §3.2.2 |
+| **E10** | L1 只有指标层，**处理不了巨型 IN 列表 / 超长语句**（soar 也处理不了） | 新增**文本结构特征层**（M12 / M12b / M13），纯文本、不连库 | §3.2.3 |
+| **E11** | soar 调用**没有长度闸门**（超长 SQL 每条白等 30s 超时） | 加 **30,000 字符闸门**，超限走 M12b | §3.3 |
+| **E12** | "soar 静态命中率接近 0"是**1 条样本**的印象 | 全量实测 **82.46%**（5,500 / 6,670）；但 `ALI.001` 单条就占 **62.95%** 的 SQL（纯风格噪音），平均每条 SQL 拿到 **5.11 条** soar 建议（指标层只有 2.25 条） | 治理清单 5 条 → **7 条**：新增「高频低价值规则降级」与「每条 SQL 建议数上限 5 条」 | §3.7.8 |
+
+**六、Phase 0.5 顺带确认的四件事**
+
+| # | 结论 | 依据 |
+|---|---|---|
+| ① | **聚合必须按 `checksum` 汇总** | 6,670 条指纹里 **439 条跨多个 hostname**、54 条跨多个库；按 `(checksum,host,db)` 分组有 **7,622 组** —— 用 checksum 做 dict key 会"后写覆盖先写"丢指标 |
+| ② | **`fingerprint` 不能喂 soar** | 实测一律返回 `ERR.000`（`?` 占位符让 soar 自带解析器失败）⇒ soar 只能用原始 `sample` |
+| ③ | **慢日志里的 SQL 天然就是慢的** | 平均耗时中位数 **2.40s**、P95 中位数 **4.08s** ⇒ "慢"本身不是信号，**量级才是** |
+| ④ | **soar 静态"命中率高"不等于"有价值"** | 命中真规则 **82.46%**，但 `ALI.001`（建议用 `AS` 声明别名）单条命中 **62.95%** 的 SQL；剔除已知误报规则后平均建议从 **5.11 条**降到 **4.02 条** |
+
 ### Phase 1 —— L1 指标引擎 + L2 soar 静态 + 建议/报告机制 + 单条分析
 
 - 建 app + 两张表 + 迁移；
-- `metrics_rules.py`（M01~M11 纯函数）+ `engine.py` + `collector.py`；
+- `metrics_rules.py`（M02~M14 纯函数 + 文本结构特征层 M12/M12b）+ `engine.py` + `collector.py`；
+- **规则集按 Phase 0.5 实测结论落地**（§3.2.2）：只用慢日志表里**有值**的 31 个指标列，
+  阈值**分级**（P0/P1/P2）而不是单阈值；
 - **`soar_parser.py`**：读 `soar -report-type=json` 的 stdout → `json.loads` → 展平成 Suggestion（§3.7.3）；
 - **`reporter.py`**：纯函数，输入 (元数据 + List[Suggestion] + 执行计划 + 指标) → `report_md`（§3.7.9）；
 - 端点：`start_single` / `item/<id>`；

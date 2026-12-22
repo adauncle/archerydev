@@ -14,7 +14,7 @@
 |---|---|---|
 | soar 二进制 | 从 prod 拷同版本（`/opt/archery/bin/soar`，md5 `41c698831dfd6b842d34b2a3824cdfad`） | ✅ dev 版本 `0.11.0-16-gc12ae96`，与 prod **逐字节一致** |
 | sqladvisor | 从 prod 拷 + 补依赖 `libsqlparser-debug.so`（`/usr/local/sqlparser/lib/` + `ldconfig`） | ✅ 可执行（`errmsg.sys` 缺失的 ERROR 与 prod 一致，无害） |
-| 两张慢日志表 | 用 prod 的 `SHOW CREATE TABLE` 导出 DDL，在 dev 的 `archery_prod` 库建表 | ✅ `mysql_slow_query_review` 11 列 / `mysql_slow_query_review_history` 105 列，结构与 prod 一致 |
+| 两张慢日志表 | 用 prod 的 `SHOW CREATE TABLE` 导出 DDL，在 dev 的 `archery_prod` 库建表 | ✅ `mysql_slow_query_review` 9 列 / `mysql_slow_query_review_history` 102 列，结构与 prod 一致 |
 | 样例数据 | 14 条，覆盖 M01~M11 每条规则 + soar 各类命中 + `ERR.000` + 健康基线 | ✅ 两表各 14 行；`hostname_max = 172.20.2.134:3306`（对齐设计稿 G4 的实例一致性校验口径） |
 | demo 表 | `sqdemo` 库：`t_order` / `t_user` / `t_big_table` | ✅ 给 Phase 2 的 EXPLAIN 用（可直接执行） |
 | `sys_config` | `soar` / `sqladvisor` / `soar_test_dsn` | ✅ 全部指向 dev 本机 |
@@ -44,7 +44,7 @@
 
 | # | 错误 | 修法 | 落点 |
 |---|---|---|---|
-| **E4** | `M11_buffer_miss` 的判据写的是 `InnoDB_pages_distinct_max` 远大于 `InnoDB_buffer_pool_pages` —— **该字段在慢日志表里根本不存在**（105 列逐列核对过，与 buffer pool 相关的只有 `InnoDB_pages_distinct_*` 四个聚合列） | 分母改为从目标实例现场取（`@@innodb_buffer_pool_size / @@innodb_page_size`）⇒ **M11 变成 `online` 档专属规则**，`static` 档不判定；报告要写明"该规则需要连接实例，未在本次分析中判定" | §3.2.2 |
+| **E4** | `M11_buffer_miss` 的判据写的是 `InnoDB_pages_distinct_max` 远大于 `InnoDB_buffer_pool_pages` —— **该字段在慢日志表里根本不存在**（102 列逐列核对过，与 buffer pool 相关的只有 `InnoDB_pages_distinct_*` 四个聚合列） | 分母改为从目标实例现场取（`@@innodb_buffer_pool_size / @@innodb_page_size`）⇒ **M11 变成 `online` 档专属规则**，`static` 档不判定；报告要写明"该规则需要连接实例，未在本次分析中判定" | §3.2.2 |
 | **E5** | 解析器只过滤了 `Item == "OK"`，**漏了 `ERR.000`** | 过滤条件改为 `Item in ("OK", "ERR.000")`；`ERR.000` 表示 soar 内置解析器解析不了这条 SQL（markdown 形态 `0分` + `## MySQL execute failed`），不过滤会变成一条**标题为「MySQL execute failed」的误导性告警** —— 比 `OK` 更危险 | §3.7.3 |
 | **E6** | 误报治理只列了 `CLA.001` 一条 | 增至 **5 条**治理，并给出**已知误报规则清单**供代码层写断言：`CLA.001`（`NOT IN (子查询)` 被误报"未指定 WHERE"）、`FUN.001`（`HAVING COUNT(*)` 被误报"WHERE 中使用函数"）、`ALI.001`（别名风格建议，`Severity=L0`） | §3.7.8 |
 
