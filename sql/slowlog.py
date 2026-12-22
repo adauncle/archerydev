@@ -1,4 +1,29 @@
 # -*- coding: UTF-8 -*-
+## CUSTOM-MODIFIED: 慢查日志分析与导出 —— 明细行补 SQLId(checksum) 字段 @ 2026-12-22 @ mavis
+## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §6.2 / §8.3
+## 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
+## 原因: 明细 tab 的行原本没有慢日志指纹(checksum)，而"行内分析"必须按指纹取数
+##       （collector 以 checksum 为聚合口径，见 §5.2）。
+## 改动范围: 只在 MySQL 本地实例分支多带一个字段，不改任何原有字段与查询口径。
+##
+## 顺带修的上游 bug（2026-12-22，慢查分析端到端真跑 + 浏览器 E2E 时暴露）:
+##   慢日志的两个 tab 各有一处「对可空聚合列直接 int()/round()」:
+##   ① 明细分支 `round(SlowRecord["QueryTimePct95"], 6)`  —— `Query_time_pct_95` 可空;
+##   ② 统计分支 `int(SlowLog["ParseRowAvg"])` / `int(SlowLog["ReturnRowAvg"])`
+##      —— 这两个是 `SUM(rows_examined_sum)/SUM(ts_cnt)`、`SUM(rows_sent_sum)/SUM(ts_cnt)`,
+##         任一 SUM 为 NULL 就是 NULL。
+##   值是 NULL 时直接抛 TypeError（`int() argument must be ... not 'NoneType'` /
+##   `type NoneType doesn't define __round__ method`），整个 /slowquery/review/ 或
+##   /slowquery/review_history/ 500，页面直接打不开。
+##
+##   线上影响面（110 prod 只读实测）:
+##     `mysql_slow_query_review_history` 109,857 行，ts_cnt / Query_time_sum /
+##     Rows_sent_sum / Rows_examined_sum / Lock_time_sum / Bytes_sum **全部 0 个 NULL**
+##     ⇒ prod 当前不受影响；但新接入的实例、换采集脚本后的历史数据都可能缺这列，
+##     所以属于**必须修的潜伏缺陷**。
+##
+##   修法: 与本文件其它分支（Redis 明细 / Redis 统计）的写法对齐，
+##         改成 `round(x, 6) if x else 0` / `int(x) if x else 0` 的判空写法。
 import MySQLdb
 import simplejson as json
 import datetime
@@ -159,12 +184,15 @@ def slowquery_review(request):
         # QuerySet 序列化
         sql_slow_log = []
         for SlowLog in slow_sql_list:
-            SlowLog["QueryTimeAvg"] = round(SlowLog["QueryTimeAvg"], 6)
-            SlowLog["MySQLTotalExecutionTimes"] = round(
-                SlowLog["MySQLTotalExecutionTimes"], 6
-            )
-            SlowLog["ParseRowAvg"] = int(SlowLog["ParseRowAvg"])
-            SlowLog["ReturnRowAvg"] = int(SlowLog["ReturnRowAvg"])
+            ## CUSTOM-MODIFIED: 2026-12-22 修 int(None) 崩溃 @ mavis —— 见文件头说明
+            avg = SlowLog["QueryTimeAvg"]
+            SlowLog["QueryTimeAvg"] = round(avg, 6) if avg else 0
+            total = SlowLog["MySQLTotalExecutionTimes"]
+            SlowLog["MySQLTotalExecutionTimes"] = round(total, 6) if total else 0
+            parse_avg = SlowLog["ParseRowAvg"]
+            SlowLog["ParseRowAvg"] = int(parse_avg) if parse_avg else 0
+            return_avg = SlowLog["ReturnRowAvg"]
+            SlowLog["ReturnRowAvg"] = int(return_avg) if return_avg else 0
             sql_slow_log.append(SlowLog)
         result = {"total": slow_sql_count, "rows": sql_slow_log}
 
@@ -284,6 +312,8 @@ def slowquery_review_history(request):
                 V("'"), "user_max", V("'"), V("@"), V("'"), "client_max", V("'")
             ),  # 用户名
             SQLText=F("sample"),  # SQL语句
+            ## CUSTOM-MODIFIED: 2026-12-22 明细行补 SQLId(checksum) @ mavis —— 见文件头说明
+            SQLId=F("checksum"),  # 慢日志指纹，慢查分析按它取数
             TotalExecutionCounts=F("ts_cnt"),  # 本次统计该sql语句出现的次数
             QueryTimePct95=F("query_time_pct_95"),  # 本次统计该sql语句95%耗时
             QueryTimes=F("query_time_sum"),  # 本次统计该sql语句花费的总时间(秒)
@@ -300,6 +330,8 @@ def slowquery_review_history(request):
             "DBName",
             "HostAddress",
             "SQLText",
+            ## CUSTOM-MODIFIED: 2026-12-22 明细行补 SQLId @ mavis —— 见文件头说明
+            "SQLId",
             "TotalExecutionCounts",
             "QueryTimePct95",
             "QueryTimes",
@@ -311,9 +343,13 @@ def slowquery_review_history(request):
         # QuerySet 序列化
         sql_slow_record = []
         for SlowRecord in slow_sql_record_list:
-            SlowRecord["QueryTimePct95"] = round(SlowRecord["QueryTimePct95"], 6)
-            SlowRecord["QueryTimes"] = round(SlowRecord["QueryTimes"], 6)
-            SlowRecord["LockTimes"] = round(SlowRecord["LockTimes"], 6)
+            ## CUSTOM-MODIFIED: 2026-12-22 修 round(None) 崩溃 @ mavis —— 见文件头说明
+            pct = SlowRecord["QueryTimePct95"]
+            SlowRecord["QueryTimePct95"] = round(pct, 6) if pct else 0
+            total = SlowRecord["QueryTimes"]
+            SlowRecord["QueryTimes"] = round(total, 6) if total else 0
+            lock = SlowRecord["LockTimes"]
+            SlowRecord["LockTimes"] = round(lock, 6) if lock else 0
             sql_slow_record.append(SlowRecord)
         result = {"total": slow_sql_record_count, "rows": sql_slow_record}
 

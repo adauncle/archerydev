@@ -55,6 +55,21 @@ if getattr(settings, "CUSTOM_DDL_SYNC_ENABLED", False):  # pragma: no cover
         path("ddl_sync/", include(("sql.extensions.ddl_sync.urls", "ddl_sync"), namespace="ddl_sync")),
     ]
 
+## CUSTOM-MODIFIED: 慢查日志分析与导出 —— 接入 URL 路由 @ 2026-12-22 @ mavis
+## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §5.1
+## 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
+## Phase 1 只有 start_single / item 两个端点; 批量与导出在 Phase 3/4 补
+if getattr(settings, "CUSTOM_SLOWQUERY_ANALYZER_ENABLED", False):  # pragma: no cover
+    urlpatterns += [
+        path(
+            "slowquery/analysis/",
+            include(
+                ("sql.extensions.slowquery_analyzer.urls", "slowquery_analyzer"),
+                namespace="slowquery_analyzer",
+            ),
+        ),
+    ]
+
 handler400 = views.bad_request
 handler403 = views.permission_denied
 handler404 = views.page_not_found

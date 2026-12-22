@@ -470,6 +470,24 @@ if CUSTOM_GH_OST_ENABLED:
 CUSTOM_DDL_SYNC_ENABLED = env("CUSTOM_DDL_SYNC_ENABLED", default=True)
 if CUSTOM_DDL_SYNC_ENABLED:
     INSTALLED_APPS += ("sql.extensions.ddl_sync.apps.DdlSyncConfig",)
+
+## CUSTOM-MODIFIED: 慢查日志分析与导出 —— app 注册与开关 @ 2026-12-22 @ mavis
+## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §4.1 / §10 Phase 1
+## 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
+## 说明: 常驻 app（两张新表在本 app 内, sql/models.py 的 Permission 除外）;
+##       路由 include 走 CUSTOM_SLOWQUERY_ANALYZER_ENABLED, 与 gh-ost / ddl_sync 同套路。
+CUSTOM_SLOWQUERY_ANALYZER_ENABLED = env("CUSTOM_SLOWQUERY_ANALYZER_ENABLED", default=False)
+if CUSTOM_SLOWQUERY_ANALYZER_ENABLED:
+    INSTALLED_APPS += ("sql.extensions.slowquery_analyzer.apps.SlowQueryAnalyzerConfig",)
+    ## soar 静态分析的长度闸门（字符）—— 超过就不送 soar, 改走 M12b 建议
+    ## CUSTOM-MODIFIED: 2026-12-22 Phase 1 @ mavis
+    ## 实测依据: soar 对超长 SQL 解析是病态级慢（10,339 字符 8.60s; 15MB 那条 90s 未结束）;
+    ##           prod 上 139/6,670 条 (2.08%) 的指纹超过 30,000 字符。
+    CUSTOM_SLOWQUERY_SOAR_LENGTH_GATE = env(
+        "CUSTOM_SLOWQUERY_SOAR_LENGTH_GATE", default=30000,
+    )
+    ## soar 单条子进程超时（秒）
+    CUSTOM_SLOWQUERY_SOAR_TIMEOUT = env("CUSTOM_SLOWQUERY_SOAR_TIMEOUT", default=30)
     ## CUSTOM-MODIFIED: gh-ost dev-only 凭据 fallback @ 2026-08-06 @ mavis
     ## 134 dev 上 archery instance 的 user/password 字段是历史 mirage 加密密文，
     ## 当前 SECRET_KEY 解不出明文 → instance.get_username_password() 返回密文本身，

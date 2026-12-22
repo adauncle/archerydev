@@ -1,0 +1,139 @@
+# -*- coding: utf-8 -*-
+"""慢查分析 —— 数据模型（分析批次 + 单条分析结果）。
+
+## CUSTOM-MODIFIED: 2026-12-22 新增 @ mavis
+## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §4.3 / §5.4
+## 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
+
+## 状态只存一处（设计稿 §5.4）
+
+``Batch`` 表**不设** ``status`` / ``total`` / ``success`` / ``failed`` 列 ——
+批次终态与计数**全部由条目实时派生**。理由：状态存两处必然打架
+（gh-ost 那边已踩过"进度快照与终态不一致"的坑）。
+
+只有 ``Item.status`` 落库 —— 那是真实的执行状态，不是派生值。
+"""
+
+from django.db import models
+
+
+class SlowQueryAnalysisBatch(models.Model):
+    """慢查分析批次。
+
+    批次终态（running / success / partial / failed）与计数**不落库**，
+    由 :meth:`SlowQueryAnalysisItem.derive_batch_status` 派生。
+    """
+
+    instance_name = models.CharField("被分析实例", max_length=100)
+    db_name = models.CharField("数据库", max_length=100, blank=True, default="")
+    start_time = models.DateTimeField("慢日志时间窗开始", null=True, blank=True)
+    end_time = models.DateTimeField("慢日志时间窗结束", null=True, blank=True)
+    engine_level = models.CharField("引擎档位", max_length=20, default="static")
+    trigger_type = models.CharField(
+        "触发方式", max_length=10, default="single", choices=(("single", "单条"), ("batch", "批量"))
+    )
+    created_by = models.CharField("触发人", max_length=100, blank=True, default="")
+    created_by_display = models.CharField("触发人显示名", max_length=100, blank=True, default="")
+    create_time = models.DateTimeField("创建时间", auto_now_add=True)
+    finish_time = models.DateTimeField("完成时间", null=True, blank=True)
+    error_message = models.TextField("批次级失败原因", blank=True, default="")
+
+    class Meta:
+        db_table = "slowquery_analysis_batch"
+        verbose_name = "慢查分析批次"
+        verbose_name_plural = "慢查分析批次"
+        ordering = ("-create_time",)
+
+    def __str__(self):
+        return "%s / %s / %s" % (self.instance_name, self.db_name or "all", self.engine_level)
+
+    # ---------------------------------------------------------------- 派生状态
+    def derive_status(self):
+        """批次终态（派生，不落库）。
+
+        全部条目 success → success；有 failed → partial；全部 failed → failed；
+        存在 pending/running → running。
+        """
+        counts = self.item_status_counts()
+        total = counts.get("total", 0)
+        if total == 0:
+            return "running"
+        if counts.get("pending", 0) or counts.get("running", 0):
+            return "running"
+        if counts.get("failed", 0) and counts.get("success", 0):
+            return "partial"
+        if counts.get("failed", 0):
+            return "failed"
+        return "success"
+
+    def item_status_counts(self):
+        """条目状态计数（派生，不落库）"""
+        rows = self.items.values_list("status", flat=True)
+        counts = {"total": 0, "pending": 0, "running": 0, "success": 0, "failed": 0, "skipped": 0}
+        for status in rows:
+            counts["total"] += 1
+            if status in counts:
+                counts[status] += 1
+        return counts
+
+
+class SlowQueryAnalysisItem(models.Model):
+    """单条 SQL 的分析结果。"""
+
+    batch = models.ForeignKey(
+        SlowQueryAnalysisBatch,
+        on_delete=models.CASCADE,
+        related_name="items",
+        verbose_name="批次",
+    )
+    checksum = models.CharField("慢日志指纹 checksum", max_length=32)
+    instance_name = models.CharField("实例", max_length=100)
+    db_name = models.CharField("数据库", max_length=100, blank=True, default="")
+    sql_fingerprint = models.TextField("归一化 SQL", blank=True, default="")
+    sql_sample = models.TextField("原始样例", blank=True, default="")
+    metrics = models.JSONField("慢日志指标快照", default=dict, blank=True)
+    level = models.CharField("最高等级", max_length=2, blank=True, default="")
+    analysis_scope = models.CharField("分析范围", max_length=20, blank=True, default="")
+    suggestions = models.JSONField("结构化建议", default=list, blank=True)
+    report_md = models.TextField("Markdown 报告", blank=True, default="")
+    engine_used = models.CharField("实际生效引擎", max_length=20, blank=True, default="")
+    status = models.CharField(
+        "状态",
+        max_length=20,
+        default="pending",
+        choices=(
+            ("pending", "待处理"),
+            ("running", "分析中"),
+            ("success", "成功"),
+            ("failed", "失败"),
+            ("skipped", "跳过"),
+        ),
+    )
+    error_message = models.TextField("失败原因", blank=True, default="")
+    duration_ms = models.IntegerField("单条耗时(ms)", default=0)
+    heartbeat_at = models.DateTimeField("心跳时间", null=True, blank=True)
+    create_time = models.DateTimeField("创建时间", auto_now_add=True)
+    update_time = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        db_table = "slowquery_analysis_item"
+        verbose_name = "慢查分析结果"
+        verbose_name_plural = "慢查分析结果"
+        ordering = ("id",)
+        unique_together = ("instance_name", "checksum", "batch")
+        indexes = [models.Index(fields=["instance_name", "checksum"])]
+
+    def __str__(self):
+        return "%s / %s" % (self.instance_name, self.checksum)
+
+    def top_level(self):
+        """本条 SQL 的最高等级（实测类优先）"""
+        rank = {"P0": 0, "P1": 1, "P2": 2}
+        best = ""
+        for item in self.suggestions or []:
+            level = item.get("severity")
+            if level not in rank:
+                continue
+            if not best or rank[level] < rank[best]:
+                best = level
+        return best

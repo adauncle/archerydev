@@ -1697,14 +1697,16 @@ worker 被 guard 杀掉时，条目的 `status` 会永远停在 `running`。对�
 ### 8.3 上游文件触碰点
 
 AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTOM-MODIFIED: <reason> @ <date> @ <author>` 注释头」。
-本功能**必然触碰 4 个上游文件**，逐个列明改什么、为什么必须改：
+本功能**必然触碰 6 个上游文件**（Phase 1 端到端真跑后从 4 个增加到 6 个），逐个列明改什么、为什么必须改：
 
 | 上游文件 | 改什么 | 为什么必须改 | 既有先例 |
 |---|---|---|---|
 | `archery/settings.py` | 加 `CUSTOM_SLOWQUERY_*` 配置项 + `INSTALLED_APPS += ("sql.extensions.slowquery_analyzer.apps...",)` | 新 app 必须注册才建表 | `CUSTOM_GH_OST_ENABLED`（第 459-460 行）、`CUSTOM_DDL_SYNC_ENABLED`（第 471-472 行） |
 | `archery/urls.py` | 加 1 个 `if getattr(settings, "CUSTOM_SLOWQUERY_ANALYZER_ENABLED", False): urlpatterns += [path("slowquery/analysis/", include(...))]` | 新端点要有路由 | 钉钉 OA（第 37-40 行）、gh-ost（第 45-48 行）、ddl_sync（第 53-56 行） |
-| `sql/models.py` | `Permission.Meta.permissions` 加 2 条：`("slowquery_analyze", "慢查分析")`、`("slowquery_export", "导出慢查整改单")` | 权限码 `sql.slowquery_analyze` / `sql.slowquery_export` 只能从这个表生成；新 app 的自动权限是 `slowquery_analyzer.add_*` 这种 CRUD 语义，不可用 | 该表就是 Archery 的自定义业务权限表（`menu_slowquery` 在第 1176 行） |
+| `sql/models.py` | `Permission.Meta.permissions` 加 2 条：`("slowquery_analyze", "触发慢查日志分析")`、`("slowquery_export", "导出慢查分析结果")` | 权限码 `sql.slowquery_analyze` / `sql.slowquery_export` 只能从这个表生成；新 app 的自动权限是 `slowquery_analyzer.add_*` 这种 CRUD 语义，不可用 | 该表就是 Archery 的自定义业务权限表（`menu_slowquery` 在第 1176 行） |
+| `sql/migrations/0008_v0_slowquery_analyzer_perm.py` | 新建：`AlterModelOptions` 同步 `permission` 的 options + `RunPython` 幂等建权限行 | **只改 `models.py` 不够** —— Django 的 `post_migrate → create_permissions` 读的是**迁移状态里的模型**，状态没同步就不会在 `auth_permission` 里生成新权限码（表现为按钮不显示 + 端点恒 403，且无任何报错） | `0004_v0_sql_export_fix_perm_ct.py` / `0007_v0_sql_export_view_all_perm.py` |
 | `sql/templates/slowquery.html` | 加第三个 tab「分析报告」+ 工具条按钮 + 明细行内「分析」按钮 | 慢日志页是上游模板 | — |
+| `sql/slowlog.py` | ① 明细行补 `SQLId`(checksum) ② 明细分支 `round(None)` 判空 | ① 明细 tab 的行**原本没有慢日志指纹**，而 collector 以 checksum 为聚合口径 —— 没有它行内分析无从下手（Phase 1 实测才发现）；② 明细分支对可空列 `Query_time_pct_95` 直接 `round()`，NULL 时整个 `/slowquery/review_history/` 500 | ① `slowquery_review`（统计 tab）本来就带 `SQLId=F("checksum")` ② 同文件 Redis 明细分支已是 `round(x, 2) if x else 0` 的判空写法 |
 
 > **为什么不用新 app 的自动权限**：Django 为新 app 自动生成的是 `slowquery_analyzer.add_slowqueryanalysisbatch` 这类
 > per-model CRUD 权限，语义是"能不能增删改这张表"，不是"能不能触发慢查分析"，

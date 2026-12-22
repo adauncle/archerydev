@@ -49,6 +49,47 @@
                    style="table-layout:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></table>
         </div>
     </div>
+    <!-- 慢查分析：权限开关（决定明细 tab 是否显示「分析」列）-->
+    <!-- CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis -->
+    <script>
+        var slowquery_can_analyze = {% if perms.sql.slowquery_analyze %}true{% else %}false{% endif %};
+    </script>
+    <!-- 慢查分析报告弹窗（Phase 1）-->
+    <!-- CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis -->
+    <!-- 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §6.2 -->
+    <!-- 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md -->
+    <style type="text/css">
+        #slowquery_report_body { max-height: 62vh; overflow-y: auto; padding-right: 6px; }
+        #slowquery_report_body h1 { font-size: 18px; margin-top: 6px; }
+        #slowquery_report_body h2 { font-size: 16px; margin-top: 14px; }
+        #slowquery_report_body h3 { font-size: 14px; margin-top: 12px; }
+        #slowquery_report_body h4 { font-size: 13px; margin-top: 10px; }
+        #slowquery_report_body table { margin-bottom: 8px; font-size: 12px; }
+        #slowquery_report_body pre { background: #f7f7f7; padding: 8px; font-size: 12px; }
+        #slowquery_report_body code { background: #f7f7f7; }
+        #slowquery_report_body blockquote { font-size: 12px; }
+    </style>
+    <div class="modal fade" id="slowquery_report_modal" tabindex="-1" role="dialog"
+         aria-labelledby="slowquery_report_modal_label">
+        <div class="modal-dialog modal-lg" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                    <h4 class="modal-title" id="slowquery_report_modal_label">慢 SQL 优化报告</h4>
+                </div>
+                <div class="modal-body">
+                    <div id="slowquery_report_meta" class="text-muted" style="margin-bottom:10px;"></div>
+                    <div id="slowquery_report_body"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" id="slowquery_report_download">下载 Markdown</button>
+                    <button type="button" class="btn btn-primary" data-dismiss="modal">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
 {% endblock content %}
 
 {% block js %}
@@ -321,7 +362,7 @@
                         }
                     }, {
                         title: '完整命令',
-                        field: 'SQLText',
+                        field: 'SQLTextFull',
                         visible: false
                     }, {
                         title: '执行总次数',
@@ -370,7 +411,7 @@
                         }
                     }, {
                         title: '完整SQL语句',
-                        field: 'SQLText',
+                        field: 'SQLTextFull',
                         visible: false
                     }, {
                         title: '执行总次数',
@@ -496,6 +537,18 @@
                     onSearch: function(e) {
                     },
                     responseHandler: function(res) {
+                        // CUSTOM-MODIFIED: 2026-12-22 修隐藏列与可见列抢 fieldsColumnsIndex @ mavis
+                        // 隐藏列「完整SQL语句 / 完整命令」必须用**独立 field**（SQLTextFull）。
+                        // 否则它和可见列「SQL语句」抢同一个 fieldsColumnsIndex 槽位，
+                        // getVisibleFields() 会把该列漏掉 —— 点单元格时 cellIndex->field
+                        // 映射整体错位，最后一列直接抛
+                        // "Cannot read properties of undefined (reading 'escape')"，
+                        // 而且该行的 click-row 事件根本不会触发（统计 tab 点行跳明细会失灵）。
+                        if (res && res.rows) {
+                            res.rows.forEach(function (row) {
+                                row.SQLTextFull = row.SQLText;
+                            });
+                        }
                         return res;
                     },onSort: function(sortName,order){
                     }
@@ -538,7 +591,7 @@
                         }
                     }, {
                         title: '完整命令',
-                        field: 'SQLText',
+                        field: 'SQLTextFull',
                         visible: false
                     }, {
                         title: '执行次数',
@@ -581,7 +634,7 @@
                         }
                     }, {
                         title: '完整SQL语句',
-                        field: 'SQLText',
+                        field: 'SQLTextFull',
                         visible: false
                     }, {
                         title: '执行总次数',
@@ -608,6 +661,24 @@
                         field: 'ReturnRowCounts',
                         sortable:true
                     }];
+                // CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 —— 行内「分析」按钮 @ mavis
+                // 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §6.2
+                // 没有 sql.slowquery_analyze 权限就不显示这一列（UI 与后端判断保持一致）
+                if (!is_redis && slowquery_can_analyze) {
+                    columns.push({
+                        title: '操作',
+                        field: 'SQLId',
+                        sortable: false,
+                        formatter: function (value, row, index) {
+                            var sid = row.SQLId === undefined || row.SQLId === null ? '' : String(row.SQLId);
+                            if (!sid) {
+                                return '<span class="text-muted">-</span>';
+                            }
+                            return '<button type="button" class="btn btn-xs btn-primary slowquery-analyze-btn" data-sqlid="'
+                                + slowquery_md_escape(sid) + '">分析</button>';
+                        }
+                    });
+                }
                 //初始化table
                 $('#slowsqlinfo-list').bootstrapTable('destroy').bootstrapTable({
                     escape: true,
@@ -687,6 +758,18 @@
                     },onSort: function(sortName,order){
                     },
                     responseHandler: function (res) {
+                        // CUSTOM-MODIFIED: 2026-12-22 修隐藏列与可见列抢 fieldsColumnsIndex @ mavis
+                        // 隐藏列「完整SQL语句 / 完整命令」必须用**独立 field**（SQLTextFull）。
+                        // 否则它和可见列「SQL语句」抢同一个 fieldsColumnsIndex 槽位，
+                        // getVisibleFields() 会把该列漏掉 —— 点单元格时 cellIndex->field
+                        // 映射整体错位，最后一列直接抛
+                        // "Cannot read properties of undefined (reading 'escape')"，
+                        // 而且该行的 click-row 事件根本不会触发（统计 tab 点行跳明细会失灵）。
+                        if (res && res.rows) {
+                            res.rows.forEach(function (row) {
+                                row.SQLTextFull = row.SQLText;
+                            });
+                        }
                         return res;
                     }
                 });
@@ -694,6 +777,317 @@
                 alert("请选择实例")
             }
         }
+    </script>
+
+    <!-- 慢查分析（Phase 1：单条分析）—— 行内「分析」按钮 + 报告弹窗 -->
+    <!-- CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis -->
+    <!-- 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §6.2 -->
+    <!-- 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md -->
+    <script>
+// 慢查分析（Phase 1：单条分析）—— 行内「分析」按钮 + 报告弹窗
+// CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis
+// 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §6.2
+// 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
+// 批量 / TOP N / 导出在 Phase 3 / Phase 4；本期只有 static 档，不提供档位选择。
+
+// ============ 极简 markdown -> HTML（不引第三方库）============
+// 报告正文里带 SQL 片段，必须「先转义再渲染」，否则 SQL 里的 < > & 会破坏页面结构。
+function slowquery_md_escape(s) {
+    if (s === null || s === undefined) {
+        return '';
+    }
+    return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+// 行内标记：只做 **粗体** 与 `代码`；SQL 里的 * 不当斜体解析（否则 COUNT(*) 会被误伤）
+function slowquery_md_inline(escaped) {
+    var codes = [];
+    var ph = String.fromCharCode(0);
+    var t = String(escaped === null || escaped === undefined ? '' : escaped);
+    t = t.replace(/`([^`]+)`/g, function (m, p1) {
+        codes.push(p1);
+        return ph + (codes.length - 1) + ph;
+    });
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    t = t.replace(new RegExp(ph + '([0-9]+)' + ph, 'g'), function (m, n) {
+        return '<code>' + codes[parseInt(n, 10)] + '</code>';
+    });
+    return t;
+}
+
+// 表格行 -> 单元格数组
+function slowquery_md_split_row(line) {
+    var s = String(line).replace(/^[ \t]+|[ \t]+$/g, '');
+    if (s.charAt(0) === '|') {
+        s = s.slice(1);
+    }
+    if (s.charAt(s.length - 1) === '|') {
+        s = s.slice(0, s.length - 1);
+    }
+    var cells = s.split('|');
+    for (var i = 0; i < cells.length; i++) {
+        cells[i] = cells[i].replace(/^[ \t]+|[ \t]+$/g, '');
+    }
+    return cells;
+}
+
+// 是否是表格分隔行（|---|---| 或 | --- | --- |）
+function slowquery_md_is_sep(line) {
+    var s = String(line).replace(/^[ \t]+|[ \t]+$/g, '');
+    if (s.indexOf('|') === -1 || s.indexOf('-') === -1) {
+        return false;
+    }
+    return /^[|\-: \t]+$/.test(s);
+}
+
+function slowquery_md_to_html(md) {
+    var lines = String(md === null || md === undefined ? '' : md)
+        .replace(/\r\n/g, '\n')
+        .split('\n');
+    var out = [];
+    var i = 0;
+    var listType = '';
+
+    function closeList() {
+        if (listType) {
+            out.push(listType === 'ol' ? '</ol>' : '</ul>');
+            listType = '';
+        }
+    }
+
+    function isBlockStart(idx) {
+        var l = lines[idx];
+        if (/^[ \t]*$/.test(l)) { return true; }
+        if (/^[ \t]*```/.test(l)) { return true; }
+        if (/^#{1,6}[ \t]+/.test(l)) { return true; }
+        if (/^[ \t]*>/.test(l)) { return true; }
+        if (/^[ \t]*[-*+][ \t]+/.test(l)) { return true; }
+        if (/^[ \t]*[0-9]+[.)][ \t]+/.test(l)) { return true; }
+        if (l.indexOf('|') !== -1 && idx + 1 < lines.length && slowquery_md_is_sep(lines[idx + 1])) { return true; }
+        return false;
+    }
+
+    while (i < lines.length) {
+        var line = lines[i];
+
+        if (/^[ \t]*$/.test(line)) { closeList(); i++; continue; }
+
+        // 围栏代码块
+        var fence = line.match(/^[ \t]*```(.*)$/);
+        if (fence) {
+            closeList();
+            var buf = [];
+            i++;
+            while (i < lines.length && !/^[ \t]*```/.test(lines[i])) {
+                buf.push(lines[i]);
+                i++;
+            }
+            i++;
+            out.push('<pre><code>' + slowquery_md_escape(buf.join('\n')) + '</code></pre>');
+            continue;
+        }
+
+        // 标题
+        var head = line.match(/^(#{1,6})[ \t]+(.*)$/);
+        if (head) {
+            closeList();
+            var lv = head[1].length;
+            out.push('<h' + lv + '>' + slowquery_md_inline(slowquery_md_escape(head[2])) + '</h' + lv + '>');
+            i++;
+            continue;
+        }
+
+        // 表格
+        if (line.indexOf('|') !== -1 && i + 1 < lines.length && slowquery_md_is_sep(lines[i + 1])) {
+            closeList();
+            var header = slowquery_md_split_row(line);
+            i += 2;
+            var rows = [];
+            while (i < lines.length && lines[i].indexOf('|') !== -1 && !/^[ \t]*$/.test(lines[i])) {
+                rows.push(slowquery_md_split_row(lines[i]));
+                i++;
+            }
+            var tb = ['<table class="table table-bordered table-condensed">'];
+            tb.push('<thead><tr>');
+            for (var h = 0; h < header.length; h++) {
+                tb.push('<th>' + slowquery_md_inline(slowquery_md_escape(header[h])) + '</th>');
+            }
+            tb.push('</tr></thead><tbody>');
+            for (var r = 0; r < rows.length; r++) {
+                tb.push('<tr>');
+                for (var c = 0; c < header.length; c++) {
+                    var cell = rows[r][c] === undefined ? '' : rows[r][c];
+                    tb.push('<td>' + slowquery_md_inline(slowquery_md_escape(cell)) + '</td>');
+                }
+                tb.push('</tr>');
+            }
+            tb.push('</tbody></table>');
+            out.push(tb.join(''));
+            continue;
+        }
+
+        // 引用
+        var quote = line.match(/^[ \t]*>[ \t]?(.*)$/);
+        if (quote) {
+            closeList();
+            var qbuf = [];
+            while (i < lines.length) {
+                var qm = lines[i].match(/^[ \t]*>[ \t]?(.*)$/);
+                if (!qm) { break; }
+                qbuf.push(qm[1]);
+                i++;
+            }
+            out.push('<blockquote>' + slowquery_md_to_html(qbuf.join('\n')) + '</blockquote>');
+            continue;
+        }
+
+        // 无序列表
+        var ul = line.match(/^[ \t]*[-*+][ \t]+(.*)$/);
+        if (ul) {
+            if (listType !== 'ul') { closeList(); out.push('<ul>'); listType = 'ul'; }
+            out.push('<li>' + slowquery_md_inline(slowquery_md_escape(ul[1])) + '</li>');
+            i++;
+            continue;
+        }
+
+        // 有序列表
+        var ol = line.match(/^[ \t]*[0-9]+[.)][ \t]+(.*)$/);
+        if (ol) {
+            if (listType !== 'ol') { closeList(); out.push('<ol>'); listType = 'ol'; }
+            out.push('<li>' + slowquery_md_inline(slowquery_md_escape(ol[1])) + '</li>');
+            i++;
+            continue;
+        }
+
+        // 水平线
+        if (/^[ \t]*(-{3,}|\*{3,}|_{3,})[ \t]*$/.test(line)) {
+            closeList();
+            out.push('<hr>');
+            i++;
+            continue;
+        }
+
+        // 段落
+        closeList();
+        var pbuf = [];
+        while (i < lines.length && !isBlockStart(i)) {
+            pbuf.push(lines[i]);
+            i++;
+        }
+        if (pbuf.length) {
+            out.push('<p>' + slowquery_md_inline(pbuf.map(slowquery_md_escape).join('<br>')) + '</p>');
+        } else {
+            i++;
+        }
+    }
+    closeList();
+    return out.join('\n');
+}
+
+// ============ 分析主流程 ============
+var slowquery_report_md = '';
+
+function slowquery_analyze_single(sqlid) {
+    var instance_name = $('#instance_name').val();
+    if (!instance_name) {
+        alert('请先选择实例');
+        return;
+    }
+    var picker = $('#reservation').data('daterangepicker');
+    var startDate = picker ? picker.startDate.format('YYYY-MM-DD') : '';
+    var endDate = picker ? picker.endDate.format('YYYY-MM-DD') : '';
+    var dbName = $('#db_name').val() || '';
+
+    slowquery_report_md = '';
+    $('#slowquery_report_meta').text('');
+    $('#slowquery_report_body').html('<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> 正在分析…（指标规则 + soar 静态分析，通常数秒）</p>');
+    $('#slowquery_report_modal').modal('show');
+
+    $.ajax({
+        type: 'post',
+        url: '/slowquery/analysis/start_single/',
+        dataType: 'json',
+        data: {
+            instance_name: instance_name,
+            SQLId: sqlid,
+            engine_level: 'static',
+            StartTime: startDate,
+            EndTime: endDate,
+            db_name: dbName
+        },
+        success: function (res) {
+            if (!res || res.status !== 0) {
+                $('#slowquery_report_body').html('<div class="alert alert-danger" style="margin:0;">分析失败：'
+                    + slowquery_md_escape(res && res.msg ? res.msg : '未知错误') + '</div>');
+                return;
+            }
+            slowquery_load_report(res.data.item_id);
+        },
+        error: function (xhr) {
+            var msg = 'HTTP ' + xhr.status;
+            if (xhr.status === 403) {
+                msg = '没有「触发慢查日志分析」权限（sql.slowquery_analyze）';
+            }
+            $('#slowquery_report_body').html('<div class="alert alert-danger" style="margin:0;">请求失败：'
+                + slowquery_md_escape(msg) + '</div>');
+        }
+    });
+}
+
+function slowquery_load_report(itemId) {
+    $.ajax({
+        type: 'get',
+        url: '/slowquery/analysis/item/' + itemId + '/',
+        dataType: 'json',
+        success: function (res) {
+            if (!res || res.status !== 0) {
+                $('#slowquery_report_body').html('<div class="alert alert-danger" style="margin:0;">'
+                    + slowquery_md_escape(res && res.msg ? res.msg : '读取报告失败') + '</div>');
+                return;
+            }
+            var d = res.data || {};
+            slowquery_report_md = d.report_md || '';
+            var meta = [];
+            meta.push('实例：' + (d.instance_name || '-'));
+            meta.push('库：' + (d.db_name || '（全部）'));
+            meta.push('指纹：' + (d.checksum || '-'));
+            meta.push('等级：' + (d.level || '无'));
+            meta.push('引擎：' + (d.engine_used || '-'));
+            meta.push('分析范围：' + (d.analysis_scope || '-'));
+            meta.push('建议数：' + ((d.suggestions || []).length));
+            meta.push('耗时：' + (d.duration_ms || 0) + ' ms');
+            $('#slowquery_report_meta').text(meta.join('  |  '));
+            $('#slowquery_report_body').html(slowquery_md_to_html(slowquery_report_md));
+        },
+        error: function (xhr) {
+            $('#slowquery_report_body').html('<div class="alert alert-danger" style="margin:0;">读取报告失败：HTTP '
+                + xhr.status + '</div>');
+        }
+    });
+}
+
+// 下载报告 Markdown（FileSaver 已在慢日志页加载）
+function slowquery_download_report() {
+    if (!slowquery_report_md) {
+        alert('暂无可下载的报告');
+        return;
+    }
+    var blob = new Blob([slowquery_report_md], {type: 'text/markdown;charset=utf-8'});
+    var stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    saveAs(blob, 'slowquery_report_' + stamp + '.md');
+}
+
+$(function () {
+    $('#slowquery_report_download').on('click', slowquery_download_report);
+    $(document).on('click', '.slowquery-analyze-btn', function () {
+        slowquery_analyze_single($(this).attr('data-sqlid'));
+    });
+});
     </script>
 {% endblock %}
 

@@ -1220,6 +1220,13 @@ class Permission(models.Model):
             ("offline_download", "离线下载权限"),
             ("menu_sqlexportworkflow", "菜单 数据导出"),
             ("sqlexport_submit", "提交数据导出"),
+            ## CUSTOM-MODIFIED: 慢查日志分析与导出 —— 新增 2 个权限码 @ 2026-12-22 @ mavis
+            ## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §5.1
+            ## 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
+            ## sql.slowquery_analyze —— 触发慢查分析（单条/批量）
+            ## sql.slowquery_export  —— 导出分析结果与整改单（Phase 4 使用）
+            ("slowquery_analyze", "触发慢查日志分析"),
+            ("slowquery_export", "导出慢查分析结果"),
         )
 
 
