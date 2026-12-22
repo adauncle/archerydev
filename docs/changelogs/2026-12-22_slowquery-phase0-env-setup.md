@@ -61,6 +61,19 @@
 | soar 静态对 14 条样例的输出分布 | `OK`（伪建议）**5** 条 / `ERR.000`（解析不了）**1** 条 / 真实规则命中 **14** 条，涉及 12 个规则码 |
 | 健康基线样例 | ✅ 未命中任何指标规则、soar 返回 `OK` ⇒ 正好用来验证报告里「**未发现可自动判定的问题**」的正确表达 |
 
+**`soar_test_dsn` 的验证（一个容易漏的点）**
+
+dev 的 MySQL 密码里**含 `@`**，而 DSN 是 `user:pass@host:port/db` 直接拼接 ⇒ 拼接后 `@` 出现两次。
+实测：Go 的 `mysql.ParseDSN` **从右往左**找最后一个 `@`，构造上正确；
+但**静态模式下 soar 压根不连接 test-dsn**（好 DSN 与故意写坏的 DSN 输出完全一样），
+所以"soar 没报错"**不能证明 DSN 可用** ⇒ 补了一次**直连验证**：
+用 DSN 里的凭据连 dev MySQL 成功（`CURRENT_USER = dbops@%`，库 `archery_prod`），
+且该账号能读到 `mysql_slow_query_review`（14 行）。
+
+> ⚠ **本功能（慢查分析）一律不带 `online-dsn` / `test-dsn`**（设计稿 §3.3 硬约束 6.1、§3.8.3）——
+> `soar_test_dsn` 只服务于**既有的「优化工具」入口**（`sql/sql_optimize.py::optimize_soar`），
+> 在 dev 配它是为了让那个入口与 prod 行为对齐，不是本功能的依赖。
+
 ## 5. 踩坑记录
 
 | 坑 | 现象 | 解决 |
