@@ -31,11 +31,14 @@
 ⇒ 本模块自己把 EXPLAIN 的行渲染成竖线表格喂给 soar，**不依赖 mysql 命令行客户端**。
 """
 
+import logging
 import re
 import subprocess
 import time
 
-from . import classifier, explain_rewriter, rewrite_guard
+from . import classifier, explain_rewriter, index_advisor, rewrite_guard
+
+logger = logging.getLogger("default")
 
 #: EXPLAIN 的 session 超时（毫秒）
 DEFAULT_TIMEOUT_MS = 30000
@@ -553,6 +556,24 @@ def run_online(
         ]
         result["suggestions"] = suggestions
         result["explain"]["soar_noise"] = _uniq(noise_all)
+
+    # ★ 索引顾问（2026-12-23）：全表扫描 + 无候选索引 ⇒ 给具体的 ADD INDEX DDL。
+    #   **只读元数据**（SHOW INDEX / SHOW COLUMNS），不执行任何 DDL，
+    #   也不使用 soar 的连库模式（红线）⇒ 见 services/index_advisor.py 的模块说明。
+    if result.get("explain") and not result["explain"].get("meta"):
+        try:
+            idx_suggestions = index_advisor.advise(
+                engine=engine,
+                db_name=db_name,
+                sql=result["explain"].get("source_sql") or source_sql,
+                explain_columns=result["explain"].get("columns"),
+                explain_rows=result["explain"].get("rows"),
+            )
+        except Exception as exc:  # pragma: no cover - 索引顾问不该挡住分析
+            logger.warning("索引顾问失败（不影响主流程）：%s" % exc)
+            idx_suggestions = []
+        if idx_suggestions:
+            result["suggestions"] = idx_suggestions + (result.get("suggestions") or [])
 
     result["elapsed_ms"] = int((time.time() - t0) * 1000)
     return result

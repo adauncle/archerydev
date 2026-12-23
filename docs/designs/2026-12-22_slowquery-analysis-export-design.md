@@ -765,6 +765,55 @@ UNION 那条就吐了 `<nil>`；单独传 `unionall` 正常）。
 > 详见 `docs/changelogs/2026-12-23_slowquery-rewrite-guard.md`。
 
 
+#### 3.7.5b 来源 E：索引顾问（只读元数据 → 具体 `ADD INDEX` DDL）
+
+> **实现回写（2026-12-23，Phase 3 增量）**
+>
+> **为什么需要它**：§3.7.2 / §3.7.4 能证明"该建索引"（扫描放大比、`type=ALL`/`key=NULL`），
+> 但**给不出 `ALTER TABLE ... ADD INDEX`** —— 慢日志表里没有表结构/索引元数据，
+> 而 soar 的索引类规则（`IDX.*`）**必须连库**才能出（§3.6.6 红线：`online-dsn` / `test-dsn` 一律禁）。
+>
+> ⇒ 平台**自己**只读地查元数据、推断候选列、生成 DDL 文本（`services/index_advisor.py`）。
+
+**三段证据链（缺一不给 DDL）**：
+
+| 段 | 判据 | 数据来源 | 不满足时 |
+|---|---|---|---|
+| 1 | `type = ALL` **且** `possible_keys` 为空 | L3 已拿到的 EXPLAIN 行 | 不给"缺索引"建议 |
+| 2 | 表上**没有**覆盖候选列的索引 | `SHOW INDEX FROM db.tbl` | 不重复建议 |
+| 3 | 候选列**真实存在** | `SHOW COLUMNS FROM db.tbl` | 不给 DDL |
+
+★ **第 1 段的 `possible_keys` 是关键**：`possible_keys` 非空 = "MySQL 自己都认为有候选索引"
+⇒ 那是"有索引但优化器不选"（OR 拖垮 / 统计信息过期），**加索引解决不了** ⇒ 硬给 DDL 是误导。
+（134 dev 实测反例：`WHERE user_id = 88888 OR biz_no = '...'` ⇒ `type=ALL` + `possible_keys=idx_biz_no`
+⇒ 候选列 `user_id` 虽无索引，也**不给**建议。）
+
+**候选列提取**（sqlparse，不用正则硬啃）：
+
+| 来源 | 优先级 | 说明 |
+|---|---|---|
+| 等值（`col = const` / `col IN (...)`） | 1 | 最适合做索引前缀 |
+| JOIN（`a.col = b.col`） | 2 | **两侧都算**（两张表各受益） |
+| 范围（`col > const` / `BETWEEN` / `LIKE`） | 3 | — |
+| `ORDER BY` | 4 | 可借索引免排序 |
+| `GROUP BY` | 5 | — |
+
+**排除**：函数包裹的列（`YEAR(col) = ...`）、`HAVING` 里的 SELECT 别名、
+`db.tbl.col` 三段式、**子查询里的列**（属于内层表）。
+
+**只给单列索引 DDL**：没有统计信息（选择性 / cardinality）就判不了复合索引的**列序**，
+硬给复合索引是拍脑袋 ⇒ 其它候选列只写进文字（「可考虑组成复合索引」），**不给 DDL**。
+
+**红线（未被破坏）**：只读 `SHOW INDEX` / `SHOW COLUMNS`；**不执行任何 DDL**；
+**不使用 soar 的任何连库模式**。DDL 只是**文本**，报告固定带「未执行」警示 + 写放大/磁盘/选择性提醒。
+
+**报告里的位置**：归到「待确认项」（`evidence_level = inferred`，最高 P1）——
+「没有这个索引」是实测事实，但「**该建什么索引**」是推断，必须由人拍板；
+标题带 ⭐、同级别里**排最前**。来源标签写「实测支撑 + 推断」，
+页脚**不写**「本条由静态规则匹配得出」（索引顾问依据的是实测 EXPLAIN + 元数据，不是静态规则）。
+
+详见 `docs/changelogs/2026-12-23_slowquery-index-advisor-ddl.md`。
+
 #### 3.7.6 写语句的"只读在线分析"路线（dml2select）
 
 > 这是实测带出来的**能力升级**：写语句不必退化成"只看指标"。
@@ -1976,6 +2025,27 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 > ② 后端信封 `{status,msg,data}` 与 bootstrap-table 要的顶层 `{total,rows}` 不匹配 ⇒ 批次列表永远空；
 > ③ bootstrap-table `method:'post'` 把分页参数放 POST body，而后端只读 `request.GET` ⇒ 永远第 1 页。
 > 详见同 changelog §10.4 与 §11.1 ~ §11.3。
+
+### Phase 3 增量 —— 索引顾问（报告给出具体 `ADD INDEX` DDL）
+
+- 新增 `services/index_advisor.py`：**只读**查元数据（`SHOW INDEX` / `SHOW COLUMNS`）+ 从 EXPLAIN 判据
+  推断候选列 + 生成 `ALTER TABLE ... ADD INDEX` **文本**；
+- 三段证据链（缺一不给 DDL）：`type=ALL` **且** `possible_keys` 为空 → 表上无覆盖该列的索引 → 列真实存在；
+- **只给单列索引**（无统计信息判不了复合索引列序）；DDL **不执行**，报告带「未执行」警示；
+- 详见 §3.7.5b 与 `docs/changelogs/2026-12-23_slowquery-index-advisor-ddl.md`。
+
+验收（134 dev 真跑，**110 prod 零变更**）：
+- A/B 对照 8/8：无索引表 → 给 DDL；表上已有该列索引 → 不建议；
+  **OR 拖垮索引（`type=ALL` + `possible_keys` 非空）→ 不建议**（真问题是 OR，不是缺索引）；
+  优化器已用上索引 → 不建议；
+- **落地核对**：分析跑完后 `t_noindex_demo` 仍只有 `PRIMARY` ⇒ **平台没执行任何 DDL**；
+- 单元测试 **152 项全过**（133 旧 + 19 新）；浏览器 E2E **PASS 17 / FAIL 0**
+  （报告弹窗真的可见、DDL 真的渲染成代码块、含未执行警示）；
+- 回归：改写守卫 E2E **PASS 19 / FAIL 0**、Phase 3 E2E **PASS 48 / FAIL 0**。
+
+> **本轮踩的最大的坑**：sqlparse 0.5.5 **没有 `is_child` 属性**（只有 `is_group` / `is_child_of`），
+> 用 `getattr(tok, "is_child", False)` 判断递归会**恒为假** ⇒ 从未进入 `WHERE` 组 ⇒ 候选列全丢，
+> 而单测若不直接断言候选列就会"看起来是好的"。详见 changelog §10.1。
 
 
 ### Phase 4 —— 导出

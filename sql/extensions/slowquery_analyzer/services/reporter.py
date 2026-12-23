@@ -32,14 +32,19 @@ SOURCE_LABEL = {
     "soar_static": "soar 静态规则",
     "soar_online": "soar 在线分析",
     "explain_digest": "执行计划诊断",
+    # CUSTOM-MODIFIED: 2026-12-23 索引顾问 @ mavis
+    # 关联变更: docs/changelogs/2026-12-23_slowquery-index-advisor-ddl.md
+    "index_advisor": "索引顾问（只读元数据）",
 }
 
 
 def _sort_key(item):
-    """排序键：等级 → 证据等级（measured 在前）→ 规则码"""
+    """排序键：等级 → 证据等级（measured 在前）→ **索引建议优先** → 规则码"""
     return (
         LEVEL_RANK.get(item.get("severity"), 9),
         0 if item.get("evidence_level") == "measured" else 1,
+        # 索引建议是**最可执行**的一条（同级别里排最前）
+        0 if item.get("source") == "index_advisor" else 1,
         item.get("rule_code") or "",
     )
 
@@ -64,6 +69,8 @@ def _render_evidence(evidence):
             lines.append("- %s: %s" % (key, "是" if value else "否"))
         elif isinstance(value, (int, float)):
             lines.append("- %s: %s" % (key, _fmt_num(value)))
+        elif isinstance(value, (list, tuple)):
+            lines.append("- %s: %s" % (key, "、".join(str(v) for v in value) or "（无）"))
         else:
             lines.append("- %s: %s" % (key, value))
     return lines
@@ -234,6 +241,28 @@ def _strip_raw_plan_section(text):
     return "\n".join(lines).rstrip()
 
 
+def _ddl_block(item):
+    """索引建议的 DDL 代码块（没有 ddl_sql 就不渲染）。
+
+    CUSTOM-MODIFIED: 2026-12-23 @ mavis
+    关联变更: docs/changelogs/2026-12-23_slowquery-index-advisor-ddl.md
+    """
+    ddl = item.get("ddl_sql") or ""
+    if not ddl:
+        return []
+    return [
+        "",
+        "**索引建议（DDL）**：",
+        "",
+        "```sql",
+        ddl,
+        "```",
+        "",
+        "> ⚠️ 这条 DDL **只是建议、平台未执行任何 DDL**。执行前请先评估"
+        "写入频率、磁盘余量与该列的选择性。",
+    ]
+
+
 def _rewrite_reject_note(item):
     """改写产物被守卫拦下时的醒目提示（没有就不渲染）。
 
@@ -249,6 +278,35 @@ def _rewrite_reject_note(item):
         "> ⚠️ 该改写产物未通过校验（%s），**已不给出可直接执行的改写 SQL**，"
         "仅保留文字建议。" % reason,
     ]
+
+
+def _evidence_label(item):
+    """「待确认项」条目的证据等级标签（按来源区分措辞）。
+
+    CUSTOM-MODIFIED: 2026-12-23 @ mavis
+    关联变更: docs/changelogs/2026-12-23_slowquery-index-advisor-ddl.md
+    """
+    if item.get("source") == "index_advisor":
+        # 索引顾问的依据是实测 EXPLAIN + 表结构元数据，不是静态规则文本
+        return "实测支撑 + 推断"
+    return "规则推断"
+
+
+def _inferred_footer(item):
+    """「待确认项」每条末尾的免责说明（按来源区分措辞）。
+
+    CUSTOM-MODIFIED: 2026-12-23 @ mavis
+    关联变更: docs/changelogs/2026-12-23_slowquery-index-advisor-ddl.md
+    """
+    if item.get("source") == "index_advisor":
+        # 索引顾问**不是**静态规则匹配：它读的是实测 EXPLAIN + 表结构元数据
+        return (
+            "> 本条依据**实测执行计划（EXPLAIN）+ 表结构元数据**得出，"
+            "不是静态规则匹配：「表上没有可用索引」是实测事实，"
+            "「该建哪个索引」是推断 ⇒ 请先确认该列的选择性、"
+            "复合索引的列序、写入放大与磁盘余量再动手。"
+        )
+    return "> 本条由静态规则匹配得出，**未经实测验证**，请人工确认后再改。"
 
 
 def render(ctx):
@@ -303,6 +361,7 @@ def render(ctx):
                 lines.append("```")
             else:
                 lines += _rewrite_reject_note(item)
+            lines += _ddl_block(item)
             lines.append("")
         if folded:
             lines.append("> 另有 **%d** 条实测类建议已折叠（见附录）。" % folded)
@@ -321,7 +380,10 @@ def render(ctx):
             lines.append("### [待确认] %s" % (item.get("title") or item.get("rule_code")))
             lines.append("")
             lines.append(
-                "- **来源**：%s（规则推断）" % SOURCE_LABEL.get(item.get("source"), item.get("source"))
+                "- **来源**：%s（%s）" % (
+                    SOURCE_LABEL.get(item.get("source"), item.get("source")),
+                    _evidence_label(item),
+                )
             )
             lines.append("- **规则码**：`%s`" % item.get("rule_code"))
             if item.get("detail"):
@@ -343,10 +405,9 @@ def render(ctx):
                 lines.append("```")
             else:
                 lines += _rewrite_reject_note(item)
+            lines += _ddl_block(item)
             lines.append("")
-            lines.append(
-                "> 本条由静态规则匹配得出，**未经实测验证**，请人工确认后再改。"
-            )
+            lines.append(_inferred_footer(item))
             lines.append("")
         if folded:
             lines.append("> 另有 **%d** 条同类规则提示已折叠（见附录）。" % folded)
