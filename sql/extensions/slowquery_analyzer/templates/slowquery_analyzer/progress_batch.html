@@ -1,0 +1,358 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>慢查分析 · 批次进度</title>
+  <style>
+    :root {
+      --good: #67C23A;
+      --warn: #E6A23C;
+      --danger: #F56C6C;
+      --info: #409EFF;
+      --gray: #909399;
+      --ink: #303133;
+      --ink-mid: #606266;
+      --ink-soft: #909399;
+      --bg: #f5f7fa;
+      --card: #ffffff;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--ink);
+      margin: 0; padding: 24px; line-height: 1.6;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    .sub { color: var(--ink-soft); font-size: 13px; margin-bottom: 20px; }
+    .card {
+      background: var(--card); border-radius: 8px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+      padding: 20px; margin-bottom: 16px;
+    }
+    .summary { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 16px; }
+    .summary > div { flex: 1 1 110px; }
+    .label {
+      color: var(--ink-soft); font-size: 12px;
+      text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    .val { font-size: 22px; font-weight: 600; margin-top: 4px; }
+    .unit { color: var(--ink-soft); font-size: 12px; font-weight: 400; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left; font-weight: 500; color: var(--ink-soft);
+      font-size: 12px; padding: 8px 10px; border-bottom: 1px solid #ebeef5;
+      white-space: nowrap;
+    }
+    td { padding: 10px; border-bottom: 1px solid #f2f6fc; vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    .tbl-name { font-family: Menlo, Consolas, monospace; font-size: 12px; }
+    .bar {
+      height: 6px; background: #ebeef5; border-radius: 3px;
+      overflow: hidden; margin: 4px 0; min-width: 140px;
+    }
+    .bar > i { display: block; height: 100%; background: var(--info); transition: width 0.5s ease; }
+    .bar > i.success { background: var(--good); }
+    .bar > i.failed { background: var(--danger); }
+    .st { white-space: nowrap; font-weight: 500; }
+    .st.success { color: var(--good); }
+    .st.failed { color: var(--danger); }
+    .st.running { color: var(--warn); }
+    .st.pending, .st.skipped { color: var(--gray); }
+    .rows { color: var(--ink-soft); font-size: 12px; white-space: nowrap; }
+    .stage { color: var(--ink-soft); font-size: 12px; }
+    .btn {
+      display: inline-block; padding: 4px 12px; border-radius: 4px;
+      font-size: 12px; font-weight: 500; text-decoration: none; cursor: pointer;
+    }
+    .btn-primary { background: var(--info); color: #fff; }
+    .btn-default { background: #fff; color: var(--ink-mid); border: 1px solid #dcdfe6; }
+    .empty { text-align: center; color: var(--ink-soft); padding: 32px; }
+    .note { color: var(--ink-soft); font-size: 12px; margin-top: 10px; }
+    a { color: var(--info); }
+    .mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; z-index: 99; }
+    .mask.show { display: block; }
+    .modal {
+      position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      width: min(980px, 94vw); max-height: 86vh; overflow: auto;
+      background: #fff; border-radius: 8px; padding: 22px; z-index: 100; display: none;
+    }
+    .modal.show { display: block; }
+    .modal h2 { font-size: 17px; margin: 0 0 10px; }
+    .modal h3 { font-size: 15px; margin: 16px 0 6px; }
+    .modal table { margin-bottom: 10px; font-size: 12px; }
+    .modal td, .modal th { border-bottom: 1px solid #f2f6fc; }
+    .modal code { background: #f7f7f7; padding: 1px 4px; border-radius: 3px; }
+    .modal pre { background: #f7f7f7; padding: 8px; border-radius: 4px; font-size: 12px; }
+    .modal-actions { margin-top: 16px; text-align: right; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>慢查分析 · 批次进度</h1>
+    <div class="sub">
+      批次 #{{ batch_id }} · 实例 {{ batch.instance_name }}
+      {% if batch.db_name %} · 库 {{ batch.db_name }}{% endif %}
+      · 档位 {{ batch.engine_level }}
+      · 3s 刷新 <span id="liveHint" style="color:var(--info)"></span>
+    </div>
+
+    <div class="card">
+      <div class="summary">
+        <div>
+          <div class="label">任务总数</div>
+          <div class="val" id="total">{{ progress.total }}</div>
+        </div>
+        <div>
+          <div class="label">已完成</div>
+          <div class="val" id="done">{{ progress.done }}</div>
+        </div>
+        <div>
+          <div class="label">成功</div>
+          <div class="val" id="success" style="color:var(--good)">{{ progress.success }}</div>
+        </div>
+        <div>
+          <div class="label">失败</div>
+          <div class="val" id="failed" style="color:var(--danger)">{{ progress.failed }}</div>
+        </div>
+        <div>
+          <div class="label">进行中</div>
+          <div class="val" id="running" style="color:var(--warn)">{{ progress.running }}</div>
+        </div>
+        <div>
+          <div class="label">进度</div>
+          <div class="val" id="percent">{{ progress.percent }}<span class="unit">%</span></div>
+          <div class="bar"><i id="bar" style="width:{{ progress.percent }}%"></i></div>
+        </div>
+      </div>
+      <div class="note" id="stateLine">状态：{{ progress.status }}</div>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>SQL 指纹</th>
+            <th>等级</th>
+            <th>范围</th>
+            <th>引擎</th>
+            <th>状态</th>
+            <th>建议</th>
+            <th>耗时</th>
+            <th>说明</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="itemRows">
+          <tr><td colspan="9" class="empty">加载中…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="mask" id="reportMask"></div>
+  <div class="modal" id="reportModal">
+    <h2 id="reportTitle">慢 SQL 优化报告</h2>
+    <div id="reportMeta" class="note" style="margin-bottom:10px;"></div>
+    <div id="reportBody"></div>
+    <div class="modal-actions">
+      <button class="btn btn-default" id="reportClose">关闭</button>
+    </div>
+  </div>
+
+  <script>
+    var BATCH_ID = {{ batch_id }};
+    var timer = null;
+
+    // ---------- 极简 markdown -> HTML（与慢日志页同一套口径的精简版）----------
+    function md_escape(s) {
+      if (s === null || s === undefined) { return ''; }
+      return String(s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function md_inline(escaped) {
+      var codes = [];
+      var ph = String.fromCharCode(0);
+      var t = String(escaped === null || escaped === undefined ? '' : escaped);
+      t = t.replace(/`([^`]+)`/g, function (m, p1) {
+        codes.push(p1); return ph + (codes.length - 1) + ph;
+      });
+      t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      t = t.replace(new RegExp(ph + '([0-9]+)' + ph, 'g'), function (m, n) {
+        return '<code>' + codes[parseInt(n, 10)] + '</code>';
+      });
+      return t;
+    }
+
+    function md_row(line) {
+      var s = String(line).replace(/^[ \t]+|[ \t]+$/g, '');
+      if (s.charAt(0) === '|') { s = s.slice(1); }
+      if (s.charAt(s.length - 1) === '|') { s = s.slice(0, s.length - 1); }
+      var cells = s.split('|');
+      for (var i = 0; i < cells.length; i++) {
+        cells[i] = cells[i].replace(/^[ \t]+|[ \t]+$/g, '');
+      }
+      return cells;
+    }
+
+    function md_is_sep(line) {
+      var s = String(line).replace(/^[ \t]+|[ \t]+$/g, '');
+      if (s.indexOf('|') === -1 || s.indexOf('-') === -1) { return false; }
+      return /^[|\-: \t]+$/.test(s);
+    }
+
+    function md_to_html(md) {
+      var lines = String(md === null || md === undefined ? '' : md).replace(/\r\n/g, '\n').split('\n');
+      var out = [];
+      var i = 0;
+      while (i < lines.length) {
+        var line = lines[i];
+        if (!line.trim()) { i++; continue; }
+        // 表格
+        if (line.indexOf('|') !== -1 && i + 1 < lines.length && md_is_sep(lines[i + 1])) {
+          var head = md_row(line);
+          out.push('<table><thead><tr>');
+          for (var c = 0; c < head.length; c++) {
+            out.push('<th>' + md_inline(md_escape(head[c])) + '</th>');
+          }
+          out.push('</tr></thead><tbody>');
+          i += 2;
+          while (i < lines.length && lines[i].indexOf('|') !== -1 && lines[i].trim()) {
+            var cells = md_row(lines[i]);
+            out.push('<tr>');
+            for (var j = 0; j < head.length; j++) {
+              out.push('<td>' + md_inline(md_escape(cells[j] || '')) + '</td>');
+            }
+            out.push('</tr>');
+            i++;
+          }
+          out.push('</tbody></table>');
+          continue;
+        }
+        // 代码块
+        if (line.indexOf('```') === 0) {
+          var buf = [];
+          i++;
+          while (i < lines.length && lines[i].indexOf('```') !== 0) { buf.push(lines[i]); i++; }
+          i++;
+          out.push('<pre>' + md_escape(buf.join('\n')) + '</pre>');
+          continue;
+        }
+        // 标题
+        var h = line.match(/^(#{1,4})\s+(.*)$/);
+        if (h) {
+          var lvl = Math.min(h[1].length + 1, 5);
+          out.push('<h' + lvl + '>' + md_inline(md_escape(h[2])) + '</h' + lvl + '>');
+          i++;
+          continue;
+        }
+        // 引用
+        if (line.indexOf('> ') === 0) {
+          out.push('<blockquote>' + md_inline(md_escape(line.slice(2))) + '</blockquote>');
+          i++;
+          continue;
+        }
+        // 列表
+        var li = line.match(/^[ \t]*[-*+][ \t]+(.*)$/);
+        if (li) {
+          out.push('<ul><li>' + md_inline(md_escape(li[1])) + '</li></ul>');
+          i++;
+          continue;
+        }
+        out.push('<p>' + md_inline(md_escape(line)) + '</p>');
+        i++;
+      }
+      return out.join('\n');
+    }
+
+    // ---------- 报告弹窗 ----------
+    function show_report(item) {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', '/slowquery/analysis/item/' + item.id + '/', true);
+      xhr.onload = function () {
+        if (xhr.status !== 200) { alert('读取报告失败：HTTP ' + xhr.status); return; }
+        var body = JSON.parse(xhr.responseText);
+        var d = body.data || {};
+        document.getElementById('reportTitle').textContent = '慢 SQL 优化报告';
+        document.getElementById('reportMeta').textContent =
+          '实例：' + (d.instance_name || '-') + ' | 库：' + (d.db_name || '-') +
+          ' | 指纹：' + (d.checksum || '-') + ' | 等级：' + (d.level || '-') +
+          ' | 引擎：' + (d.engine_used || '-') + ' | 范围：' + (d.analysis_scope || '-');
+        document.getElementById('reportBody').innerHTML = md_to_html(d.report_md || '');
+        document.getElementById('reportMask').className = 'mask show';
+        document.getElementById('reportModal').className = 'modal show';
+      };
+      xhr.send();
+    }
+
+    function close_report() {
+      document.getElementById('reportMask').className = 'mask';
+      document.getElementById('reportModal').className = 'modal';
+    }
+
+    document.getElementById('reportClose').onclick = close_report;
+    document.getElementById('reportMask').onclick = close_report;
+
+    // ---------- 轮询 ----------
+    function render_items(items) {
+      var rows = [];
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var fp = (it.sql_fingerprint || it.checksum || '').slice(0, 60);
+        rows.push(
+          '<tr>' +
+          '<td class="tbl-name" title="' + md_escape(it.sql_fingerprint || '') + '">' + md_escape(fp) + '</td>' +
+          '<td>' + md_escape(it.level || '-') + '</td>' +
+          '<td class="stage">' + md_escape(it.analysis_scope || '-') + '</td>' +
+          '<td class="stage">' + md_escape(it.engine_used || '-') + '</td>' +
+          '<td class="st ' + md_escape(it.status || '') + '">' + md_escape(it.status || '-') + '</td>' +
+          '<td class="rows">' + (it.suggestion_count || 0) + '</td>' +
+          '<td class="rows">' + (it.duration_ms || 0) + ' ms</td>' +
+          '<td class="stage">' + md_escape(it.error_message || '') + '</td>' +
+          '<td><button class="btn btn-default" onclick="show_report({' + 'id:' + it.id + '})">看报告</button></td>' +
+          '</tr>'
+        );
+      }
+      if (!rows.length) {
+        rows.push('<tr><td colspan="9" class="empty">暂无条目</td></tr>');
+      }
+      document.getElementById('itemRows').innerHTML = rows.join('');
+    }
+
+    function refresh() {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', '/slowquery/analysis/batch_status/' + BATCH_ID + '/', true);
+      xhr.onload = function () {
+        if (xhr.status !== 200) {
+          document.getElementById('liveHint').textContent = '（读取失败：HTTP ' + xhr.status + '）';
+          return;
+        }
+        var body = JSON.parse(xhr.responseText);
+        var d = body.data || {};
+        document.getElementById('total').textContent = d.total || 0;
+        document.getElementById('done').textContent = d.done || 0;
+        document.getElementById('success').textContent = d.success || 0;
+        document.getElementById('failed').textContent = d.failed || 0;
+        document.getElementById('running').textContent = d.running || 0;
+        document.getElementById('percent').innerHTML = (d.percent || 0) + '<span class="unit">%</span>';
+        var bar = document.getElementById('bar');
+        bar.style.width = (d.percent || 0) + '%';
+        bar.className = (d.status === 'success' ? 'success' : (d.status === 'partial' || d.status === 'failed' ? 'failed' : ''));
+        document.getElementById('stateLine').textContent = '状态：' + (d.status || '-');
+        render_items(d.items || []);
+        if (d.status && d.status !== 'running') {
+          document.getElementById('liveHint').textContent = '（已结束）';
+          if (timer) { clearInterval(timer); timer = null; }
+        }
+      };
+      xhr.send();
+    }
+
+    refresh();
+    timer = setInterval(refresh, 3000);
+  </script>
+</body>
+</html>

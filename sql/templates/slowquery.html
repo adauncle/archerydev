@@ -5,6 +5,16 @@
     <div id="sqladvisor-toolbar" class="btn-group right" style="display:none;">
         <button id=sqladvisor class="btn btn-default" style="" type="button">获取优化建议</button>
     </div>
+    <!-- CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 批量分析工具条 @ mavis -->
+    <!-- 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md -->
+    <!-- 说明: 统计 tab 用 —— 勾选后「一键分析」, 或直接「分析 TOP N」 -->
+    {% if perms.sql.slowquery_analyze %}
+    <div id="slowquery-batch-toolbar" class="btn-group right" style="display:none;">
+        <span id="slowquery_selected_count" class="text-muted" style="line-height:34px;margin-right:8px;">已选 0 条</span>
+        <button id="slowquery_batch_analyze" class="btn btn-primary" type="button">一键分析</button>
+        <button id="slowquery_batch_topn" class="btn btn-default" type="button">分析 TOP N</button>
+    </div>
+    {% endif %}
     <!-- Nav tabs -->
     <ul id="nav-tabs" class="nav nav-tabs" role="tablist">
         <li id="slowsql_tab" class="active">
@@ -12,6 +22,11 @@
         </li>
         <li id="slowsqlinfo_tab">
             <a href="#slowsqlinfo" role="tab" data-toggle="tab">慢日志明细</a>
+        </li>
+        <!-- CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 第三个 tab「分析报告」 @ mavis -->
+        <!-- 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md -->
+        <li id="slowqueryanalysis_tab">
+            <a href="#slowqueryanalysis" role="tab" data-toggle="tab">分析报告</a>
         </li>
         <div class="form-inline pull-right">
             <div class="form-group">
@@ -60,6 +75,13 @@
             <table id="slowsqlinfo-list" data-toggle="table" class="table table-hover"
                    style="table-layout:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></table>
         </div>
+        <!-- 慢查分析报告（Phase 3：批次列表）-->
+        <!-- CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 第三个 tab「分析报告」 @ mavis -->
+        <!-- 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md -->
+        <div id="slowqueryanalysis" role="tabpanel" class="tab-pane fade table-responsive">
+            <table id="slowquery-batch-list" data-toggle="table" class="table table-hover"
+                   style="table-layout:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></table>
+        </div>
     </div>
     <!-- 慢查分析：权限开关（决定明细 tab 是否显示「分析」列）-->
     <!-- CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis -->
@@ -97,6 +119,43 @@
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-default" id="slowquery_report_download">下载 Markdown</button>
+                    <button type="button" class="btn btn-primary" data-dismiss="modal">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- 慢查分析：批次详情弹窗（Phase 3）-->
+    <!-- CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 批次详情弹窗 @ mavis -->
+    <!-- 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md -->
+    <div class="modal fade" id="slowquery_batch_modal" tabindex="-1" role="dialog"
+         aria-labelledby="slowquery_batch_modal_label">
+        <div class="modal-dialog modal-lg" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                    <h4 class="modal-title" id="slowquery_batch_modal_title">批次详情</h4>
+                </div>
+                <div class="modal-body">
+                    <table class="table table-hover table-condensed" style="font-size:12px;">
+                        <thead>
+                        <tr>
+                            <th>SQL 指纹</th>
+                            <th>等级</th>
+                            <th>范围</th>
+                            <th>引擎</th>
+                            <th>状态</th>
+                            <th>建议</th>
+                            <th>耗时</th>
+                            <th>说明</th>
+                            <th>操作</th>
+                        </tr>
+                        </thead>
+                        <tbody id="slowquery_batch_items"></tbody>
+                    </table>
+                </div>
+                <div class="modal-footer">
                     <button type="button" class="btn btn-primary" data-dismiss="modal">关闭</button>
                 </div>
             </div>
@@ -305,8 +364,13 @@
                         slowquery_review();
                     } else if (active_li_id === 'slowsqlinfo_tab') {
                         slowquery_review_history()
+                    } else if (active_li_id === 'slowqueryanalysis_tab') {
+                        slowquery_analysis_batches();
                     }
                 }
+                // CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 批量工具条只在统计 tab 显示 @ mavis
+                // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+                slowquery_sync_batch_toolbar();
             });
         });
     </script>
@@ -314,7 +378,23 @@
     <script>
         //点击sql统计跳转到对应sql列表
         $(function () {
-            $('#slowsql-list').on('click-row.bs.table', function (e, row, element) {
+            // CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 点勾选框不要跳明细 tab @ mavis
+            // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+            // 说明: Phase 3 加了勾选列, 点勾选框时若还跳走就没法勾选了。
+            //       ★ 判据用**事件第 4 个参数 field**（被点的那一列的字段名），
+            //         **不能用 e.target** —— bootstrap-table 的 click-row 事件是在
+            //         **表格元素**上 trigger 的（`this.$el.trigger(...)`），
+            //         e.target 恒为 <table>，拿它去判 name 永远不成立。
+            //         field === 'state' 即勾选列（Phase 3 加的那一列）。
+            //       ★ 另注：click-row 事件是**无条件**触发的
+            //         （bootstrap-table initBodyEvent 里 `trigger("click-row", ...)`
+            //          在 clickToSelect 判断**之前**），
+            //         ⇒ 统计表把 clickToSelect 关掉**不会**破坏"点行跳明细"的原有行为。
+            $('#slowsql-list').on('click-row.bs.table', function (e, row, element, field) {
+                if (field === 'state') {
+                    slowquery_refresh_selected_count();
+                    return;
+                }
                 sessionStorage.setItem('SQLId', row.SQLId);
                 $('#nav-tabs a[href="#slowsqlinfo"]').tab('show')
             });
@@ -348,6 +428,24 @@
                 var is_redis = db_type === 'redis';
                 var sortName = is_redis ? "TotalExecutionCounts" : "MySQLTotalExecutionCounts";
                 var columns = is_redis ? [{
+                        // CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 勾选列 @ mavis
+                        // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+                        // 说明: 上游只写了 clickToSelect:true 但**没有 checkbox 列** ⇒ 点行根本选不中
+                        //       （bootstrap-table 的 clickToSelect 是去点行内的 [name=btSelectItem]）
+                        //       ⇒ 必须真的加一列 checkbox, 勾选状态落在 row.state（field 决定 stateField）
+                        //
+                        // ★ 注意：这列在 **columns 数组里是第 0 个**，但在**渲染出来的 DOM 里不是第 0 个** ——
+                        //   本表 detailView=true ⇒ bootstrap-table 会把「展开图标」列插到最前面
+                        //   （initBody 里 `hasDetailViewIcon` 先 push 一个 <td>detail-icon</td>）
+                        //   ⇒ 实际 DOM 列序是 [展开图标][勾选框][日志统计时间][命令模板]...
+                        //   ⇒ 判断"点的是不是勾选框"要用 click-row 事件的第 4 个参数 field（='state'），
+                        //      不能用 e.target（事件是在 <table>/<tr> 上 trigger 的，e.target 恒为表格元素）。
+                        title: '',
+                        field: 'state',
+                        checkbox: true,
+                        width: 40,
+                        align: 'center'
+                    }, {
                         title: '日志统计时间',
                         field: 'CreateTime',
                         sortable:true
@@ -393,6 +491,15 @@
                         field: 'DurationPct95',
                         sortable:true
                     }] : [{
+                        // CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 勾选列 @ mavis
+                        // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+                        // 说明: 见上面 Redis 分支的同一段注释（上游 clickToSelect 没有 checkbox 列 ⇒ 选不中）
+                        title: '',
+                        field: 'state',
+                        checkbox: true,
+                        width: 40,
+                        align: 'center'
+                    }, {
                         title: '日志统计时间',
                         field: 'CreateTime',
                         sortable:true
@@ -477,11 +584,33 @@
                     showExport: true,
                     exportTypes: ['json', 'sql', 'csv', 'txt', 'xml', 'xlsx'],
                     exportOptions: {
+                        // CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 导出跳过勾选列 @ mavis
+                        // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+                        // 说明（源码依据: common/static/bootstrap-table/js/bootstrap-table-export.min.js
+                        //       的 exportTable()）:
+                        //   ① 导出前会 `o = this.header.stateField; o && hideColumn(o)`
+                        //      ⇒ Phase 3 新加的勾选列（field=state）在导出前被**移出 DOM**；
+                        //   ② 又因为本表 detailView=true && detailViewIcon=true（默认 align=left），
+                        //      插件自己把 `0` 拼到 ignoreColumn 最前面
+                        //      ⇒ 有效 ignoreColumn = [0, 0]。
+                        //   ⇒ 导出时的 DOM 列序 = [detailView 展开图标][日志统计时间][命令模板]...
+                        //      与上游**完全一致** ⇒ ignoreColumn 必须保持上游原值 [0]。
+                        //      ⚠️ **不要**改成 [0,1] —— 那会多跳过一列（数据库名），是回归。
                         ignoreColumn: [0],
                         fileName: 'slowquery_review'
                     },
                     minimumCountColumns: 2,
-                    clickToSelect: true,
+                    // CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 统计表关掉 clickToSelect @ mavis
+                    // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+                    // 说明: 上游写了 clickToSelect:true，但上游**统计表没有 checkbox 列** ⇒
+                    //       这行是死代码（bootstrap-table 的 clickToSelect 是去点行内的
+                    //       [name=btSelectItem]，找不到就什么都不做）。
+                    //       Phase 3 真加了勾选列 ⇒ 它**突然生效** ⇒ 点行会顺带勾选该行，
+                    //       而本表的点行语义是「跳到明细 tab」⇒ 用户想看明细却误勾了一行
+                    //       ⇒ 后面点「一键分析」会把不想分析的 SQL 一起带走。
+                    //       ⇒ 统计表显式关掉，勾选必须**显式点复选框**。
+                    //       （明细表 upstream 本来就有 checkbox 列，它的 clickToSelect 保持原样。）
+                    clickToSelect: false,
                     uniqueId: "id",
                     showToggle: true,
                     cardView: false,
@@ -1109,6 +1238,317 @@ $(function () {
         slowquery_analyze_single($(this).attr('data-sqlid'));
     });
 });
+    </script>
+
+    <!-- CUSTOM-MODIFIED: 2026-12-23 慢查分析 Phase 3 —— 批量分析 / TOP N / 批次列表 @ mavis -->
+    <!-- 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md -->
+    <script>
+        // ============ 勾选与批量触发 ============
+
+        // 当前统计表里被勾选的行（bootstrap-table 的选中态落在 row.state）
+        function slowquery_selected_rows() {
+            try {
+                return $('#slowsql-list').bootstrapTable('getSelections') || [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function slowquery_refresh_selected_count() {
+            var n = slowquery_selected_rows().length;
+            $('#slowquery_selected_count').text('已选 ' + n + ' 条');
+        }
+
+        // CUSTOM-MODIFIED: 2026-12-23 批量工具条只在「慢日志统计」tab 显示 @ mavis
+        // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+        // 说明: 抽出成函数 —— 首屏（slowsql tab 已 active，不触发 shown.bs.tab）
+        //       与切 tab 后共用同一套判定，避免两处逻辑走偏。
+        function slowquery_sync_batch_toolbar() {
+            var activeLi = $('#nav-tabs > li.active');
+            var activeId = activeLi.length ? activeLi.attr('id') : '';
+            if (activeId === 'slowsql_tab') {
+                $('#slowquery-batch-toolbar').show();
+            } else {
+                $('#slowquery-batch-toolbar').hide();
+            }
+        }
+
+        // 当前统计表的筛选条件（实例 / 库 / 时间窗）
+        function slowquery_batch_params() {
+            var start = sessionStorage.getItem('start_date') || '';
+            var end = sessionStorage.getItem('end_date') || '';
+            if (!start || !end) {
+                var dr = $('#reservation').data('daterangepicker');
+                if (dr) {
+                    start = dr.startDate.format('YYYY-MM-DD');
+                    end = dr.endDate.format('YYYY-MM-DD');
+                }
+            }
+            return {
+                instance_name: $('#instance_name').val() || '',
+                db_name: $('#db_name').val() || '',
+                StartTime: start,
+                EndTime: end,
+                engine_level: slowquery_engine_level()
+            };
+        }
+
+        // 「一键分析」：分析**勾选**的 SQL
+        function slowquery_batch_analyze() {
+            var rows = slowquery_selected_rows();
+            if (!rows.length) {
+                alert('请先在统计表里勾选要分析的 SQL（可点行首的勾选框）');
+                return;
+            }
+            var ids = [];
+            for (var i = 0; i < rows.length; i++) {
+                if (rows[i].SQLId) { ids.push(rows[i].SQLId); }
+            }
+            if (!ids.length) {
+                alert('勾选行里没有拿到 SQL 指纹');
+                return;
+            }
+            var params = slowquery_batch_params();
+            // ★ 必须传**逗号分隔字符串**，不能直接传数组：
+            //   jQuery 的 $.ajax 对数组默认序列化成 "SQLIds[]=a&SQLIds[]=b"（键名带方括号），
+            //   后端 request.POST.getlist("SQLIds") 取不到 ⇒ 被判成"没勾选"。
+            //   后端同时兼容 SQLIds[]，但这里传字符串最省事、也最好排查。
+            params.SQLIds = ids.join(',');
+            slowquery_batch_post('/slowquery/analysis/start/', params, '已触发批量分析');
+        }
+
+        // 「分析 TOP N」：按排序键取前 N 条（不需要勾选）
+        function slowquery_batch_topn() {
+            var n = window.prompt('分析 TOP N 条（1~100）', '20');
+            if (n === null) { return; }
+            n = parseInt(n, 10);
+            if (!n || n <= 0) { alert('N 必须是正整数'); return; }
+            if (n > 100) { alert('N 不能超过 100（单批次上限）'); return; }
+            var sortKey = window.prompt(
+                '排序键（留空 = 执行总次数倒序）\n' +
+                '可选: MySQLTotalExecutionCounts / MySQLTotalExecutionTimes / QueryTimeAvg / ' +
+                'ParseTotalRowCounts / ReturnTotalRowCounts',
+                'MySQLTotalExecutionCounts');
+            if (sortKey === null) { return; }
+            var params = slowquery_batch_params();
+            params.N = n;
+            params.sort_key = sortKey || 'MySQLTotalExecutionCounts';
+            params.sort_order = 'desc';
+            slowquery_batch_post('/slowquery/analysis/start_topn/', params, '已触发 TOP ' + n + ' 分析');
+        }
+
+        function slowquery_batch_post(url, params, okTip) {
+            $('#slowquery_batch_analyze, #slowquery_batch_topn').prop('disabled', true);
+            $.ajax({
+                type: 'post',
+                url: url,
+                dataType: 'json',
+                data: params,
+                success: function (res) {
+                    if (!res || res.status !== 0) {
+                        alert('触发失败：' + ((res && res.msg) || '未知错误'));
+                        return;
+                    }
+                    var d = res.data || {};
+                    alert(okTip + '\n批次号：' + d.batch_id + '\n条目数：' + d.total + '\n分片数：' + d.shards);
+                    slowquery_open_progress(d.batch_id);
+                    if (typeof slowquery_analysis_batches === 'function') {
+                        slowquery_analysis_batches();
+                    }
+                },
+                error: function (xhr) {
+                    alert('请求失败：HTTP ' + xhr.status);
+                },
+                complete: function () {
+                    $('#slowquery_batch_analyze, #slowquery_batch_topn').prop('disabled', false);
+                }
+            });
+        }
+
+        // 打开进度页（**新标签页**）—— 不依赖 window.open 的返回值
+        function slowquery_open_progress(batchId) {
+            var url = '/slowquery/analysis/progress/' + batchId + '/';
+            var w = window.open(url, '_blank');
+            if (!w) {
+                alert('浏览器拦截了新标签页，请手动打开：' + url);
+            }
+        }
+
+        // ============ 第三个 tab：分析报告（批次列表）============
+
+        function slowquery_analysis_batches() {
+            var instance_name = $('#instance_name').val() || '';
+            $('#slowquery-batch-list').bootstrapTable('destroy').bootstrapTable({
+                method: 'post',
+                contentType: "application/x-www-form-urlencoded",
+                url: "/slowquery/analysis/batches/",
+                striped: true,
+                cache: false,
+                pagination: true,
+                sidePagination: "server",
+                pageNumber: 1,
+                pageSize: 20,
+                pageList: [20, 50, 100],
+                search: false,
+                showColumns: true,
+                showRefresh: true,
+                showExport: true,
+                exportTypes: ['json', 'csv', 'xlsx'],
+                exportOptions: {fileName: 'slowquery_analysis_batches'},
+                queryParamsType: 'limit',
+                queryParams: function (params) {
+                    return {
+                        instance_name: instance_name,
+                        page: params.offset / params.limit + 1,
+                        size: params.limit
+                    };
+                },
+                // CUSTOM-MODIFIED: 2026-12-23 批次列表要摊平后端信封 @ mavis
+                // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+                // 说明: 本 app 的端点统一返回 {status, msg, data:{...}}，
+                //       而 bootstrap-table 期望**顶层** {total, rows}
+                //       ⇒ 不摊平的话列表永远是「没有找到匹配的记录」。
+                responseHandler: function (res) {
+                    if (res && res.status === 0 && res.data) {
+                        return {
+                            total: res.data.total || 0,
+                            rows: res.data.rows || []
+                        };
+                    }
+                    if (res && res.rows) { return res; }
+                    return {total: 0, rows: []};
+                },
+                columns: [
+                    {title: '批次号', field: 'id', width: 80},
+                    {title: '实例', field: 'instance_name', width: 120},
+                    {title: '库', field: 'db_name', width: 120},
+                    {title: '档位', field: 'engine_level', width: 80},
+                    {
+                        title: '状态', field: 'status', width: 90,
+                        formatter: function (value, row) {
+                            var cls = 'label label-default';
+                            if (value === 'success') { cls = 'label label-success'; }
+                            else if (value === 'partial') { cls = 'label label-warning'; }
+                            else if (value === 'failed') { cls = 'label label-danger'; }
+                            else if (value === 'running') { cls = 'label label-info'; }
+                            var bar = '<div class="progress" style="margin:0;height:12px;">'
+                                + '<div class="progress-bar" role="progressbar" style="width:' + (row.percent || 0) + '%;"></div>'
+                                + '</div>';
+                            return '<span class="' + cls + '">' + value + '</span> ' + (row.percent || 0) + '%' + bar;
+                        }
+                    },
+                    {title: '成功', field: 'success', width: 70},
+                    {title: '失败', field: 'failed', width: 70},
+                    {title: '总数', field: 'total', width: 70},
+                    {title: '触发人', field: 'created_by', width: 110},
+                    {title: '创建时间', field: 'create_time', width: 160},
+                    {
+                        // ★ field 不能复用 'id'：bootstrap-table 的 field→列索引是**一张映射表**，
+                        //   两个列同 field 会互相覆盖（fieldsColumnsIndex）⇒ 单元格与字段的对应关系错位。
+                        title: '操作', field: 'operation', width: 160,
+                        formatter: function (value, row) {
+                            return '<button class="btn btn-xs btn-default" onclick="slowquery_show_batch(' + row.id + ')">详情</button> '
+                                + '<button class="btn btn-xs btn-primary" onclick="slowquery_open_progress(' + row.id + ')">进度</button>';
+                        }
+                    }
+                ]
+            });
+        }
+
+        // 批次详情（条目列表）
+        function slowquery_show_batch(batchId) {
+            $.ajax({
+                type: 'get',
+                url: '/slowquery/analysis/batch/' + batchId + '/',
+                dataType: 'json',
+                success: function (res) {
+                    if (!res || res.status !== 0) {
+                        alert('读取失败：' + ((res && res.msg) || '未知错误'));
+                        return;
+                    }
+                    var d = res.data || {};
+                    var rows = '';
+                    for (var i = 0; i < (d.items || []).length; i++) {
+                        var it = d.items[i];
+                        var fp = (it.sql_fingerprint || it.checksum || '').slice(0, 70);
+                        var retryBtn = (it.status === 'failed')
+                            ? ' <button class="btn btn-xs btn-warning" onclick="slowquery_retry_item(' + it.id + ')">重试</button>' : '';
+                        rows += '<tr>'
+                            + '<td><span title="' + slowquery_md_escape(it.sql_fingerprint || '') + '">' + slowquery_md_escape(fp) + '</span></td>'
+                            + '<td>' + slowquery_md_escape(it.level || '-') + '</td>'
+                            + '<td>' + slowquery_md_escape(it.analysis_scope || '-') + '</td>'
+                            + '<td>' + slowquery_md_escape(it.engine_used || '-') + '</td>'
+                            + '<td>' + slowquery_md_escape(it.status || '-') + '</td>'
+                            + '<td>' + (it.suggestion_count || 0) + '</td>'
+                            + '<td>' + (it.duration_ms || 0) + ' ms</td>'
+                            + '<td>' + slowquery_md_escape(it.error_message || '') + '</td>'
+                            + '<td><button class="btn btn-xs btn-primary" onclick="slowquery_load_report(' + it.id + ');$(\'#slowquery_batch_modal\').modal(\'hide\')">看报告</button>' + retryBtn + '</td>'
+                            + '</tr>';
+                    }
+                    if (!rows) {
+                        rows = '<tr><td colspan="9" class="text-center text-muted">暂无条目</td></tr>';
+                    }
+                    $('#slowquery_batch_modal_title').text(
+                        '批次 #' + d.batch_id + ' · ' + (d.instance_name || '-')
+                        + ' · 状态 ' + (d.status || '-')
+                        + ' · ' + (d.success || 0) + ' 成功 / ' + (d.failed || 0) + ' 失败');
+                    $('#slowquery_batch_items').html(rows);
+                    $('#slowquery_batch_modal').modal('show');
+                },
+                error: function (xhr) {
+                    alert('读取失败：HTTP ' + xhr.status);
+                }
+            });
+        }
+
+        // 单条重试
+        function slowquery_retry_item(itemId) {
+            $.ajax({
+                type: 'post',
+                url: '/slowquery/analysis/retry/' + itemId + '/',
+                dataType: 'json',
+                success: function (res) {
+                    if (!res || res.status !== 0) {
+                        alert('重试失败：' + ((res && res.msg) || '未知错误'));
+                        return;
+                    }
+                    alert('已重新入队');
+                    slowquery_show_batch(res.data.batch_id);
+                },
+                error: function (xhr) {
+                    alert('请求失败：HTTP ' + xhr.status);
+                }
+            });
+        }
+
+        $(function () {
+            $('#slowquery_batch_analyze').on('click', slowquery_batch_analyze);
+            $('#slowquery_batch_topn').on('click', slowquery_batch_topn);
+            $('#slowsql-list').on('check.bs.table', function () {
+                slowquery_refresh_selected_count();
+            });
+            $('#slowsql-list').on('uncheck.bs.table', function () {
+                slowquery_refresh_selected_count();
+            });
+            // CUSTOM-MODIFIED: 2026-12-23 表头「全选」也要刷新计数 @ mavis
+            // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+            $('#slowsql-list').on('check-all.bs.table', function () {
+                slowquery_refresh_selected_count();
+            });
+            $('#slowsql-list').on('uncheck-all.bs.table', function () {
+                slowquery_refresh_selected_count();
+            });
+            $('#slowsql-list').on('load-success.bs.table', function () {
+                slowquery_refresh_selected_count();
+            });
+            // CUSTOM-MODIFIED: 2026-12-23 首屏也要显示批量工具条 @ mavis
+            // 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+            // 说明: 工具条默认 display:none，靠 shown.bs.tab 显示 —— 但**首屏** slowsql tab
+            //       本来就是 active（不会触发 shown.bs.tab）⇒ 打开页面看不到「一键分析」，
+            //       必须切到别的 tab 再切回来才出现 ⇒ 首屏直接按当前激活的 tab 显示。
+            slowquery_sync_batch_toolbar();
+            slowquery_refresh_selected_count();
+        });
     </script>
 {% endblock %}
 

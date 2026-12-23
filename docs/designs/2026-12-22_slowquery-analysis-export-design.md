@@ -1947,6 +1947,18 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 - **故意让某条失败**（注入异常）→ 该条标 failed、其余成功、批次终态 partial → 重试该条成功；
 - TOP N 入口触发 20 条 → 条目集合 = 按执行次数倒序的前 20 条（逐条核对）。
 
+> **验收结果**：全部通过。单元测试 122 项全过（Phase 3 21 + Phase 2 44 + Phase 1 57）；
+> 端到端真跑（真实 django-q 链路）30 条 → 3 片 → 终态 `success`；注入失败 → `partial` → 重试 → `success`；
+> TOP N 20 → 集合与顺序均一致且可复现；浏览器 E2E **PASS 48 / FAIL 0**。
+> 详见 `docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md` §10。
+
+> **本阶段真跑抓出并修掉的 3 个产品 bug**（都是"单测全绿、只有浏览器真跑才暴露"那一类）：
+> ① jQuery 数组参数序列化成 `SQLIds[]` ⇒ 后端取不到 ⇒ 点「一键分析」被判"没勾选"；
+> ② 后端信封 `{status,msg,data}` 与 bootstrap-table 要的顶层 `{total,rows}` 不匹配 ⇒ 批次列表永远空；
+> ③ bootstrap-table `method:'post'` 把分页参数放 POST body，而后端只读 `request.GET` ⇒ 永远第 1 页。
+> 详见同 changelog §10.4 与 §11.1 ~ §11.3。
+
+
 ### Phase 4 —— 导出
 
 - `exporter.py`（xlsx / csv / markdown / html）+ `sql.slowquery_export` 权限；

@@ -503,6 +503,27 @@ if CUSTOM_SLOWQUERY_ANALYZER_ENABLED:
         "CUSTOM_SLOWQUERY_L3_REWRITE_RULES",
         default="or2in,having,orderbynull,distinctstar",
     )
+    ## CUSTOM-MODIFIED: 慢查分析 Phase 3 —— 分片调度 / 配额 / 卡死判定 @ 2026-12-23 @ mavis
+    ## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §5.3 / §5.5 / §5.6
+    ## 关联变更: docs/changelogs/2026-12-23_slowquery-phase3-batch-topn-progress.md
+    ##
+    ## 分片大小（条/片）—— 每片一个 django-q 进程
+    CUSTOM_SLOWQUERY_SHARD_SIZE = env("CUSTOM_SLOWQUERY_SHARD_SIZE", default=10)
+    ## 单批次条数上限 —— **勾选与 TOP N 两条入口都受此限**
+    CUSTOM_SLOWQUERY_MAX_BATCH_ITEMS = env("CUSTOM_SLOWQUERY_MAX_BATCH_ITEMS", default=100)
+    ## TOP N 的默认 N
+    CUSTOM_SLOWQUERY_TOPN_DEFAULT = env("CUSTOM_SLOWQUERY_TOPN_DEFAULT", default=20)
+    ##
+    ## ★ 分片超时（秒）—— django-q 任务级 timeout。
+    ##   必须**显式**传：django-q2 的 worker 是 `timer_value = task.pop("timeout", timeout)`，
+    ##   任务没带 timeout 就用 Q_CLUSTER["timeout"]（=60s）—— 那是**集群默认值**不是分片超时，
+    ##   一条 10 条目的分片在 online 档很容易超过 60s ⇒ 被判超时 ⇒ **worker 被强杀、整片丢失**
+    ##   （redis broker 是 fire-and-forget，不重投）。
+    ##   约束: 必须 > 单条超时(30s) × 分片大小(10) = 300s。
+    CUSTOM_SLOWQUERY_SHARD_TIMEOUT = env("CUSTOM_SLOWQUERY_SHARD_TIMEOUT", default=900)
+    ##
+    ## 卡死判定（秒）—— 条目 running 且心跳早于 now-该值 ⇒ 读时修成 failed
+    CUSTOM_SLOWQUERY_STALE_AFTER = env("CUSTOM_SLOWQUERY_STALE_AFTER", default=600)
     ## CUSTOM-MODIFIED: gh-ost dev-only 凭据 fallback @ 2026-08-06 @ mavis
     ## 134 dev 上 archery instance 的 user/password 字段是历史 mirage 加密密文，
     ## 当前 SECRET_KEY 解不出明文 → instance.get_username_password() 返回密文本身，
