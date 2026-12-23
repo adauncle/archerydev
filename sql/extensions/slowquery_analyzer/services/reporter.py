@@ -234,6 +234,23 @@ def _strip_raw_plan_section(text):
     return "\n".join(lines).rstrip()
 
 
+def _rewrite_reject_note(item):
+    """改写产物被守卫拦下时的醒目提示（没有就不渲染）。
+
+    CUSTOM-MODIFIED: 2026-12-23 @ mavis
+    关联变更: docs/changelogs/2026-12-23_slowquery-rewrite-guard.md
+    """
+    evidence = item.get("evidence") or {}
+    if not evidence.get("rewrite_rejected"):
+        return []
+    reason = evidence.get("rewrite_reject_reason") or "未说明原因"
+    return [
+        "",
+        "> ⚠️ 该改写产物未通过校验（%s），**已不给出可直接执行的改写 SQL**，"
+        "仅保留文字建议。" % reason,
+    ]
+
+
 def render(ctx):
     """渲染报告 Markdown（**纯函数**）。
 
@@ -284,6 +301,8 @@ def render(ctx):
                 lines.append("```sql")
                 lines.append(item["rewrite_sql"])
                 lines.append("```")
+            else:
+                lines += _rewrite_reject_note(item)
             lines.append("")
         if folded:
             lines.append("> 另有 **%d** 条实测类建议已折叠（见附录）。" % folded)
@@ -322,6 +341,8 @@ def render(ctx):
                 lines.append("```sql")
                 lines.append(item["rewrite_sql"])
                 lines.append("```")
+            else:
+                lines += _rewrite_reject_note(item)
             lines.append("")
             lines.append(
                 "> 本条由静态规则匹配得出，**未经实测验证**，请人工确认后再改。"

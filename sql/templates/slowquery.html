@@ -1190,6 +1190,13 @@ function slowquery_analyze_single(sqlid) {
 }
 
 function slowquery_load_report(itemId) {
+    // CUSTOM-MODIFIED: 2026-12-23 报告弹窗由本函数负责 show @ mavis
+    // 关联变更: docs/changelogs/2026-12-23_slowquery-batch-report-modal-not-shown.md
+    // 说明: 原来只有本函数负责「填内容」，**从不 show 弹窗** ——
+    //       「单条分析」那条路是 slowquery_analyze_single() 自己先 show 的（顺手补上了），
+    //       而「批次详情 → 看报告」那条路**没人 show** ⇒ 报告加载好了却看不见弹窗。
+    //       ⇒ show 收归本函数，任何调用点都能拿到可见弹窗（重复 show 是幂等的）。
+    $('#slowquery_report_modal').modal('show');
     $.ajax({
         type: 'get',
         url: '/slowquery/analysis/item/' + itemId + '/',
@@ -1219,6 +1226,29 @@ function slowquery_load_report(itemId) {
                 + xhr.status + '</div>');
         }
     });
+}
+
+// CUSTOM-MODIFIED: 2026-12-23 从批次详情打开报告 @ mavis
+// 关联变更: docs/changelogs/2026-12-23_slowquery-batch-report-modal-not-shown.md
+// 说明: ★ **先关批次弹窗，等它真关掉（hidden.bs.modal）再开报告弹窗**。
+//   原写法是 `slowquery_load_report(id); $('#slowquery_batch_modal').modal('hide')`
+//   —— show 与 hide 顺序反了：Bootstrap 3.3.7 下 hide 的收尾会影响刚 show 的弹窗。
+function slowquery_open_report_from_batch(itemId) {
+    var $batch = $('#slowquery_batch_modal');
+    var open = function () {
+        slowquery_report_md = '';
+        $('#slowquery_report_meta').text('');
+        $('#slowquery_report_body').html(
+            '<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> 正在加载报告…</p>');
+        $('#slowquery_report_modal').modal('show');
+        slowquery_load_report(itemId);
+    };
+    if ($batch.hasClass('in')) {
+        $batch.one('hidden.bs.modal', open);
+        $batch.modal('hide');
+    } else {
+        open();
+    }
 }
 
 // 下载报告 Markdown（FileSaver 已在慢日志页加载）
@@ -1482,7 +1512,7 @@ $(function () {
                             + '<td>' + (it.suggestion_count || 0) + '</td>'
                             + '<td>' + (it.duration_ms || 0) + ' ms</td>'
                             + '<td>' + slowquery_md_escape(it.error_message || '') + '</td>'
-                            + '<td><button class="btn btn-xs btn-primary" onclick="slowquery_load_report(' + it.id + ');$(\'#slowquery_batch_modal\').modal(\'hide\')">看报告</button>' + retryBtn + '</td>'
+                            + '<td><button class="btn btn-xs btn-primary" onclick="slowquery_open_report_from_batch(' + it.id + ')">看报告</button>' + retryBtn + '</td>'
                             + '</tr>';
                     }
                     if (!rows) {

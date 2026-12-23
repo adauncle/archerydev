@@ -746,6 +746,25 @@ for md5, rules in data.items():
 UNION 那条就吐了 `<nil>`；单独传 `unionall` 正常）。
 ⇒ **必须逐条规则单独调用**（每条一次 soar 进程），这样还天然得到了「规则 → 改写后 SQL」的映射。
 
+> **实现回写（2026-12-23，补做「改写产物守卫」）**
+>
+> 上表里 `having` / `distinctstar` 的 ✅ 是**只看了"没报错"的产物**，没验证产物**对不对**。
+> 2026-12-23 在 134 dev 用真实无索引表复核，这两条的产物有问题：
+>
+> | 规则 | 实测产物 | 问题 |
+> |---|---|---|
+> | `having` | `where (update_time > ...) and c > 10 group by biz_no` | **MySQL 报 1054**（WHERE 不能引用 SELECT 别名）⇒ **跑不了** |
+> | `distinctstar` | `SELECT * FROM t WHERE ...`（DISTINCT 没了） | **语义变了**（去重失效） |
+>
+> ⇒ 平台侧加**两道守卫**（`services/rewrite_guard.py`）：
+> ① **语义守卫**（纯函数）：改写后不能丢掉顶层 `DISTINCT` / `GROUP BY` / `LIMIT` / `UNION` / `WHERE`；
+> ② **EXPLAIN 试跑**（只读，不执行）：改写产物在本库能不能被优化器接受（**只对 SELECT 做**）。
+>
+> 任一不过 ⇒ **降级为文字建议**（清空 `rewrite_sql`，保留规则含义 + 写明原因），
+> **不是丢弃** —— 否则等于把一条跑不了的 SQL 交给开发。
+> 详见 `docs/changelogs/2026-12-23_slowquery-rewrite-guard.md`。
+
+
 #### 3.7.6 写语句的"只读在线分析"路线（dml2select）
 
 > 这是实测带出来的**能力升级**：写语句不必退化成"只看指标"。

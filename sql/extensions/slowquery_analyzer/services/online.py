@@ -35,7 +35,7 @@ import re
 import subprocess
 import time
 
-from . import classifier, explain_rewriter
+from . import classifier, explain_rewriter, rewrite_guard
 
 #: EXPLAIN 的 session 超时（毫秒）
 DEFAULT_TIMEOUT_MS = 30000
@@ -528,6 +528,29 @@ def run_online(
     if do_rewrite:
         suggestions, _, noise = run_rewrite_rules(sql or stripped, rules=rewrite_rules, soar_path=path)
         noise_all.extend(noise)
+        # ★ 改写产物守卫（2026-12-23）：soar 的产物可能「改坏了」——
+        #   实测 `having` 规则的产物在 MySQL 上直接报 1054（跑不了），
+        #   `distinctstar` 规则的产物把 DISTINCT 删了（语义变了）。
+        #   ⇒ 过两道守卫（语义守卫 + EXPLAIN 试跑），不合格就**降级为文字建议**
+        #     （清空 rewrite_sql，但保留规则含义 + 写明原因），不是丢弃。
+        #
+        #   EXPLAIN 试跑**只对 SELECT 做**，两个前提：
+        #     ① 原 SQL 的 EXPLAIN 成功 —— 否则说明是库/表本身的问题，判不了改写；
+        #     ② 语句类别是 SELECT —— 写语句不做试跑
+        #        （`EXPLAIN INSERT` 在某些场景会占用自增号号段，且写语句的改写
+        #          由语义守卫兜底）。
+        can_explain = bool(result.get("explain")) and category == classifier.SELECT
+        suggestions = [
+            rewrite_guard.guard_rewrite(
+                s,
+                original_sql=sql or stripped,
+                engine=engine,
+                db_name=db_name,
+                do_explain=can_explain,
+                timeout_ms=timeout_ms,
+            )
+            for s in suggestions
+        ]
         result["suggestions"] = suggestions
         result["explain"]["soar_noise"] = _uniq(noise_all)
 
