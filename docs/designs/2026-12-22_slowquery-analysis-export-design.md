@@ -1924,6 +1924,19 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 - 故意让 EXPLAIN 挂住 → 超时后降级，条目仍 success，报告有降级标注；
 - **A/B 对照**：同一批 SQL，online 档 vs static 档，报告差异符合预期。
 
+> **实现回写（2026-12-23，Phase 2 落地后）**
+>
+> | 设计稿原写法 | 实际落地 | 依据 |
+> |---|---|---|
+> | §3.7.4「输入是 EXPLAIN 的表格文本」 | **必须是 MySQL CLI 竖线表格**（`+---+`）—— Markdown 表格喂给 soar 是**空输出** | §6 of `docs/changelogs/2026-12-22_slowquery-phase2-l3-online-explain.md` |
+> | §3.7.5 改写规则表含 `rmparenthesis` | **soar 0.11.0 没有这条规则**（`-list-rewrite-rules` 实测）⇒ 不实现 | 同上 |
+> | §3.6.8 样本矩阵只列了 14 类 | **分类器原实现漏拦 `EXPLAIN ANALYZE`**（MySQL 8.0.18+ 会真执行）⇒ 已补 | §11.1 of 同上 |
+> | 三层超时第③层「分片 900s」 | **未做**（随 Phase 3 的 django-q 一起交付） | §4 of 同上 |
+>
+> 另有**两个只在应用用户下才复现**的缺陷（soar 自身日志噪声混进 stdout、纯格式差异被当成真改写），
+> 见 `docs/changelogs/2026-12-23_slowquery-soar-stdout-noise.md` 与
+> `docs/changelogs/2026-12-23_slowquery-rewrite-false-positive.md`。
+
 ### Phase 3 —— 批量分析 + 进度页 + TOP N
 
 - `shard.py` + django-q2 接入 + 批次状态端点 + 批次进度页；

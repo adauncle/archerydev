@@ -12,6 +12,13 @@
 （gh-ost 那边已踩过"进度快照与终态不一致"的坑）。
 
 只有 ``Item.status`` 落库 —— 那是真实的执行状态，不是派生值。
+
+## Phase 2 新增 ``explain_plan``
+
+L3 在线 EXPLAIN 的产出**落库**（JSONField）—— 报告 markdown 是给人看的，
+执行计划行 + 解读要能**结构化查询**（Phase 4 导出直接用它，不必再回解析 markdown）。
+字段是 ``default=dict``，L3 没跑时就是空 dict ⇒ **不区分"没跑"与"跑出空"**，
+真正的状态在 ``online_status``（引擎返回值）与 ``report_md`` 里。
 """
 
 from django.db import models
@@ -96,6 +103,12 @@ class SlowQueryAnalysisItem(models.Model):
     analysis_scope = models.CharField("分析范围", max_length=20, blank=True, default="")
     suggestions = models.JSONField("结构化建议", default=list, blank=True)
     report_md = models.TextField("Markdown 报告", blank=True, default="")
+    explain_plan = models.JSONField(
+        "执行计划快照",
+        default=dict,
+        blank=True,
+        help_text="L3 在线 EXPLAIN 的结果：原始行 + soar 解读 + 状态 + 降级原因",
+    )
     engine_used = models.CharField("实际生效引擎", max_length=20, blank=True, default="")
     status = models.CharField(
         "状态",

@@ -40,7 +40,8 @@ def start_single(request):
     """
     instance_name = request.POST.get("instance_name")
     checksum = request.POST.get("SQLId") or request.POST.get("checksum")
-    engine_level = request.POST.get("engine_level") or "static"
+    # 默认档位是 online（设计稿 §3.3）—— Phase 2 才有真正的在线 EXPLAIN
+    engine_level = request.POST.get("engine_level") or "online"
     start_time = request.POST.get("StartTime")
     end_time = request.POST.get("EndTime")
     db_name = request.POST.get("db_name") or ""
@@ -110,6 +111,7 @@ def start_single(request):
             data,
             engine_level=engine_level,
             generated_at=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            instance=instance,
         )
     except Exception as exc:  # pragma: no cover - 兜底
         logger.error("慢查分析失败\n%s" % exc)
@@ -127,6 +129,12 @@ def start_single(request):
     item.engine_used = result["engine_used"]
     item.level = result["level"]
     item.duration_ms = result["duration_ms"]
+    # 在线分析留痕：成败 + 原因 + 执行计划快照（设计稿 §10 Phase 2）
+    item.explain_plan = {
+        "status": result.get("online_status") or "",
+        "message": result.get("online_message") or "",
+        "plan": result.get("explain") or {},
+    }
     item.status = "success"
     item.heartbeat_at = datetime.datetime.now()
     item.save()
@@ -169,6 +177,7 @@ def item(request, item_id):
             "duration_ms": obj.duration_ms,
             "suggestions": obj.suggestions,
             "report_md": obj.report_md,
+            "explain_plan": obj.explain_plan or {},
             "sql_fingerprint": obj.sql_fingerprint,
             "create_time": obj.create_time.strftime("%Y-%m-%d %H:%M:%S")
             if obj.create_time

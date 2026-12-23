@@ -203,6 +203,37 @@ def _notes_block(ctx):
     return lines
 
 
+def _demote_headings(text):
+    """把嵌入内容的标题整体下沉一级（``##`` → ``###``）。
+
+    soar 的解读文本自带 ``## Explain信息`` 这类二级标题，直接嵌进报告会**破坏
+    报告自己的六段式结构**（出现第二个 ``##``）⇒ 统一下沉一级。
+    """
+    out = []
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("#"):
+            line = "#" + line
+        out.append(line)
+    return "\n".join(out)
+
+
+def _strip_raw_plan_section(text):
+    """去掉 soar 解读里重复的「原始执行计划」块。
+
+    我们已经把 EXPLAIN 的原始行**原样**渲染成表格了，soar 输出里那份纵向重复
+    只会让报告变长 ⇒ 去掉，但**不改任何解读内容**。
+    """
+    lines = []
+    skipping = False
+    for line in (text or "").splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            skipping = stripped.lstrip("#").strip() == "原始执行计划"
+        if not skipping:
+            lines.append(line)
+    return "\n".join(lines).rstrip()
+
+
 def render(ctx):
     """渲染报告 Markdown（**纯函数**）。
 
@@ -284,6 +315,13 @@ def render(ctx):
                 lines.append("```sql")
                 lines.append(item["case"])
                 lines.append("```")
+            if item.get("rewrite_sql"):
+                lines.append("")
+                lines.append("**改写建议**：")
+                lines.append("")
+                lines.append("```sql")
+                lines.append(item["rewrite_sql"])
+                lines.append("```")
             lines.append("")
             lines.append(
                 "> 本条由静态规则匹配得出，**未经实测验证**，请人工确认后再改。"
@@ -293,20 +331,42 @@ def render(ctx):
             lines.append("> 另有 **%d** 条同类规则提示已折叠（见附录）。" % folded)
             lines.append("")
 
-    # ---- 五、执行计划（仅 L3 成功时）
+    # ---- 五、执行计划（L3 在线 EXPLAIN；Phase 2 才产出）
     explain = ctx.get("explain")
     lines.append("## 五、执行计划")
     lines.append("")
     if not explain:
-        lines.append("**本次未产出执行计划。**")
+        msg = ctx.get("online_message") or ""
+        if msg:
+            lines.append("**本次未产出执行计划。**（%s）" % msg)
+        else:
+            lines.append("**本次未产出执行计划。**")
         lines.append("")
     else:
-        for row in explain.get("rows") or []:
-            lines.append(row)
-        if explain.get("digest"):
+        if explain.get("dml_to_select"):
+            lines.append(
+                "> 该语句是**写语句**，已转成等价 SELECT 后分析，**原语句未被执行**；"
+                "执行计划反映 WHERE 条件，**不反映 SET 列的宽度代价**。"
+            )
             lines.append("")
-            lines.append(explain["digest"])
-        lines.append("")
+        columns = explain.get("columns") or []
+        rows = explain.get("rows") or []
+        if columns and rows:
+            lines.append("**EXPLAIN 原始输出：**")
+            lines.append("")
+            lines.append("| " + " | ".join(str(c) for c in columns) + " |")
+            lines.append("|" + "|".join(["---"] * len(columns)) + "|")
+            for row in rows:
+                cells = ["" if c is None else str(c) for c in row]
+                lines.append("| " + " | ".join(cells) + " |")
+            lines.append("")
+        digest = explain.get("digest") or ""
+        if digest:
+            lines.append(_demote_headings(_strip_raw_plan_section(digest)))
+            lines.append("")
+        if explain.get("digest_message"):
+            lines.append("> 执行计划解读未产出：%s" % explain["digest_message"])
+            lines.append("")
 
     # ---- 六、附录
     lines += _sources(ctx)

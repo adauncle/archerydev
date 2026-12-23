@@ -488,6 +488,21 @@ if CUSTOM_SLOWQUERY_ANALYZER_ENABLED:
     )
     ## soar 单条子进程超时（秒）
     CUSTOM_SLOWQUERY_SOAR_TIMEOUT = env("CUSTOM_SLOWQUERY_SOAR_TIMEOUT", default=30)
+    ## CUSTOM-MODIFIED: 慢查分析 Phase 2 —— L3 在线 EXPLAIN 的超时与改写规则 @ 2026-12-22 @ mavis
+    ## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §3.6.1 / §3.7.5
+    ## 关联变更: docs/changelogs/2026-12-22_slowquery-phase2-l3-online-explain.md
+    ##
+    ## EXPLAIN 的 session 超时（毫秒）—— 走 engine.query(max_execution_time=...)
+    ## ⇒ 服务端 set session max_execution_time=N，超时即中断，不会挂死分析。
+    CUSTOM_SLOWQUERY_L3_TIMEOUT = env("CUSTOM_SLOWQUERY_L3_TIMEOUT", default=30000)
+    ##
+    ## 改写规则白名单（逗号分隔）—— 每条规则**单独**调一次 soar
+    ## （实测: 一次传多条规则会返回 <nil>）。
+    ## 全部选"不需要连库"的规则; star2columns 要列名, 本期不纳入。
+    CUSTOM_SLOWQUERY_L3_REWRITE_RULES = env(
+        "CUSTOM_SLOWQUERY_L3_REWRITE_RULES",
+        default="or2in,having,orderbynull,distinctstar",
+    )
     ## CUSTOM-MODIFIED: gh-ost dev-only 凭据 fallback @ 2026-08-06 @ mavis
     ## 134 dev 上 archery instance 的 user/password 字段是历史 mirage 加密密文，
     ## 当前 SECRET_KEY 解不出明文 → instance.get_username_password() 返回密文本身，

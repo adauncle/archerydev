@@ -27,6 +27,8 @@
 本模块不 import django，可脱离 Django 直接单测。
 """
 
+import re
+
 import sqlparse
 
 #: 分类结果
@@ -36,6 +38,15 @@ WRITE = "write"
 DDL = "ddl"
 OTHER = "other"
 REJECT = "reject"
+
+#: ``EXPLAIN ANALYZE`` —— MySQL 8.0.18+ 会**真执行**该语句 ⇒ 必须拦在分类器这一层
+#: （设计稿 §3.6.8 样本 12）。注意：单纯的 ``EXPLAIN`` 不执行，是安全的 meta 语句。
+EXPLAIN_ANALYZE_RE = re.compile(r"\bexplain\s+analyze\b", re.I)
+
+
+def has_explain_analyze(sql):
+    """SQL 里是否含 ``EXPLAIN ANALYZE``（大小写不敏感）"""
+    return bool(EXPLAIN_ANALYZE_RE.search(sql or ""))
 
 #: 允许进入在线执行通道（L3）的类别 —— Phase 1 不连库，这里只是把口径固定下来
 ONLINE_ALLOWED = (SELECT, META)
@@ -159,12 +170,26 @@ def classify(sql):
         result["reason"] = "SQL 为空"
         return result
 
+    # 剥离注释（**先做**，这样即使后面被拒，stripped_sql 也带得上，
+    # 下游（改写器）能拿到"被审计过的那一份"文本而不是空串）
+    try:
+        stripped = sqlparse.format(sql, strip_comments=True).strip()
+    except Exception as exc:
+        result["reason"] = "SQL 解析失败：%s" % exc
+        return result
+    result["stripped_sql"] = stripped
+
     # ① MySQL 特注释：服务端会执行里面的内容，而 sqlparse 整体当注释吞掉
     if "/*!" in sql:
         result["reason"] = "含 MySQL 特注释 /*!（服务端会执行其中内容，静态分析不安全）"
         return result
 
-    # ② 多语句
+    # ② EXPLAIN ANALYZE：MySQL 8.0.18+ 会**真执行**该语句（单纯的 EXPLAIN 不执行）
+    if has_explain_analyze(sql):
+        result["reason"] = "含 EXPLAIN ANALYZE（会真执行该语句），拒绝分析"
+        return result
+
+    # ③ 多语句
     try:
         statements = sqlparse.parse(sql)
     except Exception as exc:  # pragma: no cover - sqlparse 极少抛异常
@@ -175,9 +200,7 @@ def classify(sql):
         result["reason"] = "多语句（%d 条），拒绝分析" % len(statements)
         return result
 
-    # ③ 剥离注释后分类
-    stripped = sqlparse.format(sql, strip_comments=True).strip()
-    result["stripped_sql"] = stripped
+    # ④ 剥离注释后分类
     if not stripped:
         result["reason"] = "剥离注释后 SQL 为空"
         return result

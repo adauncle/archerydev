@@ -26,6 +26,18 @@
                         data-live-search="true">
                 </select>
             </div>
+            <!-- CUSTOM-MODIFIED: 2026-12-22 慢查分析 Phase 2 —— 引擎档位选择 @ mavis -->
+            <!-- 关联变更: docs/changelogs/2026-12-22_slowquery-phase2-l3-online-explain.md -->
+            <!-- 默认 online（设计稿 §3.3）：在线分析会连目标实例取执行计划 -->
+            {% if perms.sql.slowquery_analyze %}
+            <div class="form-group">
+                <select id="slowquery_engine_level" class="form-control" name="engine_level"
+                        title="分析引擎档位:">
+                    <option value="online" selected>在线分析（含执行计划）</option>
+                    <option value="static">静态分析（不连库）</option>
+                </select>
+            </div>
+            {% endif %}
             <div class="form-group">
                 <div id="reservation" class="form-control"
                      style="background: #fff; cursor: pointer; padding: 5px 10px; border: 1px solid #ccc; width: 100%">
@@ -784,11 +796,12 @@
     <!-- 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §6.2 -->
     <!-- 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md -->
     <script>
-// 慢查分析（Phase 1：单条分析）—— 行内「分析」按钮 + 报告弹窗
+// 慢查分析（Phase 1：单条分析；Phase 2：可选 online 档取执行计划）—— 行内「分析」按钮 + 报告弹窗
 // CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis
 // 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §6.2
 // 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
-// 批量 / TOP N / 导出在 Phase 3 / Phase 4；本期只有 static 档，不提供档位选择。
+//          docs/changelogs/2026-12-22_slowquery-phase2-l3-online-explain.md
+// 批量 / TOP N / 导出在 Phase 3 / Phase 4；引擎档位（static / online）在工具栏选择。
 
 // ============ 极简 markdown -> HTML（不引第三方库）============
 // 报告正文里带 SQL 片段，必须「先转义再渲染」，否则 SQL 里的 < > & 会破坏页面结构。
@@ -992,6 +1005,14 @@ function slowquery_md_to_html(md) {
 // ============ 分析主流程 ============
 var slowquery_report_md = '';
 
+// 引擎档位（Phase 2）：默认 online —— 在线分析会连目标实例取执行计划
+// CUSTOM-MODIFIED: 2026-12-22 慢查分析 Phase 2 @ mavis
+// 关联变更: docs/changelogs/2026-12-22_slowquery-phase2-l3-online-explain.md
+function slowquery_engine_level() {
+    var v = $('#slowquery_engine_level').val();
+    return (v === 'static') ? 'static' : 'online';
+}
+
 function slowquery_analyze_single(sqlid) {
     var instance_name = $('#instance_name').val();
     if (!instance_name) {
@@ -1005,7 +1026,7 @@ function slowquery_analyze_single(sqlid) {
 
     slowquery_report_md = '';
     $('#slowquery_report_meta').text('');
-    $('#slowquery_report_body').html('<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> 正在分析…（指标规则 + soar 静态分析，通常数秒）</p>');
+    $('#slowquery_report_body').html('<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> 正在分析…（指标规则 + soar 静态分析' + (slowquery_engine_level() === 'online' ? ' + 在线执行计划' : '') + '，通常数秒至数十秒）</p>');
     $('#slowquery_report_modal').modal('show');
 
     $.ajax({
@@ -1015,7 +1036,7 @@ function slowquery_analyze_single(sqlid) {
         data: {
             instance_name: instance_name,
             SQLId: sqlid,
-            engine_level: 'static',
+            engine_level: slowquery_engine_level(),
             StartTime: startDate,
             EndTime: endDate,
             db_name: dbName
