@@ -78,5 +78,16 @@ SELECT o1,o2,o3 FROM tbl WHERE o1 = 14 OR o1 = 17
 
 ## 6. 遗留
 
-- 110 prod 未部署（待授权）：需同步 `services/reporter.py` 并重启 `archery-v114-gunicorn` 与
-  `archery-v114-qcluster`（两个服务都加载渲染器）。
+- 110 prod 已上线（2026-12-24 16:16，已获授权）。
+
+## 7. 110 prod 上线记录（2026-12-24 16:16）
+
+| 项 | 实际结果 |
+|----|----------|
+| 上线前核对 | prod 现有 `reporter.py` md5 `5c318c932e1ad541f1a31f8e10b007a8`（17841 B）与仓库改动前版本**逐字节一致** ⇒ 可安全覆盖，未覆盖掉 prod 上的其它改动 |
+| 备份 | `/dbdata/archery_v114_c9236a0/_bak_report_disclaimer_20261224/reporter.py.orig`（md5 同上） |
+| 落位 | 新文件 md5 `89b162b2ad232b4b3cf3a5ee9acd595c`（17576 B），属主 `archery:archery`、权限 `664`；`py_compile` 通过 |
+| 服务 | `archery-v114-gunicorn` / `archery-v114-qcluster` 均于 16:16:47 重启并 active（**两个服务都要重启**：单条分析在 web 进程渲染、批量分析在 worker 侧渲染） |
+| 零写入验证 | 用 prod 存的真实条目（id=8，实例「prod core for etc慢日志」）的 SQL 跑真实引擎（static 档，不连库）：新报告 §四 共 5 条待确认项，免责话术三项检查全 **False**，证据等级标签在、小节标题为新文案；**batch=5 / item=8 前后一致 ⇒ 零写入** |
+| 存量 | 存量条目的 `report_md` 仍是旧文案（报告在分析时渲染并存库，存量不变属预期）→ 重新分析一次即为新文案 |
+| 清理 | 本次 `/tmp` 临时物已清空 |
