@@ -4,26 +4,44 @@
 CUSTOM-MODIFIED: 慢查日志分析与导出 Phase 1 新增 2 个权限码 @ 2026-12-22 @ mavis
 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §8.1 / §8.3
 关联变更: docs/changelogs/2026-12-22_slowquery-phase1-l1-l2-report.md
+          docs/changelogs/2026-12-24_slowquery-deploy-110prod.md §3.1
 
 背景（这是一个容易漏的坑）:
     只在 ``sql/models.py`` 的 ``Permission.Meta.permissions`` 里加权限码是**不够**的。
-    Django 的 ``post_migrate -> create_permissions`` 读的是**迁移状态里的模型**
-    （``django_migrations`` 记录的那份），不是 models.py 的当前代码。
-    所以只要没补迁移，``auth_permission`` 里就不会有新权限码，
-    表现为: 前端 ``perms.sql.slowquery_analyze`` 恒假（按钮不显示），
-            后端 ``permission_required("sql.slowquery_analyze")`` 恒 403。
+    ``auth_permission`` 里要有对应的行, 前端 ``perms.sql.slowquery_analyze`` 才为真、
+    后端 ``permission_required("sql.slowquery_analyze")`` 才不 403。
 
-    本迁移做两件事:
-    1) AlterModelOptions: 把迁移状态里 permission 的 options 同步成 models.py 的现状
-       （含本次新增的 2 个权限码）—— 之后 post_migrate 会自动创建 auth_permission 行；
-    2) RunPython: 幂等地显式补建这 2 行（不依赖 post_migrate 的执行时机），可回滚。
+本迁移做一件事:
+    按 ContentType ``sql | permission`` **幂等**补建这 2 个权限码（可回滚）。
+    与既有 ``0003~0007`` 的写法一致（都只 RunPython、不动 state）。
 
-    ContentType 用 ``sql | permission``，与既有 menu_* 权限码保持一致
-    （admin 后台能搜到、能分配给用户/用户组）。
+★ 为什么只用 RunPython、**不用** AlterModelOptions（2026-12-24 上 110 prod 时踩到）:
+    ``sql/migrations/0001_initial.py`` 在二次开发仓库里不是上游原版, 而是 2026-09-17
+    为修 lazy reference 写的 **stub**（SeparateDatabaseAndState, 只建 5 个模型 state:
+    ResourceGroup / Users / Instance / SqlWorkflow / WorkflowAudit）。
 
-    注: sql app 另有 4 项**与本次无关**的既有迁移漂移
-        (sqlexportworkflow.group_id/group_name、id 字段、2 个 workflow_type choices)，
-        本次不动 —— 所以这里没有用整体 makemigrations 生成。
+    ⇒ **110 prod 的 sql app 迁移 state 里根本没有 ``permission`` 这个模型**
+      （134 dev 运行目录里放的是上游完整版 0001_initial.py, state 里有 33 个模型 ⇒
+        同一个迁移文件在 dev 跑得通、在 prod 报
+        ``KeyError: ('sql', 'permission')``）。
+
+    ``AlterModelOptions(name="permission")`` 需要 state 里已有该模型 ⇒ prod 必炸。
+    而它想达到的效果（让 ``post_migrate`` 建权限码）:
+      - ``post_migrate`` 的 ``create_permissions`` 用的是**真实模型**的
+        ``_meta.permissions``（不是迁移 state）⇒ models.py 加了就会建;
+      - 本迁移的 RunPython 也会**显式幂等**建 ⇒ 双保险, 不依赖 post_migrate 时机。
+
+    ★ 不改成"把 stub 换成上游完整版": 0001 在两台机器的库里都已记录为已应用（不会重跑）,
+      但它决定后续迁移算出来的 state ⇒ 换完整版会让已应用的 0002~0007 在新 state 上重算,
+      触发 FieldDoesNotExist / "Model already exists" 等一串状态不一致;
+      且同一份文件还要在 dev（state 完整）与 prod（state 残缺）**两边都跑得通** ⇒ 走最小改动。
+
+ContentType 用 ``sql | permission``, 与既有 menu_* 权限码保持一致
+（admin 后台能搜到、能分配给用户/用户组）。
+
+注: sql app 另有若干项**与本次无关**的既有迁移漂移
+    (sqlexportworkflow.group_id/group_name、id 字段、2 个 workflow_type choices、
+     以及 stub 0001_initial 造成的 state 缺 28 个模型), 本次不动。
 """
 from django.db import migrations
 
@@ -32,6 +50,10 @@ NEW_PERMS = {
     "slowquery_analyze": "触发慢查日志分析",
     "slowquery_export": "导出慢查分析结果",
 }
+
+#: sql.models.Permission.Meta.permissions 里与之配套的两行（保持与 models.py 一致）
+#:   ("slowquery_analyze", "触发慢查日志分析"),
+#:   ("slowquery_export",  "导出慢查分析结果"),
 
 
 def create_slowquery_perms(apps, schema_editor):
@@ -66,71 +88,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AlterModelOptions(
-            name="permission",
-            options={
-                "managed": True,
-                "permissions": (
-        ('menu_dashboard', '菜单 Dashboard'),
-        ('menu_sqlcheck', '菜单 SQL审核'),
-        ('menu_sqlworkflow', '菜单 SQL上线'),
-        ('menu_sqlanalyze', '菜单 SQL分析'),
-        ('menu_query', '菜单 SQL查询'),
-        ('menu_sqlquery', '菜单 在线查询'),
-        ('menu_queryapplylist', '菜单 权限管理'),
-        ('menu_sqloptimize', '菜单 SQL优化'),
-        ('menu_sqladvisor', '菜单 优化工具'),
-        ('menu_slowquery', '菜单 慢查日志'),
-        ('menu_instance', '菜单 实例管理'),
-        ('menu_instance_list', '菜单 实例列表'),
-        ('menu_dbdiagnostic', '菜单 会话管理'),
-        ('menu_database', '菜单 数据库管理'),
-        ('menu_instance_account', '菜单 实例账号管理'),
-        ('menu_param', '菜单 参数配置'),
-        ('menu_param_compare', '菜单 参数对比'),
-        ('menu_data_dictionary', '菜单 数据字典'),
-        ('menu_tools', '菜单 工具插件'),
-        ('menu_archive', '菜单 数据归档'),
-        ('menu_my2sql', '菜单 My2SQL'),
-        ('menu_schemasync', '菜单 SchemaSync'),
-        ('menu_system', '菜单 系统管理'),
-        ('menu_document', '菜单 相关文档'),
-        ('menu_openapi', '菜单 OpenAPI'),
-        ('sql_submit', '提交SQL上线工单'),
-        ('sql_review', '审核SQL上线工单'),
-        ('sql_execute_for_resource_group', '执行SQL上线工单(资源组粒度)'),
-        ('sql_execute', '执行SQL上线工单(仅自己提交的)'),
-        ('sql_analyze', '执行SQL分析'),
-        ('optimize_sqladvisor', '执行SQLAdvisor'),
-        ('optimize_sqltuning', '执行SQLTuning'),
-        ('optimize_soar', '执行SOAR'),
-        ('query_applypriv', '申请查询权限'),
-        ('query_mgtpriv', '管理查询权限'),
-        ('query_review', '审核查询权限'),
-        ('query_submit', '提交SQL查询'),
-        ('query_all_instances', '可查询所有实例'),
-        ('query_resource_group_instance', '可查询所在资源组内的所有实例'),
-        ('process_view', '查看会话'),
-        ('process_kill', '终止会话'),
-        ('tablespace_view', '查看表空间'),
-        ('trx_view', '查看事务信息'),
-        ('trxandlocks_view', '查看锁信息'),
-        ('instance_account_manage', '管理实例账号'),
-        ('param_view', '查看实例参数列表'),
-        ('param_edit', '修改实例参数'),
-        ('data_dictionary_export', '导出数据字典'),
-        ('archive_apply', '提交归档申请'),
-        ('archive_review', '审核归档申请'),
-        ('archive_mgt', '管理归档申请'),
-        ('audit_user', '审计权限'),
-        ('query_download', '在线查询下载权限'),
-        ('offline_download', '离线下载权限'),
-        ('menu_sqlexportworkflow', '菜单 数据导出'),
-        ('sqlexport_submit', '提交数据导出'),
-        ('slowquery_analyze', '触发慢查日志分析'),
-        ('slowquery_export', '导出慢查分析结果'),
-    ),
-            },
-        ),
         migrations.RunPython(create_slowquery_perms, reverse_drop_slowquery_perms),
     ]
