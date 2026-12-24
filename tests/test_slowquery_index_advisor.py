@@ -282,14 +282,17 @@ def test_report_renders_ddl_block():
     assert "```sql" in md
 
 
-def test_report_footer_not_claiming_static_rule():
-    """★ 索引顾问的依据是实测 EXPLAIN + 元数据，**不是**静态规则匹配 ⇒
-    页脚不能写「本条由静态规则匹配得出」"""
+def test_report_has_no_per_item_disclaimer():
+    """★ 报告里不再给待确认项挂免责话术（「未经实测验证，请人工确认后再改」这类
+    没有行动价值的结论）；证据等级只在「来源」标签里说一次。"""
     md = _render_one(_one_suggestion())
-    assert "依据**实测执行计划（EXPLAIN）+ 表结构元数据**得出" in md
     assert "本条由静态规则匹配得出" not in md
-    # 来源标签也要说清是「实测支撑 + 推断」
+    assert "未经实测验证" not in md
+    assert "请人工确认后再改" not in md
+    # 证据等级仍要出现（单点权威：只在「来源」标签里）
     assert "（实测支撑 + 推断）" in md
+    # 要动手前的注意事项写在正文里（不是另起一段免责脚注）
+    assert "请先评估写入频率、磁盘余量与该列的选择性再执行" in md
 
 
 def test_report_keeps_index_suggestion_first():

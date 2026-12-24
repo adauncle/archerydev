@@ -125,6 +125,24 @@ def test_reporter_snapshot_measured_and_inferred_split():
     assert "ALTER TABLE t ADD INDEX idx_a (a);" in md
 
 
+def test_reporter_inferred_item_has_no_disclaimer_but_keeps_content():
+    """★ 待确认项不再挂免责话术（「未经实测验证，请人工确认后再改」），
+    但条目本身的内容（标题 / 规则码 / 说明 / 示例）一条都不能丢。"""
+    md = reporter.render(_ctx())
+    # 内容保留
+    assert "### [待确认] 建议给字段加别名" in md
+    assert "`ARG.002`" in md
+    assert "soar 的静态建议。" in md
+    assert "SELECT a FROM t" in md
+    # 免责话术全部消失
+    assert "本条由静态规则匹配得出" not in md
+    assert "未经实测验证" not in md
+    assert "请人工确认后再改" not in md
+    # 证据等级只在「来源」标签里出现一次
+    assert "（规则推断）" in md
+    assert "## 四、待确认项（不直接算 P0，证据等级见每条「来源」）" in md
+
+
 def test_reporter_never_shows_soar_score():
     md = reporter.render(_ctx())
     assert "★" not in md

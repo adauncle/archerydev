@@ -17,6 +17,15 @@
    放进报告会直接误导。
 3. **P0 只接受 measured** —— inferred 的建议最高 P1，且单独归到"待确认项"。
 
+## CUSTOM-MODIFIED: 2026-12-24 待确认项不再挂免责话术 @ mavis
+## 关联变更: docs/changelogs/2026-12-24_slowquery-report-drop-inferred-disclaimer.md
+
+4. **不写没有行动价值的结论话术** —— 「本条由静态规则匹配得出，未经实测验证，请人工确认后再改」
+   这类免责句对整改没有指导意义，报告里不再出现：
+   * 证据等级**只在「来源」标签里说一次**（规则推断 / 实测支撑 + 推断），不逐条重复；
+   * 要动手前的注意事项**写在建议正文里**（索引顾问那条 detail 末尾已有 ⚠️ 段），
+     不再另起一段免责脚注。
+
 本模块**不 import 任何 django 模块**，输入固定 → 输出固定 ⇒ 可做快照断言。
 """
 
@@ -298,23 +307,6 @@ def _evidence_label(item):
     return "规则推断"
 
 
-def _inferred_footer(item):
-    """「待确认项」每条末尾的免责说明（按来源区分措辞）。
-
-    CUSTOM-MODIFIED: 2026-12-23 @ mavis
-    关联变更: docs/changelogs/2026-12-23_slowquery-index-advisor-ddl.md
-    """
-    if item.get("source") == "index_advisor":
-        # 索引顾问**不是**静态规则匹配：它读的是实测 EXPLAIN + 表结构元数据
-        return (
-            "> 本条依据**实测执行计划（EXPLAIN）+ 表结构元数据**得出，"
-            "不是静态规则匹配：「表上没有可用索引」是实测事实，"
-            "「该建哪个索引」是推断 ⇒ 请先确认该列的选择性、"
-            "复合索引的列序、写入放大与磁盘余量再动手。"
-        )
-    return "> 本条由静态规则匹配得出，**未经实测验证**，请人工确认后再改。"
-
-
 def render(ctx):
     """渲染报告 Markdown（**纯函数**）。
 
@@ -374,7 +366,7 @@ def render(ctx):
             lines.append("")
 
     # ---- 四、待确认项（inferred）
-    lines.append("## 四、待确认项（规则推断，不直接算 P0）")
+    lines.append("## 四、待确认项（不直接算 P0，证据等级见每条「来源」）")
     lines.append("")
     if not inferred:
         lines.append("**无规则推断类建议。**")
@@ -412,8 +404,6 @@ def render(ctx):
             else:
                 lines += _rewrite_reject_note(item)
             lines += _ddl_block(item)
-            lines.append("")
-            lines.append(_inferred_footer(item))
             lines.append("")
         if folded:
             lines.append("> 另有 **%d** 条同类规则提示已折叠（见附录）。" % folded)
