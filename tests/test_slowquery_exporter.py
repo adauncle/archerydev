@@ -365,3 +365,94 @@ def test_html_escapes_markup():
     html = ex.render_html(data).decode("utf-8")
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;" in html
+
+
+# ---------------------------------------------------------------- 耗时精度（2026-12-24 prod 真跑发现）
+
+
+def test_avg_query_time_keeps_sub_millisecond_precision():
+    """★ 亚毫秒耗时**不能被压成 0**。
+
+    110 prod 真跑一批（batch_id=1）时发现：按执行次数倒序的 TOP3 平均耗时只有
+    0.000491 / 0.000404 / 0.000367 秒 ⇒ 旧的 ``round(..., 3)`` 全部变成 0.0，
+    整改单里「平均耗时(s)」一列全是 0，收件人会以为取数错了。
+    ⇒ 秒级以下保留 6 位（与列表页 ``round(avg, 6)`` 口径一致）。
+    """
+    item = _item(metrics={
+        "ts_cnt": 3530340,
+        "Query_time_sum": 1733.9881591796875,
+        "Query_time_pct_95": 0.0008,
+        "Rows_examined_sum": 24985892.0,
+        "Rows_sent_sum": 100.0,
+    })
+    row = ex.build_rows([item])[0]
+    assert row["avg_query_time"] == 0.000491
+    assert row["avg_query_time"] != 0
+    # P95 同口径
+    assert row["p95_query_time"] == 0.0008
+
+
+def test_avg_query_time_keeps_large_value_readable():
+    """大数**不要微秒噪声**：>=1s 保留 3 位（1733.9881591796875 -> 1733.988）"""
+    item = _item(metrics={
+        "ts_cnt": 1000,
+        "Query_time_sum": 1733988.1591796875,
+        "Query_time_pct_95": 42.123456,
+        "Rows_examined_sum": 500000.0,
+        "Rows_sent_sum": 10.0,
+    })
+    row = ex.build_rows([item])[0]
+    assert row["avg_query_time"] == 1733.988
+    assert row["p95_query_time"] == 42.123
+
+
+def test_round_time_boundaries():
+    """自适应精度的分界：|v| < 1 用 6 位，>= 1 用 3 位"""
+    assert ex._round_time(0.9999999) == 1.0  # 0.9999999 -> 6 位 -> 1.0
+    assert ex._round_time(0.00000049) == 0.0  # 极小值仍是 0（真的等于 0）
+    assert ex._round_time(0.000491) == 0.000491
+    assert ex._round_time(1.0) == 1.0
+    assert ex._round_time(12.3456789) == 12.346
+
+
+def test_xlsx_avg_query_time_cell_not_zero():
+    """★ 落地核对：xlsx 单元格里**不能是 0**（亚毫秒查询）"""
+    import io
+
+    from openpyxl import load_workbook
+
+    item = _item(metrics={
+        "ts_cnt": 3530340,
+        "Query_time_sum": 1733.9881591796875,
+        "Query_time_pct_95": 0.0008,
+        "Rows_examined_sum": 24985892.0,
+        "Rows_sent_sum": 100.0,
+    })
+    content = ex.render_xlsx(ex.build_data(_batch_info(), [item]))
+    wb = load_workbook(io.BytesIO(content))
+    ws = wb["整改清单"]
+    header = [c.value for c in ws[1]]
+    idx = header.index("平均耗时(s)") + 1
+    assert ws.cell(row=2, column=idx).value == 0.000491
+
+
+def test_all_four_formats_share_same_time_precision():
+    """★ 四种格式的耗时**必须是同一个值**（md 曾硬编码 %.3f ⇒ 与其它格式不一致）"""
+    item = _item(metrics={
+        "ts_cnt": 3530340,
+        "Query_time_sum": 1733.9881591796875,
+        "Query_time_pct_95": 0.0008,
+        "Rows_examined_sum": 24985892.0,
+        "Rows_sent_sum": 100.0,
+    })
+    data = ex.build_data(_batch_info(), [item])
+    truth = data["rows"][0]["avg_query_time"]
+    assert truth == 0.000491
+
+    csv_text = ex.render_csv(data).decode("utf-8-sig")
+    md_text = ex.render_markdown(data)
+    html_text = ex.render_html(data).decode("utf-8")
+
+    assert "0.000491" in csv_text
+    assert "0.000491" in md_text, "md 仍把耗时压到 3 位"
+    assert "0.000491" in html_text

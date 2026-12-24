@@ -362,6 +362,148 @@ def test_run_shard_does_not_raise_and_continues(monkeypatch):
     assert bad.heartbeat_at is not None
 
 
+# ---------------------------------------------------------------- 批次结束时间（2026-12-24 prod 真跑发现）
+
+
+def _fake_analyze(data, **kwargs):
+    return {
+        "suggestions": [],
+        "report_md": "# 报告",
+        "analysis_scope": "static_only",
+        "engine_used": "static",
+        "level": "P1",
+        "duration_ms": 5,
+        "online_status": "not_run",
+        "online_message": "",
+        "explain": None,
+    }
+
+
+@pytest.mark.django_db
+def test_run_shard_writes_batch_finish_time_when_batch_terminated(monkeypatch):
+    """★ 批量链路的 ``finish_time`` 必须被写（原来只有单条入口写 ⇒ 批量恒为空）"""
+    batch = SlowQueryAnalysisBatch.objects.create(
+        instance_name="dev_ins",
+        db_name="appdb",
+        engine_level="static",
+        trigger_type="batch",
+    )
+    item = SlowQueryAnalysisItem.objects.create(
+        batch=batch,
+        checksum="c0",
+        instance_name="dev_ins",
+        status="pending",
+        sql_sample="select 1",
+        metrics={"ts_cnt": 1},
+    )
+    monkeypatch.setattr(shard.engine, "analyze", _fake_analyze)
+
+    assert batch.finish_time is None
+    shard.run_shard(batch.id, 0, [item.id])
+
+    batch.refresh_from_db()
+    assert batch.finish_time is not None
+    # 终态仍由条目派生（不写 status）
+    assert batch.derive_status() == "success"
+
+
+@pytest.mark.django_db
+def test_run_shard_finish_time_is_idempotent(monkeypatch):
+    """已有 finish_time **不覆盖**（多片并发时先到先写）"""
+    fixed = datetime.datetime(2026, 12, 24, 9, 0, 0)
+    batch = SlowQueryAnalysisBatch.objects.create(
+        instance_name="dev_ins",
+        db_name="appdb",
+        engine_level="static",
+        trigger_type="batch",
+        finish_time=fixed,
+    )
+    item = SlowQueryAnalysisItem.objects.create(
+        batch=batch,
+        checksum="c0",
+        instance_name="dev_ins",
+        status="pending",
+        sql_sample="select 1",
+        metrics={"ts_cnt": 1},
+    )
+    monkeypatch.setattr(shard.engine, "analyze", _fake_analyze)
+
+    shard.run_shard(batch.id, 0, [item.id])
+
+    batch.refresh_from_db()
+    assert batch.finish_time == fixed
+
+
+@pytest.mark.django_db
+def test_run_shard_does_not_write_finish_time_while_items_pending(monkeypatch):
+    """还有条目没跑完 ⇒ **不是终态** ⇒ 不写 finish_time"""
+    batch = SlowQueryAnalysisBatch.objects.create(
+        instance_name="dev_ins",
+        db_name="appdb",
+        engine_level="static",
+        trigger_type="batch",
+    )
+    done = SlowQueryAnalysisItem.objects.create(
+        batch=batch,
+        checksum="c0",
+        instance_name="dev_ins",
+        status="pending",
+        sql_sample="select 1",
+        metrics={"ts_cnt": 1},
+    )
+    pending = SlowQueryAnalysisItem.objects.create(
+        batch=batch,
+        checksum="c1",
+        instance_name="dev_ins",
+        status="pending",
+        sql_sample="select 2",
+        metrics={"ts_cnt": 1},
+    )
+    monkeypatch.setattr(shard.engine, "analyze", _fake_analyze)
+
+    # 只处理第 1 条，第 2 条还 pending
+    shard.run_shard(batch.id, 0, [done.id])
+
+    batch.refresh_from_db()
+    assert batch.finish_time is None
+    assert SlowQueryAnalysisItem.objects.get(id=pending.id).status == "pending"
+
+
+@pytest.mark.django_db
+def test_mark_batch_finished_survives_save_error(monkeypatch):
+    """写 finish_time 失败**不能影响条目结果**（worker 纪律 1：不 raise）"""
+
+    class _Boom(Exception):
+        pass
+
+    batch = SlowQueryAnalysisBatch.objects.create(
+        instance_name="dev_ins",
+        db_name="appdb",
+        engine_level="static",
+        trigger_type="batch",
+    )
+    item = SlowQueryAnalysisItem.objects.create(
+        batch=batch,
+        checksum="c0",
+        instance_name="dev_ins",
+        status="pending",
+        sql_sample="select 1",
+        metrics={"ts_cnt": 1},
+    )
+    monkeypatch.setattr(shard.engine, "analyze", _fake_analyze)
+
+    def boom(*args, **kwargs):
+        raise _Boom("模拟写库失败")
+
+    monkeypatch.setattr(
+        SlowQueryAnalysisBatch.objects.__class__, "save", boom, raising=False
+    )
+    # 不抛
+    shard.run_shard(batch.id, 0, [item.id])
+
+    assert SlowQueryAnalysisItem.objects.get(id=item.id).status == "success"
+
+
 # ---------------------------------------------------------------- 端点
 
 

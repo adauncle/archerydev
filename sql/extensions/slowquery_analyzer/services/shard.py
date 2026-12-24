@@ -119,4 +119,40 @@ def run_shard(batch_id, shard_index, item_ids):
         if item.status == "success":
             continue  # 已完成（重试时不重复分析）
         analyze_item(item, batch)
+    _mark_batch_finished(batch)
     logger.info("慢查分析分片 %s/%s 结束" % (batch_id, shard_index))
+
+
+def _mark_batch_finished(batch):
+    """批次进入终态时回写 ``finish_time``（**幂等**）。
+
+    ## CUSTOM-MODIFIED: 2026-12-24 修批量链路 finish_time 恒为空 @ mavis
+    ## 关联变更: docs/changelogs/2026-12-24_slowquery-prod-real-batch-findings.md §2
+
+    ★ 背景: ``finish_time`` 全仓库**只有单条入口**（``views.start_single``）写；
+      **批量/分片链路没人写** ⇒ 110 prod 上真跑一批（batch_id=1，3 条目全 success）
+      跑完后 ``finish_time`` 仍是 NULL ⇒ 批次进度/详情接口对外承诺的
+      ``finish_time`` 字段在批量场景恒为空（同一个字段两种语义）。
+
+    ★ 与"批次终态只由条目派生"（设计稿 §5.4）**不冲突**:
+      这里**不写状态**，只写"结束时间"这个时间戳；
+      终态判定仍用**条目状态派生**（``item_status_counts``），
+      不引入第三个状态来源。
+
+    ★ 幂等: 已有值不覆盖 ⇒ 多片并发时先到先写，后到的片不改动。
+    写失败只记日志、不影响条目结果（worker 纪律 1：不 raise）。
+    """
+    try:
+        batch.refresh_from_db()
+        counts = batch.item_status_counts()
+        if not counts.get("total"):
+            return
+        if counts.get("pending") or counts.get("running"):
+            return  # 还有条目没跑完 ⇒ 不是终态
+        if batch.finish_time:
+            return  # 已有值（先到的片写过了）⇒ 不覆盖
+        batch.finish_time = datetime.datetime.now()
+        batch.save(update_fields=["finish_time"])
+        logger.info("慢查分析批次 %s 进入终态，finish_time=%s" % (batch.id, batch.finish_time))
+    except Exception as exc:  # pragma: no cover - 兜底：不因结束时间写失败而丢结果
+        logger.error("慢查分析批次 %s 回写 finish_time 失败\n%s" % (batch.id, exc))

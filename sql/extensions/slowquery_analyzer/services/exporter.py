@@ -207,6 +207,24 @@ def _row_title(row):
 # ---------------------------------------------------------------- 数据组装
 
 
+def _round_time(value):
+    """秒级耗时的**自适应精度**。
+
+    ★ 为什么不能用固定 3 位小数（2026-12-24 上 110 prod 真跑一批时发现）:
+        ``round(0.000491, 3)`` = **0.0** ⇒ 高频快查询的「平均耗时(s)」在整改单里
+        全是 0，收件人会以为取数错了。而同一个数在列表页是 ``round(avg, 6)``
+        （``sql/slowlog.py``）⇒ **导出与列表页口径不一致**。
+
+    判据: ``|v| < 1``（秒级以下，亚毫秒容易出现）保留 **6 位**；
+          否则保留 **3 位**（不要给大数引入微秒噪声）。
+
+    :param value: 秒
+    :return: float
+    """
+    v = _num(value)
+    return round(v, 6) if abs(v) < 1 else round(v, 3)
+
+
 def _metric_row(metrics):
     """从指标快照算出导出用的几个派生值"""
     metrics = metrics or {}
@@ -215,8 +233,8 @@ def _metric_row(metrics):
     sent_sum = _num(metrics.get("Rows_sent_sum"))
     return {
         "exec_count": int(_num(metrics.get("ts_cnt"))),
-        "avg_query_time": round(_num(metrics.get("Query_time_sum")) / cnt, 3),
-        "p95_query_time": round(_num(metrics.get("Query_time_pct_95")), 3),
+        "avg_query_time": _round_time(_num(metrics.get("Query_time_sum")) / cnt),
+        "p95_query_time": _round_time(metrics.get("Query_time_pct_95")),
         "avg_rows_examined": int(exam_sum / cnt),
         "avg_rows_sent": int(sent_sum / cnt),
         "scan_ratio": int(exam_sum / sent_sum) if sent_sum > 0 else 0,
@@ -524,10 +542,13 @@ def render_markdown(data):
             "- **实例 / 库**：%s / %s" % (row.get("instance_name"), row.get("db_name") or "-")
         )
         lines.append(
-            "- **指标**：执行 %s 次 · 平均 %.3fs · P95 %.3fs · 平均扫描 %s 行 · "
+            "- **指标**：执行 %s 次 · 平均 %ss · P95 %ss · 平均扫描 %s 行 · "
             "平均返回 %s 行 · 扫描放大比 %s"
             % (
                 row.get("exec_count"),
+                # ★ 这里**不能**再写死 %.3f（2026-12-24 prod 真跑时发现）：
+                #   耗时精度已由 _round_time 统一算好（亚毫秒保留 6 位），
+                #   md 再压成 3 位 ⇒ 同一个数在 xlsx/csv/html 与 md 里精度不同。
                 row.get("avg_query_time"),
                 row.get("p95_query_time"),
                 row.get("avg_rows_examined"),
