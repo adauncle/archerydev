@@ -120,11 +120,26 @@
   （例如先把时间窗锚定在 EXPLAIN 之前，或接受污染后重跑一次取数）。
 * **prod 的 `sql/migrations/0001_initial.py` 仍是 stub**（与 134 dev 运行目录的上游完整版不一致），
   见上线记录 §3.1；今后给 `sql` app 加"动 state"的迁移必须先在 prod 上验 state。
-* **`sql.slowquery_analyze` / `sql.slowquery_export` 两个权限码目前未授予任何用户或组**
-  （`auth_permission` 里 id=284 / id=285 已存在，但 `user_set` / `group_set` 都为空）
-  ⇒ **除超管外，prod 上目前没人能触发分析、也没人能导出**。
-  可授的候选组：`DBA`（2 人）、`DBA组长`（1 人）、`全量工单查看组`（5 人）、`Default`（1 人）。
-  ⇒ 授权属 admin 后台人工一步，本记录只登记状态。
+* **权限授予（2026-12-24 产品负责人拍板：DBA + DBA组长 都授）** ——
+  `sql.slowquery_analyze` 与 `sql.slowquery_export` 两个权限码
+  **已授给 `DBA` 组（mkq，+ 超管 archery）与 `DBA组长` 组（gyf）**。
+
+  验证 **PASS 11 / FAIL 0**（不止查表，**以真人身份走真实端点**）：
+
+  | 断言 | 结果 |
+  |---|---|
+  | 两个权限码的两个组都拿到了 | ✓ `group_set = ['DBA', 'DBA组长']` |
+  | mkq / gyf 的 `has_perm` | ✓ analyze + export 均 True |
+  | **资源组那一关** | ✓ 两人的资源组都含 `prod core for etc 日常` ⇒ `user_instances` 能看到目标实例 |
+  | **以 mkq / gyf 身份调真实导出端点** | ✓ 200 + 10612 字节（`PK` 头正常） |
+  | 权限分权仍生效 | ✓ 未授权用户 `hc` ⇒ **403** |
+  | 上游慢日志表行数 | ✓ 8578 / 22941（未变） |
+
+  ★ 授权**不需要重启服务**（权限从库里读，每个请求现查）——
+  授权后同一进程里导出立刻可用。
+
+  ★ 导出留痕已验证能记到**真人操作人**：`operator=mkq / operator_display=马克群`、
+  `operator=gyf / 高寅飞`（此前只有 `archery`）。
 
 
 ## 7. 修复上线 110 prod（授权后执行）
