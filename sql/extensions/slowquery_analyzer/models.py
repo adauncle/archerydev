@@ -45,6 +45,14 @@ class SlowQueryAnalysisBatch(models.Model):
     finish_time = models.DateTimeField("完成时间", null=True, blank=True)
     error_message = models.TextField("批次级失败原因", blank=True, default="")
 
+    ## CUSTOM-MODIFIED: 2026-12-24 Phase 4 —— 导出留痕 @ mavis
+    ## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §7.3
+    ## 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
+    ##
+    ## 每次导出**追加**一条（时间 / 导出人 / 格式 / 是否脱敏 / 导出条数 / 文件名）。
+    ## ★ 留痕**不含 SQL 原文** —— 只有文件名与计数，属"不带业务数据"的结构化元数据。
+    export_log = models.JSONField("导出留痕", default=list, blank=True)
+
     class Meta:
         db_table = "slowquery_analysis_batch"
         verbose_name = "慢查分析批次"

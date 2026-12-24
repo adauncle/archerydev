@@ -23,8 +23,9 @@
     GET  /slowquery/analysis/progress/<id>/      进度页（需 sql.menu_slowquery）
     POST /slowquery/analysis/retry/<item_id>/    单条重试（需 sql.slowquery_analyze）
     GET  /slowquery/analysis/item/<id>/          取单条完整报告（需 sql.menu_slowquery）
+    GET  /slowquery/analysis/export/<batch_id>/<fmt>/  导出整改单（需 sql.slowquery_export）
 
-Phase 4 会补：export。
+Phase 4 已补：export。
 """
 
 from django.urls import path
@@ -43,4 +44,7 @@ urlpatterns = [
     path("progress/<int:batch_id>/", views.progress_page, name="progress"),
     path("retry/<int:item_id>/", views.retry, name="retry"),
     path("item/<int:item_id>/", views.item, name="item"),
+    # ★ CUSTOM-MODIFIED: 2026-12-24 Phase 4 导出 @ mavis
+    # 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
+    path("export/<int:batch_id>/<str:fmt>/", views.export, name="export"),
 ]

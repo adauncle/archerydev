@@ -49,6 +49,12 @@ def _sort_key(item):
     )
 
 
+#: 供导出模块复用 —— 导出的建议顺序必须与报告正文**一致**（否则两边对不上）
+#: CUSTOM-MODIFIED: 2026-12-24 Phase 4 导出 @ mavis
+#: 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
+sort_key = _sort_key
+
+
 def _fmt_num(value):
     try:
         f = float(value)

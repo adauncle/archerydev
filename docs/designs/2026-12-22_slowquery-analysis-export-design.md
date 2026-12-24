@@ -1728,6 +1728,25 @@ worker 被 guard 杀掉时，条目的 `status` 会永远停在 `running`。对�
 导出把 SQL 明文带出平台 → 单独授权 `sql.slowquery_export`，与 `sql.slowquery_analyze` 分开。
 只读 DBA 可以看慢日志、可以看报告，但不一定要能导出。
 
+> **实现回写（2026-12-24，Phase 4 交付）**
+>
+> 落地为 `sql/extensions/slowquery_analyzer/services/exporter.py`（**纯函数、不 import django**）
+> + `GET /slowquery/analysis/export/<batch_id>/<fmt>/`（权限 `sql.slowquery_export`）。
+>
+> | 设计稿写的 | 实际落地 | 差异原因 |
+> |---|---|---|
+> | xlsx 3 个 sheet | `整改清单` / `建议明细` / `说明` | 一致 |
+> | 「建议明细」列：序号/SQL序号/规则/等级/标题/说明/改写 SQL | 再加**来源**、**索引 DDL** 两列 | Phase 3 增量的索引顾问产出了 `ddl_sql`，**导不出去就是半截功能** |
+> | 「整改清单」SQL 列截断 2000 | 一致（csv/md/html **不截断**，给完整 SQL） | 这三种格式没有单元格长度限制 |
+> | 建议摘要截断 500 | 一致 | — |
+> | 脱敏规则：≥7 位数字 / 手机号 / 身份证 / 邮箱 / 长 hex | 一致，但**顺序改为"长的优先"** | 否则 18 位身份证会被数字规则先吃掉半截 |
+> | 表名 / 列名 / 库名保留 | 一致（脱敏**只作用于 `sql_sample`**） | 整改必须知道改哪张表 |
+> | 导出留痕落批次表 `export_log` | 一致（JSONField，逐次追加，**不含 SQL 原文**） | — |
+> | 文件名 `_unmasked` 后缀 | 一致（未脱敏才带） | — |
+> | — | **导出端点额外做实例权限校验**（`user_instances`） | 导出把 SQL 明文带出平台，比"在平台里看一眼"敏感得多 |
+>
+> 详见 `docs/changelogs/2026-12-24_slowquery-phase4-export.md`。
+
 ---
 
 ## 8. 权限与配置
@@ -2056,6 +2075,23 @@ AGENTS.md 规定「不改上游文件，除非必要；必须改时加 `## CUSTO
 
 验收（134 dev 真跑）：导出 xlsx → **用 openpyxl 读回来逐格核对**；
 用 `CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL=True` 再导一次 → 字面量必须变成 `?`；导出 md/html 人工核对。
+
+> **验收结果（2026-12-24）**：全部通过。
+> - 单元测试 **181 项全过**（152 旧 + 29 新增导出器）；
+> - dev 真跑 **58 / 58**（A/B 对照 + 落地核对）：
+>   ★ **用 openpyxl 把 xlsx 读回来逐格核对**（3 sheet / 15 列 / 每格的值）；
+>   ★ 脱敏开关 A/B（关 = 原文**逐字一致**；开 = 手机号/邮箱/订单号变 `?`，**表名列名保留**）；
+>   ★ 权限（没 `sql.slowquery_export` ⇒ **403**）；
+>   ★ 导出留痕逐次追加，且**留痕不含 SQL 原文**；
+>   ★ 导出**不改**分析结果（原始样例/建议/报告一字未动）；
+> - 浏览器 E2E **PASS 19 / FAIL 0**（**真的点按钮真的下载出 .xlsx 与 .md**，批次详情里出现留痕行）；
+> - 回归：索引顾问 E2E 17/0、改写守卫 E2E 19/0、Phase 3 E2E 48/0。
+> - **110 prod 零变更**。
+>
+> ⚠️ **上线前要人工做的一件事**：`sql.slowquery_export` 默认没给任何组 ⇒
+> 真实用户点「导出」会 403，需在 admin 权限管理里授给需要的 DBA 组。
+>
+> 详见 `docs/changelogs/2026-12-24_slowquery-phase4-export.md` §9 / §10。
 
 ### L4 —— LLM（**本期不做**）
 

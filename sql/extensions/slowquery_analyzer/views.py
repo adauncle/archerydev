@@ -23,9 +23,11 @@ import datetime
 import logging
 
 import simplejson as json
+from django.conf import settings
 from django.contrib.auth.decorators import permission_required
 from django.http import HttpResponse
 from django.shortcuts import render
+from django.views.decorators.http import require_http_methods
 
 from sql.models import Instance
 from sql.utils.resource_group import user_instances
@@ -33,6 +35,7 @@ from sql.utils.resource_group import user_instances
 from .models import SlowQueryAnalysisBatch, SlowQueryAnalysisItem
 from .services import batch as batch_service
 from .services import collector, engine
+from .services import exporter
 
 logger = logging.getLogger("default")
 
@@ -514,7 +517,128 @@ def batch_detail(request, batch_id):
     progress["created_by"] = obj.created_by_display or obj.created_by
     progress["create_time"] = obj.create_time.strftime("%Y-%m-%d %H:%M:%S") if obj.create_time else ""
     progress["finish_time"] = obj.finish_time.strftime("%Y-%m-%d %H:%M:%S") if obj.finish_time else ""
+    # 导出留痕（Phase 4）—— 前端按时间倒序展示
+    progress["export_log"] = list(obj.export_log or [])
     return _json(progress)
+
+
+# ---------------------------------------------------------------- Phase 4：导出
+
+
+def _export_mask_enabled():
+    """导出是否脱敏（开关默认 False = 不脱敏，已拍板）"""
+    return bool(getattr(settings, "CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL", False))
+
+
+@permission_required("sql.slowquery_export", raise_exception=True)
+@require_http_methods(["GET"])
+def export(request, batch_id, fmt):
+    """导出批次整改单（xlsx / csv / md / html）。
+
+    CUSTOM-MODIFIED: 2026-12-24 Phase 4 导出 @ mavis
+    关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §7 / §8
+    关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
+
+    ★ 权限分权：导出用**独立**权限 ``sql.slowquery_export``（不是 ``sql.slowquery_analyze``）——
+      能看报告的只读 DBA 不一定能导出（导出把 SQL 明文带出平台）。
+    ★ 额外做**实例权限校验**（``user_instances``）—— 同上，导出比"看一眼"敏感得多。
+    ★ 每次导出**追加**一条留痕（不含 SQL 原文）。
+    """
+    fmt = exporter.normalize_format(fmt)
+    if not fmt:
+        return _json({}, status=1, msg="不支持的导出格式（可选：xlsx / csv / md / html）")
+
+    try:
+        obj = SlowQueryAnalysisBatch.objects.get(id=batch_id)
+    except SlowQueryAnalysisBatch.DoesNotExist:
+        return _json({}, status=1, msg="批次不存在")
+
+    # ---- 实例权限校验（导出把 SQL 明文带出平台 ⇒ 必须校验资源组）
+    try:
+        instance = Instance.objects.get(instance_name=obj.instance_name)
+    except Instance.DoesNotExist:
+        return _json({}, status=1, msg="实例不存在")
+    try:
+        user_instances(request.user, db_type=[instance.db_type]).get(
+            instance_name=obj.instance_name
+        )
+    except Exception:
+        return _json({}, status=1, msg="你所在组未关联该实例")
+
+    items = list(obj.items.order_by("id"))
+    item_dicts = [
+        {
+            "checksum": it.checksum,
+            "instance_name": it.instance_name,
+            "db_name": it.db_name,
+            "level": it.level,
+            "status": it.status,
+            "analysis_scope": it.analysis_scope,
+            "engine_used": it.engine_used,
+            "duration_ms": it.duration_ms,
+            "sql_fingerprint": it.sql_fingerprint,
+            "sql_sample": it.sql_sample,
+            "metrics": it.metrics,
+            "suggestions": it.suggestions,
+            "report_md": it.report_md,
+            "error_message": it.error_message,
+        }
+        for it in items
+    ]
+
+    counts = obj.item_status_counts()
+    now = datetime.datetime.now()
+    mask_literal = _export_mask_enabled()
+    batch_info = {
+        "batch_id": obj.id,
+        "instance_name": obj.instance_name,
+        "db_name": obj.db_name,
+        "start_time": obj.start_time.strftime("%Y-%m-%d %H:%M:%S") if obj.start_time else "",
+        "end_time": obj.end_time.strftime("%Y-%m-%d %H:%M:%S") if obj.end_time else "",
+        "engine_level": obj.engine_level,
+        "trigger_type": obj.trigger_type,
+        "created_by": obj.created_by_display or obj.created_by,
+        "create_time": obj.create_time.strftime("%Y-%m-%d %H:%M:%S") if obj.create_time else "",
+        "status": obj.derive_status(),
+        "total": counts.get("total", 0),
+        "success": counts.get("success", 0),
+        "failed": counts.get("failed", 0),
+    }
+
+    data = exporter.build_data(
+        batch_info,
+        item_dicts,
+        mask_literal=mask_literal,
+        generated_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    try:
+        content, content_type = exporter.render(data, fmt)
+    except Exception as exc:  # pragma: no cover - 兜底
+        logger.error("慢查导出失败\n%s" % exc)
+        return _json({}, status=1, msg="导出失败：%s" % exc)
+
+    filename = exporter.build_filename(obj.instance_name, obj.id, fmt, mask_literal, now)
+
+    # ---- 导出留痕（逐次追加；**不含 SQL 原文**，只有文件名与计数）
+    entry = {
+        "time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "operator": getattr(request.user, "username", "") or "",
+        "operator_display": getattr(request.user, "display", "") or "",
+        "format": fmt,
+        "masked": mask_literal,
+        "item_count": len(item_dicts),
+        "filename": filename,
+    }
+    try:
+        obj.export_log = list(obj.export_log or []) + [entry]
+        obj.save(update_fields=["export_log"])
+    except Exception as exc:  # pragma: no cover - 留痕失败不该让导出失败
+        logger.error("慢查导出留痕失败\n%s" % exc)
+
+    response = HttpResponse(content, content_type=content_type)
+    response["Content-Disposition"] = 'attachment; filename="%s"' % filename
+    response["X-Slowquery-Export-Filename"] = filename
+    return response
 
 
 @permission_required("sql.slowquery_analyze", raise_exception=True)

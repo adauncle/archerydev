@@ -524,6 +524,17 @@ if CUSTOM_SLOWQUERY_ANALYZER_ENABLED:
     ##
     ## 卡死判定（秒）—— 条目 running 且心跳早于 now-该值 ⇒ 读时修成 failed
     CUSTOM_SLOWQUERY_STALE_AFTER = env("CUSTOM_SLOWQUERY_STALE_AFTER", default=600)
+    ## CUSTOM-MODIFIED: 慢查分析 Phase 4 —— 导出是否脱敏 @ 2026-12-24 @ mavis
+    ## 关联设计: docs/designs/2026-12-22_slowquery-analysis-export-design.md §7.3 / §8.2
+    ## 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
+    ##
+    ## ★ 已拍板：**默认不脱敏**（导出物要发给开发整改，SQL 字面量必须完整）。
+    ##   代价由三条措施收住：导出物带醒目声明 + 文件名 `_unmasked` 后缀 + 导出留痕。
+    ##   改成 True 即**全量**启用脱敏（邮箱/身份证/手机号/长十六进制/≥7 位连续数字 → ?），
+    ##   不需要改代码、不需要重新生成历史文件。
+    CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL = env(
+        "CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL", default=False,
+    )
     ## CUSTOM-MODIFIED: gh-ost dev-only 凭据 fallback @ 2026-08-06 @ mavis
     ## 134 dev 上 archery instance 的 user/password 字段是历史 mirage 加密密文，
     ## 当前 SECRET_KEY 解不出明文 → instance.get_username_password() 返回密文本身，

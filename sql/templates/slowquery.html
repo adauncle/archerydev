@@ -87,6 +87,10 @@
     <!-- CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis -->
     <script>
         var slowquery_can_analyze = {% if perms.sql.slowquery_analyze %}true{% else %}false{% endif %};
+        // CUSTOM-MODIFIED: 2026-12-24 慢查分析 Phase 4 —— 导出权限 @ mavis
+        // 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
+        // 说明: 导出用**独立**权限 sql.slowquery_export —— 能看报告 ≠ 能导出
+        var slowquery_can_export = {% if perms.sql.slowquery_export %}true{% else %}false{% endif %};
     </script>
     <!-- 慢查分析报告弹窗（Phase 1）-->
     <!-- CUSTOM-MODIFIED: 2026-12-22 慢查日志分析与导出 @ mavis -->
@@ -154,8 +158,44 @@
                         </thead>
                         <tbody id="slowquery_batch_items"></tbody>
                     </table>
+                    <!-- CUSTOM-MODIFIED: 2026-12-24 慢查分析 Phase 4 —— 导出留痕 @ mavis -->
+                    <!-- 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md -->
+                    <div id="slowquery_export_log_wrap" style="display:none;">
+                        <hr/>
+                        <div style="font-size:12px;color:#666;margin-bottom:4px;">
+                            导出留痕（时间倒序）
+                        </div>
+                        <table class="table table-condensed" style="font-size:12px;">
+                            <thead>
+                            <tr>
+                                <th>时间</th>
+                                <th>导出人</th>
+                                <th>格式</th>
+                                <th>脱敏</th>
+                                <th>条数</th>
+                                <th>文件名</th>
+                            </tr>
+                            </thead>
+                            <tbody id="slowquery_export_log"></tbody>
+                        </table>
+                    </div>
                 </div>
                 <div class="modal-footer">
+                    <!-- CUSTOM-MODIFIED: 2026-12-24 慢查分析 Phase 4 —— 导出按钮 @ mavis -->
+                    <!-- 说明: 导出用**独立**权限 sql.slowquery_export（能看报告≠能导出） -->
+                    {% if perms.sql.slowquery_export %}
+                    <span class="text-muted" style="float:left;line-height:34px;font-size:12px;">
+                        导出整改单
+                    </span>
+                    <button type="button" class="btn btn-default" id="slowquery_export_xlsx"
+                            onclick="slowquery_export_batch('xlsx')">Excel</button>
+                    <button type="button" class="btn btn-default" id="slowquery_export_csv"
+                            onclick="slowquery_export_batch('csv')">CSV</button>
+                    <button type="button" class="btn btn-default" id="slowquery_export_md"
+                            onclick="slowquery_export_batch('md')">Markdown</button>
+                    <button type="button" class="btn btn-default" id="slowquery_export_html"
+                            onclick="slowquery_export_batch('html')">HTML</button>
+                    {% endif %}
                     <button type="button" class="btn btn-primary" data-dismiss="modal">关闭</button>
                 </div>
             </div>
@@ -1523,6 +1563,9 @@ $(function () {
                         + ' · 状态 ' + (d.status || '-')
                         + ' · ' + (d.success || 0) + ' 成功 / ' + (d.failed || 0) + ' 失败');
                     $('#slowquery_batch_items').html(rows);
+                    // ★ 记下当前批次 —— 导出按钮要用它拼 URL
+                    window.__slowquery_current_batch = d.batch_id;
+                    slowquery_render_export_log(d.export_log || []);
                     $('#slowquery_batch_modal').modal('show');
                 },
                 error: function (xhr) {
@@ -1531,9 +1574,45 @@ $(function () {
             });
         }
 
+        // CUSTOM-MODIFIED: 2026-12-24 慢查分析 Phase 4 —— 导出整改单 @ mavis
+        // 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
+        // 说明: 用 location.href 而不是 window.open —— 响应带 Content-Disposition: attachment,
+        //       浏览器直接下载且**不会离开当前页**; window.open 在 Electron 内置浏览器会返回 null。
+        function slowquery_export_batch(fmt) {
+            var batchId = window.__slowquery_current_batch;
+            if (!batchId) {
+                alert('请先打开批次详情');
+                return;
+            }
+            window.location.href = '/slowquery/analysis/export/' + batchId + '/' + fmt + '/';
+        }
+
+        // 导出留痕（时间倒序）
+        function slowquery_render_export_log(logs) {
+            if (!logs || !logs.length) {
+                $('#slowquery_export_log_wrap').hide();
+                $('#slowquery_export_log').html('');
+                return;
+            }
+            var rows = '';
+            for (var i = 0; i < logs.length; i++) {
+                var e = logs[i] || {};
+                rows += '<tr>'
+                    + '<td>' + slowquery_md_escape(e.time || '-') + '</td>'
+                    + '<td>' + slowquery_md_escape(e.operator_display || e.operator || '-') + '</td>'
+                    + '<td>' + slowquery_md_escape(e.format || '-') + '</td>'
+                    + '<td>' + (e.masked ? '已脱敏' : '未脱敏') + '</td>'
+                    + '<td>' + (e.item_count || 0) + '</td>'
+                    + '<td><span title="' + slowquery_md_escape(e.filename || '') + '">'
+                    + slowquery_md_escape(e.filename || '-') + '</span></td>'
+                    + '</tr>';
+            }
+            $('#slowquery_export_log').html(rows);
+            $('#slowquery_export_log_wrap').show();
+        }
+
         // 单条重试
-        function slowquery_retry_item(itemId) {
-            $.ajax({
+        function slowquery_retry_item(itemId) {            $.ajax({
                 type: 'post',
                 url: '/slowquery/analysis/retry/' + itemId + '/',
                 dataType: 'json',
