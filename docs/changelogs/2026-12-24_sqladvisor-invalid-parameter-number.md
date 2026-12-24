@@ -125,7 +125,9 @@ exec /opt/archery/bin/sqladvisor.real "$@"
 
 ---
 
-## 4. 验证（134 dev 真跑）
+## 4. 验证
+
+### 4.1 环境（134 dev 真跑）
 
 环境：134 dev（`/opt/archery/prod`），工具 `/opt/archery/bin/sqladvisor`，目标 127.0.0.1:3306（MySQL 8.0.22），实例「测试 MySQL 8.0」，库 `archery_prod`。
 
@@ -162,7 +164,28 @@ exec /opt/archery/bin/sqladvisor.real "$@"
 | `rollback` | 还原原二进制、删除 `.so`；随后 `verify` 正确判定「补丁未生效」 |
 | 再次 `install` | 幂等，正常生效 |
 
-当前状态：**134 dev 已安装补丁并保持生效**；110 prod 未动（待授权）。
+当前状态：**134 dev 已安装补丁并保持生效**。
+
+### 4.5 110 prod 上线记录（2026-12-24 14:55，已获授权）
+
+上线范围：**只装补丁，不改平台代码**。
+
+| 项 | 实际结果 |
+|----|----------|
+| 落位 | `/opt/archery/bin/sqladvisor` = wrapper（652 B）；真二进制 `/opt/archery/bin/sqladvisor.real`（455184 B）；补丁库 `/opt/archery/lib/libsqladvisor_connect_attrs_fix.so`（8104 B）；三者属主 `archery:archery` |
+| 回滚保险 | 原二进制备份于 `/opt/archery/bin/_bak_sqladvisor_fix_20261224_145556/sqladvisor.orig`，md5 `e481a3ba669880d45a4c7e56f325d92e` 与 `sqladvisor.real` **逐字节一致** |
+| 服务 | `archery-v114-gunicorn` / `archery-v114-qcluster` **未重启**仍 active（工具每次请求现 spawn，改磁盘文件即时生效） |
+| smoke 自检 | 期望「连不上」而非 `Invalid parameter number` ⇒ 通过 |
+| 平台端到端 | 走 `optimize_sqladvisor` 视图路径（真实实例 `prod core for etc慢日志` = 172.20.2.205:3306，真实库 `hly_accesscard`）⇒ 返回完整报告，含 `show index from …`；**不再出现** `Invalid parameter number` |
+| A/B 对照 | 同一实例、同一库、同一张真表：wrapper+补丁 **rc=0**（实测 `show index` / `show table status` / 选择度：表 48472 行、选择度 18）；原始二进制 **rc=255 + `Invalid parameter number`** |
+| 只读性 | 全程仅执行 `SHOW INDEX` / `SHOW TABLE STATUS` / `SELECT count(*)`；未写入、未删除任何库表 |
+| 临时物 | 本次 `/tmp` 临时文件已清理 |
+
+补充事实（与本工单根因无关，另记）：目标实例上 `hly_accesscard` 库中 **不存在** `accesscard_consume_summarly` 这张表
+（`information_schema` 查无此表；同系列真实表名带下划线前缀，如 `____accesscard_consumetally_new`）。
+因此对该 SQL 求建议时，工具会如实回报 `Table 'hly_accesscard.accesscard_consume_summarly' doesn't exist` ——
+这属于**表名/库名问题**，与本次修掉的客户端库缺陷是两回事。
+
 
 ---
 
@@ -181,5 +204,7 @@ bash scripts/sqladvisor/install_sqladvisor_fix.sh rollback
 
 ## 7. 遗留
 
-- 上线 110 prod 需要单独授权后执行（涉及 prod 文件变更）。
+- **110 prod 已上线补丁**（2026-12-24 14:55），平台代码未改、服务未重启。
 - `mysql_options4` 只接受 `option == 33`、其余选项一律报 2034，说明该客户端库的 `mysql_options4` 已被改造成只服务 connect-attribute 的私有函数；同一库若被其它程序以通用 options 语义调用，会以同样方式失败——本工单范围外，但值得在该机器上留意。
+- 若将来 libmysqlclient 换版本（`MYSQL_OPT_CONNECT_ATTR_ADD` 不再等于 33），补丁需同步调整 `CONNECT_ATTR_ADD_OPTION` 常量；平台侧未做「补丁是否生效」的提示（按上线范围约定，平台代码不动）。
+
