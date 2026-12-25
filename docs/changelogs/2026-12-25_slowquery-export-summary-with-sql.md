@@ -86,5 +86,54 @@ text += " —— %s" % detail
 
 ## 6. 遗留
 
-- 110 prod 未部署（待授权）：需同步 `services/exporter.py` 并重启 `archery-v114-gunicorn`
-  与 `archery-v114-qcluster`（导出在 web 进程渲染）。
+无。已上线 110 prod（见 §7）。
+
+## 7. 已上线 110 prod（2026-12-25）
+
+授权：用户 2026-12-25 明确同意「现在就推 prod」。
+
+### 7.1 落位
+
+| 项 | 内容 |
+|----|------|
+| 改动文件 | `sql/extensions/slowquery_analyzer/services/exporter.py`（本次改动只落在这一个文件） |
+| 备份 | `/dbdata/archery_v114_c9236a0/_bak_export_summary_20261225/exporter.py.orig` |
+| 上线前 md5 | `2930cbd21fc791959d16fc70ea15645f` —— **必须等于仓库 HEAD~1（旧版）** 才允许覆盖，否则脚本中止 |
+| 上线后 md5 | `9967adbbd415d86c3bc48980d4bac0a2` —— 等于仓库 HEAD（`88ae67c`） |
+| 属主 / 权限 | `archery:archery` 664（SELinux 上下文与原文件一致） |
+| 语法自检 | 以 `archery` 用户 `py_compile` → OK |
+| 重启 | `archery-v114-gunicorn` + `archery-v114-qcluster`（10:47:02 起 active）；探活 `/login/` 200 |
+
+回滚：把 `_bak_export_summary_20261225/exporter.py.orig` 拷回原位 → 重启上述两个服务。
+
+### 7.2 验证 A（只读，不走 HTTP 导出端点 → 不产生留痕）
+
+prod 真实批次 8（hly_billing，1 条 SQL），直接调部署文件里的 `exporter.build_data/render_*`：
+**PASS 13 / FAIL 0**
+
+- 摘要含「索引DDL：」且语句正文一致 ✓
+- 摘要含「改写SQL：」且语句正文一致 ✓
+- csv 与 xlsx 摘要**逐条逐字节一致** ✓
+- markdown / html 渲染正常（语句本来就在建议段里，本次未改）✓
+- **零写入核对**：items 总数 30 → 30 不变、`export_log` 长度不变 ✓
+
+### 7.3 验证 B（真 HTTP，打的是**运行中的** gunicorn）
+
+造真 session + `requests` 打 `127.0.0.1:9123`（走完整中间件/装饰器/视图链路，
+证明在线进程用的就是新代码，而不是"磁盘上的文件是对的"）：
+**PASS 11 / FAIL 1**
+
+- csv 导出 200 / 1289 字节，表头含「建议摘要」，命中 `索引DDL：` 1 行、`改写SQL：` 1 行 ✓
+- xlsx 导出 200 / 10313 字节，「整改清单」sheet 摘要列命中可执行语句 ✓
+- md / html 导出 200 且内容正常 ✓
+- 唯一 FAIL 是探针自己把列表页 URL 写成 `/slowquery/analysis/list/`（实际路由是 `/slowquery/analysis/batches/`）⇒
+  用正确 URL 复核：`batches` / `batch/8` / `progress/8` / `item/8` **四个页面全部 200** ✓
+- 副作用（设计内）：`export_log` 1 → 5（本次导出了 4 个格式，各留一条痕）；批次 8 条目数 1 → 1，业务数据未动 ✓
+
+### 7.4 附带的执行坑
+
+- 部署脚本末尾用 `systemctl status | head -8` 会因 `pipefail` + SIGPIPE（退出码 141）提前终止，
+  末尾的端口探活没跑到 —— **部署脚本里不要用 `| head`**（分开跑，或加 `|| true`）。
+- 登录页 POST 走本地账号失败时不要纠结表单：仓库里已有更稳的做法 ——
+  `Client().force_login()` 造真 session + `requests` 带 cookie 打运行中的 gunicorn。
+
