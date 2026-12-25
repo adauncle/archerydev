@@ -1227,6 +1227,17 @@ class Permission(models.Model):
             ## sql.slowquery_export  —— 导出分析结果与整改单（Phase 4 使用）
             ("slowquery_analyze", "触发慢查日志分析"),
             ("slowquery_export", "导出慢查分析结果"),
+            ## CUSTOM-MODIFIED: 上线批次（ReleaseBatch）—— 新增 4 个权限码 @ 2026-12-25 @ mavis
+            ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §7
+            ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+            ## sql.menu_releasebatch    —— 菜单 上线批次
+            ## sql.view_releasebatch   —— 查看上线批次（列表页 + 批次看板）
+            ## sql.add_releasebatch    —— 新建上线批次
+            ## sql.change_releasebatch —— 调整上线批次（顺序 / 插队 / 加成员 / 中止，Phase 2 用）
+            ("menu_releasebatch", "菜单 上线批次"),
+            ("view_releasebatch", "查看上线批次"),
+            ("add_releasebatch", "新建上线批次"),
+            ("change_releasebatch", "调整上线批次"),
         )
 
 

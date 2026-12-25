@@ -1,0 +1,224 @@
+# -*- coding: utf-8 -*-
+"""上线批次看板 / 工单详情页区块的取数。
+
+## CUSTOM-MODIFIED: 2026-12-25 新增 @ mavis
+## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6 / §7
+## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+
+## 可见范围（设计稿 §7）
+
+批次**允许跨组**收工单，但批次本身的可见范围按**主组**判定：
+
+- 超管 / 审计员（``sql.audit_user``）：全量；
+- 有 ``sql.sql_review`` 或 ``sql.sql_execute_for_resource_group``：看**本组**；
+- 其他人：只看**自己创建**的批次。
+
+跨组收进来的成员工单，仍按**该工单自己的权限**判定：无权查看的成员在看板上
+只显示工单号与状态，名称 / 实例 / 库名打码。
+"""
+
+from ..models import ReleaseBatch, ReleaseBatchItem
+from .gate import board_url, check_gate
+
+#: 工单状态的中文说法
+STATUS_TEXT = {
+    "workflow_review_pass": "审批通过，待执行",
+    "workflow_timingtask": "定时执行中",
+    "workflow_queuing": "排队中",
+    "workflow_executing": "执行中",
+    "workflow_finish": "已完成",
+    "workflow_exception": "已异常终止",
+    "workflow_abort": "已终止",
+    "workflow_manreviewing": "审批中",
+}
+
+#: 批次派生状态的中文说法
+BATCH_STATUS_TEXT = {
+    "pending": "待执行",
+    "executing": "进行中",
+    "finished": "已完成",
+    "exception": "有异常",
+    "aborted": "已中止",
+}
+
+
+def status_text(status):
+    """工单状态 → 中文。"""
+    return STATUS_TEXT.get(status, status or "未知")
+
+
+def batch_status_text(status):
+    """批次派生状态 → 中文。"""
+    return BATCH_STATUS_TEXT.get(status, status or "未知")
+
+
+def visible_batches(user):
+    """按批次主组判定该用户可见的批次（设计稿 §7）。
+
+    :return: ``ReleaseBatch`` QuerySet
+    """
+    if user.is_superuser or user.has_perm("sql.audit_user"):
+        return ReleaseBatch.objects.all()
+    if user.has_perm("sql.sql_review") or user.has_perm(
+        "sql.sql_execute_for_resource_group"
+    ):
+        from sql.utils.resource_group import user_groups
+
+        group_ids = [g.group_id for g in user_groups(user)]
+        return ReleaseBatch.objects.filter(group_id__in=group_ids)
+    return ReleaseBatch.objects.filter(created_by=user.username)
+
+
+def can_view_workflow(user, workflow_id):
+    """该用户能不能查看某个工单（用于跨组成员的打码判定）。
+
+    复用平台既有的 ``sql.utils.sql_review.can_view``：
+    超管全量；有审核 / 组粒度执行权限的看本组；其他人只看自己提交的。
+    """
+    if not workflow_id:
+        return False
+    try:
+        from sql.utils.sql_review import can_view
+
+        return bool(can_view(user, workflow_id))
+    except Exception:
+        return False
+
+
+def member_view(item, user):
+    """把一个批次成员整理成看板可用的行数据（跨组打码在这里做）。
+
+    无权查看的成员：只给工单号与状态，名称 / 实例 / 库名一律打码。
+    """
+    workflow = item.workflow
+    row = {
+        "item_id": item.id,
+        "workflow_id": item.workflow_id,
+        "seq": item.seq,
+        "bypass": item.bypass,
+        "bypass_reason": item.bypass_reason,
+        "note": item.note,
+        "status": workflow.status if workflow else "",
+        "status_text": status_text(workflow.status if workflow else ""),
+        "masked": False,
+        "name": "",
+        "instance": "",
+        "db_name": "",
+        "engineer": "",
+        "locked": item.is_locked(),
+        "finished": item.is_finished(),
+    }
+    if can_view_workflow(user, item.workflow_id):
+        row["name"] = workflow.workflow_name if workflow else ""
+        row["instance"] = (
+            "%s/%s" % (workflow.instance.instance_name, workflow.db_name)
+            if workflow and workflow.instance_id
+            else ""
+        )
+        row["db_name"] = workflow.db_name if workflow else ""
+        row["engineer"] = workflow.engineer_display or workflow.engineer if workflow else ""
+        row["detail_url"] = "/sql/detail/%s/" % item.workflow_id
+    else:
+        row["masked"] = True
+        row["detail_url"] = ""
+    return row
+
+
+def batch_rows(batch, user):
+    """批次看板的成员行（按 seq 排序）。"""
+    items = batch.items.select_related("workflow", "workflow__instance").order_by(
+        "seq", "id"
+    )
+    return [member_view(i, user) for i in items]
+
+
+def build_workflow_context(workflow):
+    """工单详情页「上线批次」区块需要的上下文。
+
+    :param workflow: ``SqlWorkflow`` 实例
+    :return: dict（不在批次时 ``in_batch`` 为 False，其余字段为空）
+    """
+    ctx = {
+        "in_batch": False,
+        "batch_id": None,
+        "batch_name": "",
+        "batch_url": "",
+        "seq": 0,
+        "total": 0,
+        "prev": None,
+        "next": None,
+        "next_to_run": None,
+        "bypass": False,
+        "bypass_reason": "",
+        "gate_status": "",
+        "gate_reason": "",
+        "gate_lines": [],
+        "blocking": [],
+        "policy": "",
+    }
+    item = (
+        ReleaseBatchItem.objects.select_related("batch")
+        .filter(workflow_id=getattr(workflow, "id", None))
+        .first()
+    )
+    if item is None:
+        return ctx
+
+    batch = item.batch
+    members = list(
+        batch.items.select_related("workflow").order_by("seq", "id")
+    )
+    total = len(members)
+
+    def _brief(m):
+        if m is None:
+            return None
+        return {
+            "workflow_id": m.workflow_id,
+            "seq": m.seq,
+            "name": m.workflow.workflow_name if m.workflow else "",
+            "status": m.workflow.status if m.workflow else "",
+            "status_text": status_text(m.workflow.status if m.workflow else ""),
+        }
+
+    prev_member = None
+    next_member = None
+    for m in members:
+        if m.seq < item.seq:
+            prev_member = m
+        elif m.seq > item.seq and next_member is None:
+            next_member = m
+
+    result = check_gate(workflow)
+
+    ctx.update(
+        {
+            "in_batch": True,
+            "batch_id": batch.id,
+            "batch_name": batch.name,
+            "batch_url": board_url(batch.id),
+            "seq": item.seq,
+            "total": total,
+            "prev": _brief(prev_member),
+            "next": _brief(next_member),
+            "next_to_run": _brief(batch.next_item()),
+            "bypass": item.bypass,
+            "bypass_reason": item.bypass_reason,
+            "gate_status": result.status,
+            "gate_reason": result.reason,
+            "gate_lines": result.lines,
+            "blocking": [
+                {
+                    "workflow_id": m.workflow_id,
+                    "seq": m.seq,
+                    "status": m.workflow.status if m.workflow else "",
+                    "status_text": status_text(
+                        m.workflow.status if m.workflow else ""
+                    ),
+                }
+                for m in result.blocking
+            ],
+            "policy": batch.policy,
+        }
+    )
+    return ctx

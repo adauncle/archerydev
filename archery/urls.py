@@ -70,6 +70,21 @@ if getattr(settings, "CUSTOM_SLOWQUERY_ANALYZER_ENABLED", False):  # pragma: no 
         ),
     ]
 
+## CUSTOM-MODIFIED: 上线批次（ReleaseBatch）—— 接入 URL 路由 @ 2026-12-25 @ mavis
+## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6
+## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+## 路由由 CUSTOM_RELEASE_BATCH_ENABLED 控制（默认 off ⇒ 110 prod 保持现状）
+if getattr(settings, "CUSTOM_RELEASE_BATCH_ENABLED", False):  # pragma: no cover
+    urlpatterns += [
+        path(
+            "release_batch/",
+            include(
+                ("sql.extensions.release_batch.urls", "release_batch"),
+                namespace="release_batch",
+            ),
+        ),
+    ]
+
 handler400 = views.bad_request
 handler403 = views.permission_denied
 handler404 = views.page_not_found

@@ -10,15 +10,16 @@
 ## 0. 开发规划（置顶）
 
 > **权威文件**：`docs/designs/2026-12-18_workflow-exec-order-dev-plan.md`
-> 状态：规划已就位，**尚未开工**；**每阶段开工前先确认**（项目既有分阶段闸口约定）。
+> 状态：**Phase 0 + Phase 1 已落地**（卡点 + 只读看板 + 新建批次 + 详情页区块）；
+> **每阶段开工前先确认**（项目既有分阶段闸口约定）。
 
-| 阶段 | 交付 | 验证 | 前置 |
-|---|---|---|---|
-| Phase 0 | 数据模型 + migration + admin + app 骨架 | pytest + dev migrate | — |
-| Phase 1 | strict 卡点 + 只读看板 + 详情页区块 + **定时到点被卡路径** | 134 dev 端到端 | Phase 0 |
-| Phase 2 | 顺序调整 + 插队豁免 + 留痕 + 通知 | dev 端到端 + pytest | Phase 1 |
-| Phase 3 | 工单列表页两列 + 批次筛选 + 菜单 + 权限 | dev UI 验证 | Phase 1 |
-| Phase 4 | 110 prod 发布 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 |
+| 阶段 | 交付 | 验证 | 前置 | 状态 |
+|---|---|---|---|---|
+| Phase 0 | 数据模型 + migration + admin + app 骨架 | pytest + dev migrate | — | ✅ 已完成 |
+| Phase 1 | strict 卡点 + 只读看板 + 详情页区块 + **定时到点被卡路径** | 134 dev 端到端 | Phase 0 | ✅ 已完成 |
+| Phase 2 | 顺序调整 + 插队豁免 + 留痕 + 通知 | dev 端到端 + pytest | Phase 1 | 待开工 |
+| Phase 3 | 工单列表页两列 + 批次筛选 + 菜单 + 权限 | dev UI 验证 | Phase 1 | 待开工 |
+| Phase 4 | 110 prod 发布 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 | 待开工 |
 
 每阶段的**任务清单、文件落位（含上游文件影响）、验收步骤、风险缓解、开工自检清单**
 在上面的规划文件里，本文不重复维护。
@@ -246,6 +247,18 @@ check_gate(workflow):
 生产上必须有一条**不改代码、不发版**就能立刻放开的通道。
 配置走环境变量（符合项目约定），改 `.env` 后重启服务生效；开关切换写 Audit 日志。
 
+**外加一个功能总开关 `CUSTOM_RELEASE_BATCH_ENABLED`（默认 off）**（Phase 1 落地时补）：
+
+| 开关 | 默认 | 管什么 |
+|------|------|--------|
+| `CUSTOM_RELEASE_BATCH_ENABLED` | **off** | **功能总开关**：看板路由 + 菜单 + 卡点。off ⇒ 整套功能不生效（110 prod 保持现状） |
+| `CUSTOM_RELEASE_BATCH_GATE_ENABLED` | **on** | **卡点旁路**（救火通道）：只旁路顺序卡点，其它功能不受影响 |
+
+> 卡点的实际生效条件 = 总开关 **且** 旁路开关。
+> 理由：卡点一旦拦住工单，DBA 必须有地方去调顺序 —— **只开卡点不开看板**会让人无路可走。
+> 救火路径：**只**改 `CUSTOM_RELEASE_BATCH_GATE_ENABLED=false` + 重启 gunicorn 与 qcluster ⇒ 卡点整体旁路，
+> 批次数据仍保留，恢复后改回 `on` 再重启即可。
+
 ### 4.5 定时执行到点但顺序不对（已拍板：不执行 + 标异常 + 通知）
 
 定时任务是**无人值守**的，到点时顺序不对没人能处理，因此不能静默跳过、也不能硬跑。
@@ -254,7 +267,9 @@ check_gate(workflow):
 
 1. 卡点不通过 ⇒ **不进入执行**，自行收尾：
    - 工单状态 → `workflow_exception`；
-   - `error_message` 写明：「顺序未满足：批次「会员中心 v2 上线」，当前应先执行 **wf#152（顺序 3/8）**」；
+   - ~~`error_message` 写明~~ ⇒ **落地修正（Phase 1）**：`SqlWorkflow` **没有** `error_message` 列，
+     平台里"执行错误说明"的落点是 `SqlWorkflowContent.execute_result` ⇒ 写它，内容为
+     「顺序未满足：批次「会员中心 v2 上线」，当前应先执行 **wf#152（顺序 3/8）**」；
    - `SqlWorkflowContent.execute_result` 写入同样的错误说明（详情页能直接看到）；
    - 写一条 Audit 日志（操作类型：执行结束 / 异常）；
    - **发通知**（见 §5.5）；

@@ -586,6 +586,13 @@ INSTALLED_APPS += ("sql.extensions.release_batch.apps.ReleaseBatchConfig",)
 ##        改 .env 这一项 + 重启 gunicorn 与 qcluster 即可放开 —— 不改代码、不发版。
 ##   切换动作写 Audit 日志；Phase 4 发布记录里写明该取值，救火路径进 runbook。
 CUSTOM_RELEASE_BATCH_GATE_ENABLED = env("CUSTOM_RELEASE_BATCH_GATE_ENABLED", default=True)
+##
+## ★ 功能总开关 —— 默认 **off**。
+##   off ⇒ 整套功能都不生效：看板路由不注册、菜单不出现、**顺序卡点也不拦**。
+##   110 prod 在 Phase 4 之前保持 off ⇒ 行为与现在完全一致；Phase 4 发布时显式置 True。
+##   卡点的实际生效条件 = 本开关 **且** CUSTOM_RELEASE_BATCH_GATE_ENABLED。
+##   （只开卡点不开看板会让人无路可走：被拦了却没地方调顺序。）
+CUSTOM_RELEASE_BATCH_ENABLED = env("CUSTOM_RELEASE_BATCH_ENABLED", default=False)
 
 # LDAP
 ENABLE_LDAP = env("ENABLE_LDAP", False)

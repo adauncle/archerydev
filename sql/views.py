@@ -1180,6 +1180,21 @@ def detail(request, workflow_id):
         raise PermissionDenied
     review_info = audit_handler.get_review_info()
 
+    ## CUSTOM-MODIFIED: 上线批次顺序卡点 —— 工单详情页区块数据 @ 2026-12-25 @ mavis
+    ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6.3
+    ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+    ## 取数逻辑放在 release_batch app 的 services/board.py（不在上游文件里写业务逻辑）；
+    ## app 未启用 / 判定出错时返回 in_batch=False ⇒ 详情页与改动前完全一致。
+    try:
+        from sql.extensions.release_batch.services.board import (
+            build_workflow_context,
+        )
+
+        release_batch_ctx = build_workflow_context(workflow_detail)
+    except Exception:  # pragma: no cover —— 功能未启用时零侵入
+        logger.error("上线批次详情页上下文异常: %s", traceback.format_exc())
+        release_batch_ctx = {"in_batch": False}
+
     ## CUSTOM-MODIFIED: v0.3.0-beta 接前端 UI —— 详情页展示 gh-ost 启用按钮 / 进度面板
     ## 关键修复: 必须前移到 is_can_execute 计算之前，否则 Python UnboundLocalError
     ## 关联设计: docs/designs/2026-08-05_gh-ost-product-design.html §启用 gh-ost
@@ -1584,6 +1599,9 @@ def detail(request, workflow_id):
         "ddl_sync_block_state": ddl_sync_block_state,
         # CUSTOM: 镜像工单 SQL 直接展示 (D19 实战: 避开 Archery workflow_log 子表展开)
         "mirror_sql_content": mirror_sql_content,
+        ## CUSTOM-MODIFIED: 上线批次顺序卡点 —— 详情页区块 @ 2026-12-25 @ mavis
+        ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+        "release_batch_ctx": release_batch_ctx,
     }
     return render(request, "detail.html", context)
 

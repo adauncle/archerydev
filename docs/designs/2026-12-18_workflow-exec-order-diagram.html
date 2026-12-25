@@ -70,7 +70,7 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 0 已落地</b>（数据模型 + 迁移 + admin）；卡点 / 看板 Phase 1 待开发　·
+    状态：<b>Phase 1 已落地</b>（strict 卡点 + 只读看板 + 新建批次 + 详情页区块）；调序 / 插队 / 通知在 Phase 2　·
     本图最后更新：2026-12-25
   </p>
 </header>
@@ -89,19 +89,19 @@
   <text class="bndr" x="682" y="26" text-anchor="end">① 页面层 · 批次上下文入口</text>
   <rect class="box" x="22" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="100" y="50">批次列表页 · 看板</text>
-  <text class="t2" x="100" y="65">新建 · 加成员 · 详情</text>
+  <text class="t2" x="100" y="65">只读看板 + 新建批次</text>
   <rect class="box" x="190" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="268" y="50">工单详情页</text>
   <text class="t2" x="268" y="65">上线批次区块 · 卡点提示</text>
   <rect class="box" x="358" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="436" y="50">工单列表页</text>
-  <text class="t2" x="436" y="65">新增批次 / 顺序两列</text>
+  <text class="t2" x="436" y="65">两列 + 筛选（Phase 3）</text>
   <rect class="box" x="526" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="604" y="50">未建批次</text>
   <text class="t2" x="604" y="65">行为与现在完全一致</text>
 
   <rect class="band" x="8" y="114" width="688" height="72" rx="10"></rect>
-  <text class="bndr" x="682" y="132" text-anchor="end">② 上游执行链 · 一行不改</text>
+  <text class="bndr" x="682" y="132" text-anchor="end">② 上游执行链 · 改动集中在函数入口</text>
   <rect class="box" x="22" y="142" width="212" height="40" rx="8"></rect>
   <text class="t1" x="128" y="156">sql_workflow.py::execute</text>
   <text class="t2" x="128" y="171">人工「立即执行」· 主卡点</text>
@@ -113,19 +113,19 @@
   <text class="t2" x="576" y="171">执行 + 状态回写</text>
 
   <rect class="band" x="8" y="220" width="688" height="72" rx="10"></rect>
-  <text class="bndr" x="682" y="238" text-anchor="end">③ 上线批次服务（新增 app sql/extensions/release_batch/；卡点受全局开关控制）</text>
+  <text class="bndr" x="682" y="238" text-anchor="end">③ 上线批次服务（新增 app sql/extensions/release_batch/；Phase 1 已落地 gate + 只读看板）</text>
   <rect class="focal" x="22" y="248" width="156" height="40" rx="8"></rect>
   <text class="t1" x="100" y="262">services/gate.py</text>
-  <text class="t2" x="100" y="277">check_gate() 卡点判定</text>
+  <text class="t2" x="100" y="277">check_gate() 卡点（Phase 1）</text>
   <rect class="box" x="190" y="248" width="156" height="40" rx="8"></rect>
   <text class="t1" x="268" y="262">services/reorder.py</text>
-  <text class="t2" x="268" y="277">整段重排（加锁）+ 留痕</text>
+  <text class="t2" x="268" y="277">整段重排 + 留痕（Phase 2）</text>
   <rect class="box" x="358" y="248" width="156" height="40" rx="8"></rect>
   <text class="t1" x="436" y="262">views.py</text>
-  <text class="t2" x="436" y="277">看板 · 加成员 · 调序 · 插队</text>
+  <text class="t2" x="436" y="277">只读看板 + 新建（Phase 1）</text>
   <rect class="box" x="526" y="248" width="156" height="40" rx="8"></rect>
   <text class="t1" x="604" y="262">notify（通知）</text>
-  <text class="t2" x="604" y="277">复用既有通道</text>
+  <text class="t2" x="604" y="277">复用既有通道（Phase 2）</text>
 
   <rect class="band" x="8" y="324" width="688" height="72" rx="10"></rect>
   <text class="bndr" x="682" y="342" text-anchor="end">④ 数据层（release_batch 三张表 Phase 0 已落地 + 上游表不动）</text>
@@ -158,9 +158,9 @@
 </div>
 
 <h2>二、卡点判定流程</h2>
-<p class="hint">先权限与时间窗，再顺序卡点 —— 权限不通过时不泄露批次信息；线下手工执行（manual）同样受约束</p>
+<p class="hint">先开关、再权限与时间窗、最后顺序卡点 —— 权限不通过时不泄露批次信息；线下手工执行（manual）同样受约束</p>
 <div class="panel">
-<svg viewBox="0 0 720 528" role="img" aria-label="check_gate 卡点判定流程图">
+<svg viewBox="0 0 720 596" role="img" aria-label="check_gate 卡点判定流程图">
   <defs>
     <marker id="rbArrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink3)"></path>
@@ -170,60 +170,77 @@
   <rect class="box" x="130" y="8" width="240" height="40" rx="8"></rect>
   <text class="t1" x="250" y="22">执行入口</text>
   <text class="t2" x="250" y="37">人工 auto / manual / 定时到点</text>
-  <path class="ln" d="M250 48 V60" marker-end="url(#rbArrow2)"></path>
+  <path class="ln" d="M250 48 V56" marker-end="url(#rbArrow2)"></path>
 
-  <rect class="box" x="130" y="62" width="240" height="40" rx="8"></rect>
-  <text class="t1" x="250" y="76">权限 · 时间窗校验</text>
-  <text class="t2" x="250" y="91">can_execute / on_correct_time_period</text>
-  <path class="ln" d="M250 102 V114" marker-end="url(#rbArrow2)"></path>
+  <rect class="box" x="130" y="60" width="240" height="44" rx="8"></rect>
+  <text class="t1" x="250" y="76">两个开关都开？</text>
+  <text class="t2" x="250" y="92">功能总开关 + 卡点旁路（救火）</text>
+  <path class="ln" d="M250 104 V114" marker-end="url(#rbArrow2)"></path>
+  <path class="ln" d="M370 82 H424" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="378" y="70">否</text>
 
-  <path class="box" d="M250 116 L355 148 L250 180 L145 148 Z"></path>
-  <text class="t1" x="250" y="148">工单属于上线批次？</text>
-  <path class="ln" d="M355 148 H424" marker-end="url(#rbArrow2)"></path>
-  <text class="bnd" x="362" y="136">否</text>
-  <rect class="ok" x="428" y="126" width="272" height="44" rx="8"></rect>
-  <text class="t1" x="564" y="141">PASS：放行</text>
-  <text class="t2" x="564" y="157">不在批次 · 行为与现在完全一致</text>
-  <path class="ln" d="M250 180 V208" marker-end="url(#rbArrow2)"></path>
-  <text class="bnd" x="258" y="195">是</text>
+  <rect class="ok" x="428" y="60" width="272" height="44" rx="8"></rect>
+  <text class="t1" x="564" y="76">PASS：放行</text>
+  <text class="t2" x="564" y="92">开关关 · 卡点整体旁路</text>
 
-  <path class="box" d="M250 210 L355 242 L250 274 L145 242 Z"></path>
-  <text class="t1" x="250" y="242">bypass 插队豁免？</text>
-  <path class="ln" d="M355 242 H424" marker-end="url(#rbArrow2)"></path>
-  <text class="bnd" x="362" y="230">是</text>
-  <rect class="ok" x="428" y="220" width="272" height="44" rx="8"></rect>
-  <text class="t1" x="564" y="235">PASS_NOTE：放行</text>
-  <text class="t2" x="564" y="251">bypass 插队 · 标注「已插队」</text>
-  <path class="ln" d="M250 274 V302" marker-end="url(#rbArrow2)"></path>
-  <text class="bnd" x="258" y="289">否</text>
+  <rect class="box" x="130" y="118" width="240" height="40" rx="8"></rect>
+  <text class="t1" x="250" y="132">权限 · 时间窗校验</text>
+  <text class="t2" x="250" y="147">can_execute / on_correct_time_period</text>
+  <path class="ln" d="M250 158 V172" marker-end="url(#rbArrow2)"></path>
 
-  <path class="box" d="M250 304 L355 336 L250 368 L145 336 Z"></path>
-  <text class="t1" x="250" y="336">前置成员全部 finish？</text>
-  <path class="ln" d="M355 336 H424" marker-end="url(#rbArrow2)"></path>
-  <text class="bnd" x="362" y="324">是</text>
-  <rect class="ok" x="428" y="314" width="272" height="44" rx="8"></rect>
-  <text class="t1" x="564" y="329">PASS：放行执行</text>
-  <text class="t2" x="564" y="345">→ execute_workflow 真正执行</text>
-  <path class="ln" d="M250 368 V396" marker-end="url(#rbArrow2)"></path>
-  <text class="bnd" x="258" y="383">否</text>
+  <path class="box" d="M250 176 L355 212 L250 248 L145 212 Z"></path>
+  <text class="t1" x="250" y="212">工单属于上线批次？</text>
+  <path class="ln" d="M355 212 H424" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="362" y="200">否</text>
+  <path class="ln" d="M250 248 V268" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="258" y="264">是</text>
 
-  <rect class="focal" x="130" y="398" width="240" height="44" rx="8"></rect>
-  <text class="t1" x="250" y="412">BLOCK：拦截</text>
-  <text class="t2" x="250" y="428">报「该先执行 wf#xxx」</text>
+  <rect class="ok" x="428" y="190" width="272" height="44" rx="8"></rect>
+  <text class="t1" x="564" y="206">PASS：放行</text>
+  <text class="t2" x="564" y="222">不在批次 · 行为与现在完全一致</text>
 
-  <path class="ln" d="M250 442 V452"></path>
-  <path class="ln" d="M250 452 H165 V460" marker-end="url(#rbArrow2)"></path>
-  <path class="ln" d="M250 452 H555 V460" marker-end="url(#rbArrow2)"></path>
+  <path class="box" d="M250 272 L355 308 L250 344 L145 308 Z"></path>
+  <text class="t1" x="250" y="308">bypass 插队豁免？</text>
+  <path class="ln" d="M355 308 H424" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="362" y="296">是</text>
+  <path class="ln" d="M250 344 V360" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="258" y="356">否</text>
 
-  <rect class="box" x="20" y="462" width="290" height="58" rx="8"></rect>
-  <text class="t1" x="165" y="478">人工路径：状态不变</text>
-  <text class="t2" x="165" y="494">调完顺序直接再点「立即执行」</text>
-  <text class="t2" x="165" y="508">manual 同样被拦 · 不置 finish</text>
+  <rect class="ok" x="428" y="286" width="272" height="44" rx="8"></rect>
+  <text class="t1" x="564" y="302">PASS_NOTE：放行</text>
+  <text class="t2" x="564" y="318">bypass 插队 · 标注「已插队」</text>
 
-  <rect class="box" x="410" y="462" width="290" height="58" rx="8"></rect>
-  <text class="t1" x="555" y="478">定时路径：不执行</text>
-  <text class="t2" x="555" y="494">标 workflow_exception + 写明应先执行谁</text>
-  <text class="t2" x="555" y="508">发通知；不 raise（否则状态卡住）</text>
+  <rect class="box" x="130" y="364" width="240" height="76" rx="8"></rect>
+  <text class="t1" x="250" y="380">按批次策略：前置满足？</text>
+  <text class="t2" x="250" y="397">strict：前置全部 finish</text>
+  <text class="t2" x="250" y="412">permissive：前置不在执行中</text>
+  <text class="t2" x="250" y="427">warn：只提示不拦截</text>
+  <path class="ln" d="M370 402 H424" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="378" y="390">是</text>
+  <path class="ln" d="M250 440 V458" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="258" y="454">否</text>
+
+  <rect class="ok" x="428" y="380" width="272" height="44" rx="8"></rect>
+  <text class="t1" x="564" y="396">PASS：放行执行</text>
+  <text class="t2" x="564" y="412">→ execute_workflow 真正执行</text>
+
+  <rect class="focal" x="130" y="462" width="240" height="44" rx="8"></rect>
+  <text class="t1" x="250" y="478">BLOCK：拦截</text>
+  <text class="t2" x="250" y="494">报「该先执行 wf#xxx」</text>
+
+  <path class="ln" d="M250 506 V516"></path>
+  <path class="ln" d="M250 516 H165 V524" marker-end="url(#rbArrow2)"></path>
+  <path class="ln" d="M250 516 H555 V524" marker-end="url(#rbArrow2)"></path>
+
+  <rect class="box" x="20" y="528" width="290" height="58" rx="8"></rect>
+  <text class="t1" x="165" y="544">人工路径：状态不变</text>
+  <text class="t2" x="165" y="560">调完顺序直接再点「立即执行」</text>
+  <text class="t2" x="165" y="574">manual 同样被拦 · 不置 finish</text>
+
+  <rect class="box" x="410" y="528" width="290" height="58" rx="8"></rect>
+  <text class="t1" x="555" y="544">定时路径：不执行</text>
+  <text class="t2" x="555" y="560">标 workflow_exception + 写明应先执行谁</text>
+  <text class="t2" x="555" y="574">写 Audit；不 raise（否则状态卡住）</text>
 </svg>
 </div>
 
@@ -234,16 +251,19 @@
       <tr><th>图上元素</th><th>对应代码位置</th><th>说明</th></tr>
     </thead>
     <tbody>
-      <tr><td>批次列表页 / 批次看板</td><td><code>sql/extensions/release_batch/views.py</code> + <code>urls.py</code></td><td>新建批次 · 加成员 · 详情</td></tr>
-      <tr><td>工单详情页区块 · 工单列表页两列</td><td><code>sql/templates/detail.html</code> · <code>sql/templates/sqlworkflow.html</code></td><td>上游模板，改动需在图上体现</td></tr>
-      <tr><td>人工「立即执行」主卡点</td><td><code>sql/sql_workflow.py::execute</code></td><td>卡点不通过 → 返回错误页，<b>工单状态不变</b></td></tr>
-      <tr><td>定时到点 / 队列兜底二次防线</td><td><code>sql/utils/execute_sql.py::execute</code></td><td>不执行 + 标异常 + 通知，<b>不 raise</b></td></tr>
-      <tr><td>check_gate() 卡点判定</td><td><code>sql/extensions/release_batch/services/gate.py</code></td><td>卡点强度 strict / permissive / warn；<b>auto 与 manual 同拦</b></td></tr>
-      <tr><td>全局开关（救火）</td><td><code>archery/settings.py</code>（django-environ）</td><td><code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code>，默认 on；置 off 时卡点整体旁路</td></tr>
-      <tr><td>加成员 / 移除成员</td><td><code>services/reorder.py</code> + <code>views.py</code></td><td>加入工单追加到末尾；移除后整段重排 seq</td></tr>
-      <tr><td>整段重排 + 留痕</td><td><code>sql/extensions/release_batch/services/reorder.py</code></td><td>单事务重写 seq = 1..N，并写 ReleaseBatchLog</td></tr>
+      <tr><td>批次列表页 / 批次看板</td><td><code>sql/extensions/release_batch/views.py</code> + <code>urls.py</code></td><td>Phase 1 已落地：只读看板 + 新建批次（加成员 / 调序在 Phase 2）</td></tr>
+      <tr><td>工单详情页区块</td><td><code>sql/templates/detail.html</code> + <code>sql/views.py::detail</code></td><td>Phase 1 已落地：所属批次 / 我的顺序 / 上一个 / 下一个 / 看板链接 + 卡点提示条</td></tr>
+      <tr><td>工单列表页两列</td><td><code>sql/templates/sqlworkflow.html</code></td><td>Phase 3</td></tr>
+      <tr><td>人工「立即执行」主卡点</td><td><code>sql/sql_workflow.py::execute</code></td><td>卡点不通过 → 返回错误页，<b>工单状态不变</b>；auto 与 manual 同拦</td></tr>
+      <tr><td>定时到点 / 队列兜底二次防线</td><td><code>sql/utils/execute_sql.py::execute</code></td><td>不执行 + 标异常 + 写执行结果 + 写 Audit，<b>不 raise</b></td></tr>
+      <tr><td>check_gate() 卡点判定</td><td><code>sql/extensions/release_batch/services/gate.py</code></td><td>卡点强度 strict / permissive / warn；异常顺序检测（重复 seq / 失败前置 / 环）</td></tr>
+      <tr><td>看板取数 · 可见范围 · 跨组打码</td><td><code>sql/extensions/release_batch/services/board.py</code></td><td>按批次主组判可见范围；跨组成员工单按其自身权限打码</td></tr>
+      <tr><td>两个开关</td><td><code>archery/settings.py</code>（django-environ）</td><td><code>CUSTOM_RELEASE_BATCH_ENABLED</code>（总开关，默认 off）+ <code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code>（卡点旁路，默认 on）</td></tr>
+      <tr><td>菜单 + 权限码</td><td><code>common/templates/base.html</code> + <code>sql/models.py::Permission</code> + <code>release_batch/migrations/0002</code></td><td>menu_releasebatch / view_releasebatch / add_releasebatch / change_releasebatch</td></tr>
+      <tr><td>加成员 / 移除成员</td><td><code>services/reorder.py</code> + <code>views.py</code></td><td>Phase 2：加入工单追加到末尾；移除后整段重排 seq</td></tr>
+      <tr><td>整段重排 + 留痕</td><td><code>sql/extensions/release_batch/services/reorder.py</code></td><td>Phase 2：单事务重写 seq = 1..N，并写 ReleaseBatchLog</td></tr>
       <tr><td>三张表</td><td><code>sql/extensions/release_batch/models.py</code></td><td>ReleaseBatch / ReleaseBatchItem / ReleaseBatchLog<br>（Phase 0 已落地）</td></tr>
-      <tr><td>notify（通知）</td><td><code>sql/notify.py</code></td><td>复用既有通道（钉钉 / 飞书 / 企微 / 邮件 / webhook），不新建</td></tr>
+      <tr><td>notify（通知）</td><td><code>sql/notify.py</code></td><td>Phase 2：复用既有通道（钉钉 / 飞书 / 企微 / 邮件 / webhook），不新建</td></tr>
     </tbody>
   </table>
 </div>

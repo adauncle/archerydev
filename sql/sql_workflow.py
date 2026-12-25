@@ -353,6 +353,26 @@ def execute(request):
             "errMsg": "不在可执行时间范围内，如果需要修改执行时间请重新提交工单!"
         }
         return render(request, "error.html", context)
+
+    ## CUSTOM-MODIFIED: 上线批次顺序卡点 —— 主卡点（auto / manual 同拦） @ 2026-12-25 @ mavis
+    ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §4.4
+    ## 关联规划: docs/designs/2026-12-18_workflow-exec-order-dev-plan.md §3（交付物 1.3）
+    ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+    ## 插入点: can_execute / on_correct_time_period **之后**、**mode 分支之前**
+    ##   ⇒ mode=auto（系统执行）与 mode=manual（线下手工执行）两条路都被拦
+    ##     （manual 会把工单直接置 workflow_finish，不拦它等于给卡点开了后门）
+    ##   ⇒ 权限 / 时间窗不过时不泄露批次信息
+    ## 被拦时: 工单状态不变、不入队、不删定时任务 —— DBA 调完顺序直接再点即可
+    try:
+        from sql.extensions.release_batch.services.gate import check_gate
+    except Exception:  # pragma: no cover —— app 未启用时保持零侵入
+        gate_result = None
+    else:
+        gate_result = check_gate(SqlWorkflow.objects.get(id=workflow_id))
+    if gate_result is not None and gate_result.is_block:
+        context = {"errMsg": gate_result.reason}
+        return render(request, "error.html", context)
+
     # 获取审核信息
     audit_id = Audit.detail_by_workflow_id(
         workflow_id=workflow_id, workflow_type=WorkflowType.SQL_REVIEW

@@ -224,6 +224,64 @@
     </table>
     <br>
 
+    <!-- CUSTOM-MODIFIED: 上线批次顺序卡点 —— 工单详情页「上线批次」区块 @ 2026-12-25 @ mavis
+         关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6.3
+         关联规划: docs/designs/2026-12-18_workflow-exec-order-dev-plan.md §3（交付物 1.7）
+         关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+         业务: 在工单旁边挂上批次上下文（我的顺序 / 上一个 / 下一个 / 看板链接）;
+               不在批次时整块不渲染 ⇒ 与改动前完全一致 -->
+    {% if release_batch_ctx.in_batch %}
+    <div class="panel panel-info" id="release-batch-panel">
+        <div class="panel-heading">
+            <i class="fa fa-list-ol"></i> 上线批次
+            <span class="badge" style="margin-left:10px;background:#409EFF;">
+                我的顺序 {{ release_batch_ctx.seq }}/{{ release_batch_ctx.total }}
+            </span>
+            {% if release_batch_ctx.bypass %}
+            <span class="badge" style="margin-left:6px;background:#E6A23C;">已插队</span>
+            {% endif %}
+        </div>
+        <div class="panel-body">
+            <table class="table table-condensed" style="margin-bottom:8px;">
+                <tbody>
+                    <tr>
+                        <td style="width:90px;color:#909399;">所属批次</td>
+                        <td><b>{{ release_batch_ctx.batch_name }}</b></td>
+                        <td style="width:90px;color:#909399;">上一个</td>
+                        <td>
+                            {% if release_batch_ctx.prev %}
+                            wf#{{ release_batch_ctx.prev.workflow_id }}（{{ release_batch_ctx.prev.status_text }}）
+                            {% else %}
+                            <span style="color:#909399;">—</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="color:#909399;">下一个</td>
+                        <td>
+                            {% if release_batch_ctx.next %}
+                            wf#{{ release_batch_ctx.next.workflow_id }}（{{ release_batch_ctx.next.status_text }}）
+                            {% else %}
+                            <span style="color:#909399;">—</span>
+                            {% endif %}
+                        </td>
+                        <td style="color:#909399;">下一个该执行</td>
+                        <td>
+                            {% if release_batch_ctx.next_to_run %}
+                            <b style="color:#409EFF;">wf#{{ release_batch_ctx.next_to_run.workflow_id }}</b>
+                            （顺序 {{ release_batch_ctx.next_to_run.seq }}/{{ release_batch_ctx.total }}）
+                            {% else %}
+                            <span style="color:#909399;">—</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+            <a href="{{ release_batch_ctx.batch_url }}" class="btn btn-default btn-sm">回到批次看板</a>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- CUSTOM-MODIFIED: v0.3.0-beta 接前端 UI —— 详情页 gh-ost 启用按钮 + 进度面板 iframe
          关联设计: docs/designs/2026-08-05_gh-ost-product-design.html §启用 gh-ost
          条件: has_ghost_task=True 显示进度面板 (active) / 终态摘要 (terminal)
@@ -782,6 +840,31 @@
             <input type="hidden" id="audit_remark" name="audit_remark" value="">
             <input type="button" id="btnPass" class="btn btn-success" value="审核通过"/>
         </form>
+    {% endif %}
+    <!-- CUSTOM-MODIFIED: 上线批次顺序卡点 —— 「立即执行」按钮上方的提示条 @ 2026-12-25 @ mavis
+         关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6.3
+         关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+         业务: 被卡时必须明确告诉 DBA「该先执行 wf#xxx」，不能只说"顺序不对"；
+               已插队的工单给橙色提示；warn 策略只提示不拦截 -->
+    {% if release_batch_ctx.in_batch %}
+        {% if release_batch_ctx.gate_status == "BLOCK" %}
+        <div class="alert alert-danger" id="release-batch-gate-block">
+            <strong>上线批次顺序未满足，本工单现在不能执行</strong>
+            <ul style="margin:6px 0 0 20px;font-size:12px;">
+                {% for line in release_batch_ctx.gate_lines %}
+                <li>{{ line }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% elif release_batch_ctx.bypass %}
+        <div class="alert alert-warning" id="release-batch-gate-bypass">
+            该工单已插队豁免（原因：{{ release_batch_ctx.bypass_reason }}），可直接执行。
+        </div>
+        {% elif release_batch_ctx.gate_status == "PASS_NOTE" %}
+        <div class="alert alert-info" id="release-batch-gate-note">
+            {{ release_batch_ctx.gate_reason }}
+        </div>
+        {% endif %}
     {% endif %}
     <!--立即执行按钮-->
     {% if is_can_execute %}

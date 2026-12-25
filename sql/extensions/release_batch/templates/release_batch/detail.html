@@ -1,0 +1,172 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}{{ batch.name }} · 上线批次 · Archery{% endblock %}
+
+{% block content %}
+<style>
+  /* 上线批次看板 —— 批次头 + 顺序表 + 操作记录 */
+  .rb-card { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+             padding: 16px 20px; margin-bottom: 16px; }
+  .rb-head { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .rb-head-main { flex: 1 1 320px; min-width: 280px; }
+  .rb-title { font-size: 18px; font-weight: 700; color: #303133; }
+  .rb-meta { color: #909399; font-size: 12px; margin-top: 6px; }
+  .rb-meta a { color: #409EFF; }
+
+  .rb-badge { display: inline-block; padding: 3px 10px; border-radius: 12px;
+              font-size: 11px; font-weight: 600; color: #fff; }
+  .rb-badge.pending { background: #909399; }
+  .rb-badge.executing { background: #E6A23C; }
+  .rb-badge.finished { background: #67C23A; }
+  .rb-badge.exception { background: #F56C6C; }
+  .rb-badge.aborted { background: #c0c4cc; }
+  .rb-badge.finish { background: #67C23A; }
+  .rb-badge.exec { background: #E6A23C; }
+  .rb-badge.queuing { background: #409EFF; }
+  .rb-badge.timing { background: #409EFF; }
+  .rb-badge.exc { background: #F56C6C; }
+  .rb-badge.masked { background: #c0c4cc; }
+
+  .rb-next-box { background: #f4f9ff; border: 1px solid #d9ecff; border-radius: 6px;
+                 padding: 12px 16px; margin-bottom: 16px; font-size: 13px; color: #303133; }
+  .rb-next-box .rb-next-title { font-weight: 700; margin-bottom: 6px; }
+
+  table.rb-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.rb-table th { background: #fafafa; color: #606266; font-weight: 600; text-align: left;
+                      padding: 12px 14px; border-bottom: 1px solid #ebeef5; white-space: nowrap; }
+  table.rb-table td { padding: 12px 14px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+  table.rb-table tr:hover td { background: #fafbfc; }
+  table.rb-table tr.rb-current td { background: #f4f9ff; }
+  .rb-seq { font-weight: 700; color: #409EFF; }
+  .rb-muted { color: #909399; }
+  .rb-empty { text-align: center; color: #909399; padding: 40px 0; font-size: 13px; }
+</style>
+
+<div class="rb-card">
+  <div class="rb-head">
+    <div class="rb-head-main">
+      <div class="rb-title">{{ batch.name }}</div>
+      <div class="rb-meta">
+        状态：<span class="rb-badge {{ status }}">{{ status_text }}</span>
+        &nbsp;·&nbsp; 进度 {{ progress }} 已完成
+        &nbsp;·&nbsp; 卡点强度 {{ policy_text }}
+        &nbsp;·&nbsp; 主组 {{ batch.group_id }}
+        &nbsp;·&nbsp; 创建人 {{ batch.created_by_display|default:batch.created_by }}
+        （{{ batch.create_time|date:"Y-m-d H:i" }}）
+        {% if batch.demand_url %}
+        &nbsp;·&nbsp; <a href="{{ batch.demand_url }}" target="_blank" rel="noopener">需求 / 上线单</a>
+        {% endif %}
+      </div>
+      {% if batch.remark %}
+      <div class="rb-meta">备注：{{ batch.remark }}</div>
+      {% endif %}
+    </div>
+    <div>
+      <a class="btn btn-default btn-sm" href="{% url 'release_batch:list' %}">返回批次列表</a>
+    </div>
+  </div>
+</div>
+
+{% if next_workflow_id %}
+<div class="rb-next-box">
+  <div class="rb-next-title">当前应执行：wf#{{ next_workflow_id }}（顺序 {{ next_seq }}/{{ total }}）</div>
+  <div class="rb-muted">批次按顺序由人工推进；系统只守住顺序并提示下一个该执行谁，不会自动执行任何工单。</div>
+</div>
+{% endif %}
+
+<ul class="nav nav-tabs" role="tablist">
+  <li class="active"><a href="#rb-order" role="tab" data-toggle="tab">工单顺序</a></li>
+  <li><a href="#rb-logs" role="tab" data-toggle="tab">操作记录</a></li>
+</ul>
+
+<div class="tab-content">
+  <div id="rb-order" role="tabpanel" class="tab-pane fade in active">
+    <div class="rb-card">
+      <table class="rb-table">
+        <thead>
+          <tr>
+            <th>顺序</th>
+            <th>工单</th>
+            <th>名称</th>
+            <th>实例 / 库</th>
+            <th>状态</th>
+            <th>提交人</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          <tr {% if row.seq == 1 %}class="rb-current"{% endif %}>
+            <td class="rb-seq">{{ row.seq }}</td>
+            <td>wf#{{ row.workflow_id }}</td>
+            <td>
+              {% if row.masked %}
+              <span class="rb-badge masked">无权限查看</span>
+              {% else %}
+              {{ row.name }}
+              {% endif %}
+              {% if row.bypass %}
+              <span class="rb-badge executing">已插队</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if row.masked %}
+              <span class="rb-muted">—</span>
+              {% else %}
+              {{ row.instance }}
+              {% endif %}
+            </td>
+            <td>{{ row.status_text }}</td>
+            <td>
+              {% if row.masked %}
+              <span class="rb-muted">—</span>
+              {% else %}
+              {{ row.engineer }}
+              {% endif %}
+            </td>
+            <td>
+              {% if row.masked %}
+              <span class="rb-muted">—</span>
+              {% elif row.locked %}
+              <span class="rb-muted">（顺序已锁定）</span>
+              {% else %}
+              <a class="btn btn-default btn-xs" href="{{ row.detail_url }}">去执行</a>
+              {% endif %}
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="7" class="rb-empty">该批次还没有工单（加入工单在 Phase 2 开放）</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="rb-logs" role="tabpanel" class="tab-pane fade">
+    <div class="rb-card">
+      <table class="rb-table">
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>操作</th>
+            <th>说明</th>
+            <th>操作人</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for log in logs %}
+          <tr>
+            <td>{{ log.create_time|date:"Y-m-d H:i:s" }}</td>
+            <td>{{ log.get_operation_type_display }}</td>
+            <td>{{ log.operation_info }}</td>
+            <td>{{ log.operator_display|default:log.operator }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="4" class="rb-empty">暂无操作记录</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock content %}

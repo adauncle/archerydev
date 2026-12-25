@@ -1,0 +1,147 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}上线批次 · Archery{% endblock %}
+
+{% block content %}
+<style>
+  /* 上线批次列表页 —— 筛选 + 新建批次 + 只读列表 */
+  .rb-card { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+             padding: 16px 20px; margin-bottom: 16px; }
+  .rb-filters { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .rb-filters label { color: #606266; font-size: 13px; margin-right: 4px; }
+  .rb-filters select, .rb-filters input {
+    padding: 5px 10px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 13px; }
+  .rb-filters .btn { margin-left: auto; }
+
+  .rb-form-grid { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .rb-form-item { display: flex; flex-direction: column; gap: 4px; }
+  .rb-form-item label { color: #606266; font-size: 12px; }
+  .rb-form-item input, .rb-form-item select, .rb-form-item textarea {
+    padding: 6px 10px; border: 1px solid #dcdfe6; border-radius: 4px; font-size: 13px; }
+
+  table.rb-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.rb-table th { background: #fafafa; color: #606266; font-weight: 600; text-align: left;
+                      padding: 12px 14px; border-bottom: 1px solid #ebeef5; white-space: nowrap; }
+  table.rb-table td { padding: 12px 14px; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+  table.rb-table tr:hover td { background: #fafbfc; }
+
+  .rb-badge { display: inline-block; padding: 3px 10px; border-radius: 12px;
+              font-size: 11px; font-weight: 600; color: #fff; }
+  .rb-badge.pending { background: #909399; }
+  .rb-badge.executing { background: #E6A23C; }
+  .rb-badge.finished { background: #67C23A; }
+  .rb-badge.exception { background: #F56C6C; }
+  .rb-badge.aborted { background: #c0c4cc; }
+
+  .rb-empty { text-align: center; color: #909399; padding: 40px 0; font-size: 13px; }
+  .rb-next { color: #409EFF; font-weight: 600; }
+  .rb-muted { color: #909399; }
+</style>
+
+<div class="rb-card">
+  <form class="rb-filters" method="get" action="">
+    <label>状态</label>
+    <select name="status">
+        {% for value, text in status_filters %}
+        <option value="{{ value }}" {% if value == status_filter %}selected{% endif %}>{{ text }}</option>
+        {% endfor %}
+    </select>
+    <label>批次名</label>
+    <input type="text" name="keyword" value="{{ keyword }}" placeholder="按批次名搜索"/>
+    <button type="submit" class="btn btn-primary btn-sm">查询</button>
+    {% if status_filter or keyword %}
+    <a class="btn btn-default btn-sm" href="">重置</a>
+    {% endif %}
+  </form>
+</div>
+
+{% if can_create %}
+<div class="rb-card">
+  <div style="font-weight:600;font-size:14px;margin-bottom:12px;">新建上线批次</div>
+  <form method="post" action="{% url 'release_batch:create' %}">
+    {% csrf_token %}
+    <div class="rb-form-grid">
+      <div class="rb-form-item">
+        <label>批次名</label>
+        <input type="text" name="name" maxlength="100" placeholder="建议：日期 + 功能名" required/>
+      </div>
+      <div class="rb-form-item">
+        <label>需求 / 上线单链接</label>
+        <input type="text" name="demand_url" maxlength="500" placeholder="选填"/>
+      </div>
+      <div class="rb-form-item">
+        <label>主组</label>
+        <select name="group_id">
+          <option value="0">（不指定）</option>
+          {% for g in group_choices %}
+          <option value="{{ g.group_id }}">{{ g.group_name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="rb-form-item">
+        <label>卡点强度</label>
+        <select name="policy">
+          <option value="strict">strict（顺序不对就执行不了，默认）</option>
+          <option value="permissive">permissive（前置不在执行中即放行）</option>
+          <option value="warn">warn（只提示不拦截）</option>
+        </select>
+      </div>
+      <div class="rb-form-item">
+        <label>备注</label>
+        <input type="text" name="remark" placeholder="选填"/>
+      </div>
+      <div class="rb-form-item">
+        <button type="submit" class="btn btn-primary">新建批次</button>
+      </div>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<div class="rb-card">
+  <table class="rb-table">
+    <thead>
+      <tr>
+        <th>批次名</th>
+        <th>需求链接</th>
+        <th>进度</th>
+        <th>状态</th>
+        <th>下一个该执行</th>
+        <th>卡点强度</th>
+        <th>所属组</th>
+        <th>创建人</th>
+        <th>创建时间</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td><a href="{{ row.detail_url }}">{{ row.name }}</a></td>
+        <td>
+          {% if row.demand_url %}
+          <a href="{{ row.demand_url }}" target="_blank" rel="noopener">需求单</a>
+          {% else %}
+          <span class="rb-muted">—</span>
+          {% endif %}
+        </td>
+        <td>{{ row.progress }} 已完成</td>
+        <td><span class="rb-badge {{ row.status }}">{{ row.status_text }}</span></td>
+        <td>
+          {% if row.next_workflow_id %}
+          <span class="rb-next">wf#{{ row.next_workflow_id }}</span>（顺序 {{ row.next_seq }}）
+          {% else %}
+          <span class="rb-muted">—</span>
+          {% endif %}
+        </td>
+        <td>{{ row.policy_text }}</td>
+        <td>{{ row.group_id }}</td>
+        <td>{{ row.created_by }}</td>
+        <td>{{ row.create_time }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="9" class="rb-empty">暂无上线批次</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock content %}

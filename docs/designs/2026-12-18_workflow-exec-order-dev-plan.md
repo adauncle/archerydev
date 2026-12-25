@@ -1,11 +1,13 @@
 # 上线工单顺序（上线批次）· 开发规划
 
-> **状态**：设计稿（待评审）—— 规划已就位，**尚未开工**
+> **状态**：Phase 1 已落地（strict 卡点 + 只读看板 + 新建批次 + 详情页区块）—— **Phase 2 待开工**
 > **置顶位置**：本文是「开发规划」的**唯一权威来源**；设计稿（§0）、速览页、架构图页都只链接它
 > 关联设计：`docs/designs/2026-12-18_workflow-exec-order-design.md`
 > 架构图：`docs/designs/2026-12-18_workflow-exec-order-diagram.html`
 > 闸口：**每阶段开工前先确认**（项目既有约定）；Phase 4 涉及 110 prod，另需逐项授权
-> 变更记录：`docs/changelogs/2026-12-25_workflow-exec-order-dev-plan.md`
+> 变更记录：`docs/changelogs/2026-12-25_workflow-exec-order-dev-plan.md`、
+> `docs/changelogs/2026-12-25_workflow-exec-order-phase0.md`、
+> `docs/changelogs/2026-12-25_workflow-exec-order-phase1.md`
 
 ---
 
@@ -22,7 +24,7 @@
 | 阶段 | 交付 | 主要落位 | 验证 | 前置 | 状态 |
 |------|------|----------|------|------|------|
 | Phase 0 | 数据模型 + migration + admin + app 骨架 + **全局开关落地** | `sql/extensions/release_batch/` | pytest + dev migrate | — | ✅ **已完成 2026-12-25** |
-| Phase 1 | strict 卡点（**auto/manual 同拦**）+ **可新建批次** + 只读看板 + 菜单入口 + 详情页区块 + **定时到点被卡路径** | `services/gate.py` + 2 个上游拦截点 | **134 dev 端到端** | Phase 0 | 待开工 |
+| Phase 1 | strict 卡点（**auto/manual 同拦**）+ **可新建批次** + 只读看板 + 菜单入口 + 详情页区块 + **定时到点被卡路径** | `services/gate.py` + 2 个上游拦截点 | **134 dev 端到端** | Phase 0 | ✅ **已完成 2026-12-25** |
 | Phase 2 | **加成员 / 移除成员** + 顺序调整 + 插队豁免 + 留痕 + 通知 | `services/reorder.py` + `sql/notify.py` | dev 端到端 + pytest | Phase 1 | 待开工 |
 | Phase 3 | 工单列表页两列 + 批次筛选 + 权限（菜单已在 Phase 1） | `sql/templates/sqlworkflow.html` | dev UI 验证 | Phase 1 | 待开工 |
 | Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 | 待开工 |
@@ -177,6 +179,20 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 
 **用例 E · 开关旁路**：把 `CUSTOM_RELEASE_BATCH_GATE_ENABLED` 置 `off`（测试环境用环境变量或覆盖）⇒
 同样的错序执行**放行**（其它功能不受影响）⇒ 置回 `on` 恢复拦截。
+
+### 3.8 完成情况（2026-12-25）
+
+- **已交付**：`services/gate.py`（卡点判定）+ `services/board.py`（看板取数 / 可见范围 / 跨组打码）
+  + 只读看板与新建批次 + 工单详情页区块 + 菜单与 4 个权限码 + 权限迁移 + 两个开关；
+- **单测**：卡点 21 项 + 视图 12 项；慢查 219 + 新增 33 = **252 passed**；
+- **134 dev 端到端真跑**（真实 HTTP 打运行中的 gunicorn + 真实 django-q 队列）：
+  主用例 **16/16**、定时到点被卡 **5/5**、开关旁路 **2/2**、残留检查 **1/1**，**全部 PASS**；
+- **A/B 对照**：同一份数据、同一路径 —— 开关 off ⇒ 放行；开关 on ⇒ 拦截；
+- **迁移**：`release_batch.0002_releasebatch_perm` 应用成功（4 个权限码幂等建好）；
+- **零残留**：测试工单 / 批次 / 成员 / 留痕 / 假实例 / django-q 排期全部清理干净；gunicorn 日志 0 条 traceback；
+- **110 prod**：零改动。
+
+> 落地细节、偏差说明与踩坑记录见 `docs/changelogs/2026-12-25_workflow-exec-order-phase1.md`。
 
 ## 4. Phase 2 · 顺序调整 + 插队豁免 + 留痕 + 通知
 

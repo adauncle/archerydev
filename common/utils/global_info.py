@@ -37,4 +37,11 @@ def global_info(request):
         "custom_title_suffix": custom_title_suffix,
         "announcement_content": announcement_content,
         "twofa_type": twofa_type,
+        ## CUSTOM-MODIFIED: 上线批次（ReleaseBatch）—— 菜单入口开关 @ 2026-12-25 @ mavis
+        ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+        ## 业务: /release_batch/ 的路由由 CUSTOM_RELEASE_BATCH_ENABLED 控制（默认 off）。
+        ##       菜单若只看权限，功能关着时用户会看到一条 404 的链接 ⇒ 菜单同时看这个开关。
+        "release_batch_enabled": getattr(
+            settings, "CUSTOM_RELEASE_BATCH_ENABLED", False
+        ),
     }

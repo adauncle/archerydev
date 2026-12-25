@@ -1,4 +1,5 @@
 # -*- coding: UTF-8 -*-
+import datetime
 import logging
 import traceback
 
@@ -16,6 +17,97 @@ from sql.offlinedownload import OffLineDownLoad
 logger = logging.getLogger("default")
 
 
+def _check_release_batch_gate(workflow_detail):
+    """上线批次顺序卡点判定（app 未启用 / 判定自身出错时返回 None ⇒ 完全零侵入）。
+
+    ★ **失败即放行（fail-open）**：卡点判定出错时**不拦**正常工单，只记 ERROR 日志。
+      真实场景：Phase 4 发了代码但漏了 migrate ⇒ ``release_batch_item`` 表不存在 ⇒
+      每次判定都 OperationalError。此时若"失败即拦"，**全平台所有工单都执行不了**；
+      失败即放行则行为与改动前完全一致，且日志里有明确痕迹。
+      生产上的救火通道另有 ``CUSTOM_RELEASE_BATCH_GATE_ENABLED=false`` 一键旁路。
+    """
+    try:
+        from sql.extensions.release_batch.services.gate import check_gate
+    except Exception:  # pragma: no cover —— app 未启用
+        return None
+    try:
+        return check_gate(workflow_detail)
+    except Exception:  # pragma: no cover —— 卡点自身出错不挡工单
+        logger.error(
+            "上线批次卡点判定异常（已放行）: workflow_id=%s %s",
+            getattr(workflow_detail, "id", "?"),
+            traceback.format_exc(),
+        )
+        return None
+
+
+def _finish_blocked_by_gate(workflow_detail, gate_result):
+    """顺序卡点不通过时的收尾（**不 raise**，见设计稿 §4.5）。
+
+    做三件事：
+      1. 工单状态 → ``workflow_exception``；
+      2. ``SqlWorkflowContent.execute_result`` 写入同样的错误说明 → 详情页可见
+         （``SqlWorkflow`` 本身**没有** error_message 列，平台里"执行错误说明"的落点就是它）；
+      3. 写一条 Audit 日志（执行结束 / 异常）。
+
+    ★ 为什么不 raise：django-q 任务失败后 ``execute_callback`` 不会回写，
+      工单状态会永远停在 ``workflow_timingtask`` ⇒ DBA 看不到任何提示。
+    """
+    reason = "顺序未满足：" + gate_result.reason
+    # 1) 状态 → workflow_exception
+    try:
+        workflow_detail.status = "workflow_exception"
+        workflow_detail.finish_time = datetime.datetime.now()
+        workflow_detail.save(update_fields=["status", "finish_time"])
+    except Exception:  # pragma: no cover
+        logger.error(
+            "上线批次被卡：写工单状态失败 workflow_id=%s %s",
+            getattr(workflow_detail, "id", "?"),
+            traceback.format_exc(),
+        )
+    # 2) 执行结果 → 详情页可见
+    try:
+        content = workflow_detail.sqlworkflowcontent
+        execute_result = ReviewSet(full_sql=content.sql_content)
+        execute_result.rows = [
+            ReviewResult(
+                stage="Execute blocked",
+                errlevel=2,
+                stagestatus="顺序未满足，未执行",
+                errormessage=reason,
+                sql=content.sql_content,
+            )
+        ]
+        content.execute_result = execute_result.json()
+        content.save()
+    except Exception:  # pragma: no cover
+        logger.error(
+            "上线批次被卡：写执行结果失败 workflow_id=%s %s",
+            getattr(workflow_detail, "id", "?"),
+            traceback.format_exc(),
+        )
+    # 3) Audit 日志
+    try:
+        audit = Audit.detail_by_workflow_id(
+            workflow_id=workflow_detail.id, workflow_type=WorkflowType.SQL_REVIEW
+        )
+        if audit:
+            Audit.add_log(
+                audit_id=audit.audit_id,
+                operation_type=6,
+                operation_type_desc="执行结束",
+                operation_info="执行结果：{}".format(reason),
+                operator="",
+                operator_display="系统",
+            )
+    except Exception:  # pragma: no cover
+        logger.error(
+            "上线批次被卡：写工单日志失败 workflow_id=%s %s",
+            getattr(workflow_detail, "id", "?"),
+            traceback.format_exc(),
+        )
+
+
 def execute(workflow_id, user=None):
     """为延时或异步任务准备的execute, 传入工单ID和执行人信息"""
     # 使用当前读防止重复执行
@@ -24,11 +116,22 @@ def execute(workflow_id, user=None):
         # 只有排队中和定时执行的数据才可以继续执行，否则直接抛错
         if workflow_detail.status not in ["workflow_queuing", "workflow_timingtask"]:
             raise Exception("工单状态不正确，禁止执行！")
+        ## CUSTOM-MODIFIED: 上线批次顺序卡点 —— 二次防线（定时 / 队列） @ 2026-12-25 @ mavis
+        ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §4.4 / §4.5
+        ## 关联规划: docs/designs/2026-12-18_workflow-exec-order-dev-plan.md §3（交付物 1.4 / 1.5）
+        ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+        ## 插入点: select_for_update() + 状态校验**之后**、置 workflow_executing **之前**
+        ##   ⇒ 与既有事务边界一致, 状态回写也在同一事务里
+        ##   ⇒ 兜住"绕过 HTTP 直调"的路径
+        gate_result = _check_release_batch_gate(workflow_detail)
+        if gate_result is not None and gate_result.is_block:
+            # 不执行 + 标异常 + 写执行结果 + 写 Audit, **不 raise**
+            _finish_blocked_by_gate(workflow_detail, gate_result)
+            return None
         # 将工单状态修改为执行中
-        else:
-            SqlWorkflow(id=workflow_id, status="workflow_executing").save(
-                update_fields=["status"]
-            )
+        SqlWorkflow(id=workflow_id, status="workflow_executing").save(
+            update_fields=["status"]
+        )
     # 增加执行日志
     audit_id = Audit.detail_by_workflow_id(
         workflow_id=workflow_id, workflow_type=WorkflowType.SQL_REVIEW
