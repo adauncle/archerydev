@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工单执行顺序（上线批次）· 设计速览</title>
+<style>
+  :root{
+    --pri:#409EFF; --pri-d:#2b6cb0; --ok:#67C23A; --warn:#E6A23C; --dan:#F56C6C;
+    --info:#909399; --ink:#303133; --ink2:#606266; --ink3:#909399;
+    --line:#e4e7ed; --bg:#f5f7fa; --card:#fff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.7}
+  .wrap{max-width:1180px;margin:0 auto;padding:32px 20px 72px}
+  header{margin-bottom:26px}
+  h1{font-size:25px;margin:0 0 10px;letter-spacing:.3px}
+  .lead{font-size:15px;color:var(--ink2);max-width:900px}
+  .lead b{color:var(--pri-d)}
+  .meta{color:var(--ink3);font-size:12.5px;margin-top:8px}
+  h2{font-size:18px;margin:38px 0 14px;padding-left:11px;border-left:4px solid var(--pri)}
+  h3{font-size:14.5px;margin:22px 0 10px;color:var(--ink)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px 22px;
+    box-shadow:0 1px 3px rgba(0,0,0,.04)}
+  .grid{display:grid;gap:16px}
+  .g2{grid-template-columns:1fr 1fr}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  @media(max-width:900px){.g2,.g3{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#fafafa;color:var(--ink2);font-weight:600;white-space:nowrap}
+  td code{background:#f4f5f7;padding:1px 5px;border-radius:3px;font-size:12px;color:#c7254e}
+  .pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11.5px;border:1px solid}
+  .p-ok{color:var(--ok);border-color:#c2e7b3;background:#f0f9eb}
+  .p-dan{color:var(--dan);border-color:#fbc4c4;background:#fef0f0}
+  .p-warn{color:var(--warn);border-color:#f5dab1;background:#fdf6ec}
+  .p-info{color:var(--info);border-color:#dcdfe6;background:#f4f4f5}
+  .p-pri{color:var(--pri-d);border-color:#b3d8ff;background:#ecf5ff}
+  .kv{margin:0;font-size:13px}
+  .kv b{color:var(--ink2);font-weight:600}
+  ul.tight{margin:8px 0 0;padding-left:20px}
+  ul.tight li{margin:3px 0}
+  .flowline{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:var(--ink2);
+    background:#fafafa;border:1px dashed var(--line);border-radius:6px;padding:11px 13px;overflow-x:auto}
+  .mock{background:#fff;border:1px solid var(--line);border-radius:6px;overflow:hidden;font-size:12.5px}
+  .mock-hd{background:#f7f8fa;border-bottom:1px solid var(--line);padding:11px 14px}
+  .mock-hd .t{font-size:14px;font-weight:600}
+  .mock-hd .s{color:var(--ink3);font-size:12px;margin-top:3px}
+  .banner{margin:10px 14px 0;padding:9px 12px;border-radius:5px;font-size:12.5px;
+    display:flex;gap:9px;align-items:center}
+  .b-next{background:#ecf5ff;border:1px solid #b3d8ff;color:var(--pri-d)}
+  .b-warn{background:#fdf6ec;border:1px solid #f5dab1;color:#b88230}
+  .mock table{margin:10px 0 0;font-size:12.5px}
+  .mock th{background:#fafafa}
+  tr.cur{background:#f0f9eb}
+  .btn{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:1px 7px;
+    font-size:11.5px;color:var(--ink2);background:#fff;margin-right:4px}
+  .btn.p{border-color:#b3d8ff;color:var(--pri-d);background:#ecf5ff}
+  .btn.o{border-color:#f5dab1;color:#b88230;background:#fdf6ec}
+  .btn.d{color:#c0c4cc}
+  .steps{display:flex;gap:10px;flex-wrap:wrap}
+  .step{flex:1 1 150px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px}
+  .step .n{width:22px;height:22px;border-radius:50%;background:var(--pri);color:#fff;
+    font-size:12px;display:flex;align-items:center;justify-content:center;margin-bottom:8px}
+  .step .h{font-weight:600;margin-bottom:5px;font-size:13.5px}
+  .step .d{color:var(--ink3);font-size:12px;line-height:1.6}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink3);margin-top:10px}
+  .q{border-left:3px solid var(--warn);background:#fdf6ec;padding:9px 12px;border-radius:0 5px 5px 0;
+    margin-bottom:9px;font-size:13px}
+  .q .n{font-weight:600;color:#b88230;margin-right:6px}
+  .note{color:var(--ink3);font-size:12px;margin-top:10px}
+  .arrowdown{text-align:center;color:var(--ink3);font-size:18px;line-height:1;margin:2px 0}
+  .seqbox{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px}
+  .seqitem{border:1px solid var(--line);border-radius:5px;padding:5px 9px;background:#fff}
+  .seqitem.moved{border-color:var(--pri);background:#ecf5ff;color:var(--pri-d);font-weight:600}
+  .seqitem.lock{color:var(--ink3);background:#fafafa}
+  .foot{margin-top:40px;color:var(--ink3);font-size:12px;border-top:1px solid var(--line);padding-top:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>工单执行顺序 · 上线批次</h1>
+  <p class="lead">
+    大功能上线涉及多条工单时，把它们收进一个<b>上线批次</b>，按顺序执行。
+    系统<b>不自动跑</b>，只做三件事：<b>维护顺序</b>、<b>守住顺序</b>、<b>提示下一个该执行谁</b>。
+    顺序不是固定的，上线过程中可以<b>临时调整</b>，每次调整都留痕。
+  </p>
+  <p class="meta">设计稿 · 2026-12-18 · 完整规格见 <code>docs/designs/2026-12-18_workflow-exec-order-design.md</code></p>
+</header>
+
+<h2>一、放在哪：执行链路前面加一道</h2>
+<div class="card">
+  <div class="grid g2">
+    <div>
+      <h3>现状</h3>
+      <div class="flowline">
+提交 → 审批 → 「立即执行」/定时<br>
+→ workflow_queuing → django-q2 队列<br>
+→ execute_sql.execute() → engine<br>
+→ execute_callback() 回写状态
+      </div>
+      <p class="note">每个工单独立排队、独立执行，<b>工单之间零约束</b>。</p>
+    </div>
+    <div>
+      <h3>加上批次层之后</h3>
+      <div class="flowline">
+提交 → 审批 → 「立即执行」/定时<br>
+<span style="color:var(--pri-d)">→ ① 权限 / 时间窗校验（原有）</span><br>
+<span style="color:var(--dan)">→ ② 顺序卡点（新增）</span><br>
+→ workflow_queuing → django-q2 队列<br>
+→ execute_sql.execute() → engine<br>
+→ execute_callback() 回写状态
+      </div>
+      <p class="note">只加一道前置校验，<b>状态机 / 审批流 / 执行引擎 / 通知全不动</b>。</p>
+    </div>
+  </div>
+</div>
+
+<h2>二、数据模型</h2>
+<div class="card">
+  <table>
+    <thead>
+      <tr><th>表</th><th>字段</th><th>说明</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td rowspan="3"><code>ReleaseBatch</code><br><span class="pill p-pri">上线批次</span></td>
+        <td>name / demand_url</td><td>批次名（建议"日期+功能名"）、需求链接</td>
+      </tr>
+      <tr><td>group_id / remark</td><td><b>主组</b>（批次负责组，决定可见范围；批次可跨组收工单）、备注</td></tr>
+      <tr><td>policy</td><td>卡点强度：strict（默认）/ permissive / warn</td></tr>
+      <tr><td>created_by / create_time</td><td>创建人、创建时间；<b>不存 status</b>（状态实时派生，见下）</td></tr>
+
+      <tr>
+        <td rowspan="3"><code>ReleaseBatchItem</code><br><span class="pill p-pri">批次成员</span></td>
+        <td>workflow (FK→SqlWorkflow)</td><td><b>unique</b>：一个工单最多属于一个批次</td>
+      </tr>
+      <tr><td>seq</td><td>顺序号 1..N，非唯一，调整时整段重排</td>
+      </tr>
+      <tr><td>bypass / bypass_reason</td><td>插队豁免开关 + 原因（豁免时必填）</td>
+      </tr>
+
+      <tr>
+        <td><code>ReleaseBatchLog</code><br><span class="pill p-info">操作留痕</span></td>
+        <td>operation_type / before_seq / after_seq / operator</td>
+        <td>谁、何时、从第几位移到第几位、为什么</td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="legend">
+    <span><span class="pill p-pri">批次状态（派生，不落库）</span>
+      pending 无工单开跑 · executing 有在跑 · finished 全完成 · exception 有异常 · aborted 人为中止</span>
+  </div>
+  <p class="note">
+    放常驻 app <code>sql/extensions/release_batch/</code>：<code>sql/models.py</code> 一行不动，升级上游时冲突面最小。
+    代价只是列表页多一次 join。
+  </p>
+</div>
+
+<h2>三、卡点判定</h2>
+<div class="card">
+  <div class="grid g2">
+    <div>
+      <h3>判定流程</h3>
+      <div class="flowline">
+<b>取该工单的批次成员记录</b><br>
+├─ 无 → 放行（跟现在完全一致）<br>
+├─ bypass=True → 放行 + 标注"已插队"<br>
+└─ 找同批次 seq 更小的成员<br>
+&nbsp;&nbsp;├─ 全部 workflow_finish → 放行<br>
+&nbsp;&nbsp;└─ 存在未完成 → <span style="color:var(--dan)">BLOCK</span><br>
+&nbsp;&nbsp;&nbsp;&nbsp;└─ 给出<b>该先执行谁</b>
+      </div>
+      <p class="note">前置工单 = 同批次里顺序号更小的成员。</p>
+    </div>
+    <div>
+      <h3>拦截话术</h3>
+      <div class="banner b-warn" style="margin:0">
+        <span>⚠</span>
+        <span>该工单属于上线批次「会员中心 v2 上线」，当前顺序 <b>3/8</b>。<br>
+        前面还有 2 个工单未完成：<b>wf#150（顺序 1）</b>、<b>wf#151（顺序 2）</b>。<br>
+        请先完成它们，或到批次看板调整顺序。</span>
+      </div>
+      <h3 style="margin-top:18px">三个校验点</h3>
+      <ul class="tight">
+        <li><span class="pill p-dan">主</span> <code>sql_workflow.py::execute</code>「立即执行」→ 拦截，<b>工单状态不变</b>，调完顺序再点即可</li>
+        <li><span class="pill p-dan">主</span> <code>execute_sql.py::execute</code> 定时到点 → <b>不执行 + 标异常 + 通知</b></li>
+        <li><span class="pill p-warn">兜底</span> 同一入口兜住"绕过 HTTP 直调"</li>
+      </ul>
+      <p class="note">校验顺序：先原有权限与时间窗，再顺序卡点。</p>
+      <h3 style="margin-top:18px">卡点强度（批次级可配）</h3>
+      <ul class="tight">
+        <li><span class="pill p-dan">strict 默认</span> 前置工单必须全部 finish 才放行</li>
+        <li><span class="pill p-warn">permissive</span> 前置不在执行中就放行（已失败/已取消可跳过）</li>
+        <li><span class="pill p-info">warn</span> 只提示不拦，允许强行执行</li>
+      </ul>
+      <p class="note">默认 <b>strict</b>：顺序不对就执行不了，拦截时给出"该先执行 wf#xxx"。</p>
+    </div>
+  </div>
+</div>
+
+<h2>四、批次看板（线框）</h2>
+<div class="card">
+  <div class="mock">
+    <div class="mock-hd">
+      <div class="t">会员中心 v2 上线 <span class="pill p-pri" style="margin-left:6px">进行中</span></div>
+      <div class="s">需求链接：&lt;链接&gt; · 创建：&lt;创建人&gt; 2026-12-18 10:00 · 进度 ▓▓▓░░░░ 3/8</div>
+    </div>
+    <div class="banner b-next">
+      <span>▶</span>
+      <span><b>当前应执行：wf#152 risk_hit_vehicle（顺序 3/8）</b> &nbsp;[去执行] &nbsp;&nbsp; [调整顺序] [插队执行] [中止批次]</span>
+    </div>
+    <table>
+      <thead>
+        <tr><th style="width:44px">序</th><th style="width:62px">工单</th><th>名称</th><th>实例 / 库</th><th style="width:58px">类型</th><th style="width:82px">状态</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td>150</td><td>建主表</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-ok">已完成</span></td><td><span class="btn d">顺序锁定</span></td></tr>
+        <tr><td>2</td><td>151</td><td>加字段</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-ok">已完成</span></td><td><span class="btn d">顺序锁定</span></td></tr>
+        <tr class="cur"><td><b>3</b></td><td><b>152</b></td><td><b>回填历史数据</b></td><td>app_db / …</td><td>DML</td><td><span class="pill p-warn">待执行</span></td><td><span class="btn p">立即执行</span><span class="btn">上移</span><span class="btn">下移</span></td></tr>
+        <tr><td>4</td><td>153</td><td>建索引</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
+        <tr><td>5</td><td>155</td><td>切换发版开关</td><td>app_cfg / …</td><td>DML</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">
+    看板<b>不直接执行</b>工单，点了跳工单详情页（复用现有「立即执行」入口，详情页会显示卡点提示）。
+    工单详情页另加一个区块：所属批次、我的顺序、上一个/下一个、回到看板。
+  </p>
+</div>
+
+<h2>五、临时调整顺序</h2>
+<div class="grid g2">
+  <div class="card">
+    <h3>调整前</h3>
+    <div class="seqbox">
+      <span class="seqitem lock">1 · wf#150 ✅</span>
+      <span class="seqitem lock">2 · wf#151 ✅</span>
+      <span class="seqitem">3 · wf#152</span>
+      <span class="seqitem">4 · wf#153</span>
+      <span class="seqitem">5 · wf#155</span>
+    </div>
+    <h3 style="margin-top:16px">调整后（把 wf#153 提到 152 前面）</h3>
+    <div class="seqbox">
+      <span class="seqitem lock">1 · wf#150 ✅</span>
+      <span class="seqitem lock">2 · wf#151 ✅</span>
+      <span class="seqitem moved">3 · wf#153</span>
+      <span class="seqitem">4 · wf#152</span>
+      <span class="seqitem">5 · wf#155</span>
+    </div>
+    <p class="note">
+      已执行的成员顺序锁定；只有<b>尚未开始</b>的成员能重排。<br>
+      调整后整体重写 seq = 1..N（单事务），并写一条操作记录。
+    </p>
+  </div>
+  <div class="card">
+    <h3>插队豁免</h3>
+    <ul class="tight">
+      <li>某工单点「插队执行」→ <b>必须填原因</b> → 从卡点豁免，可随时执行</li>
+      <li>豁免只对<b>该工单</b>生效，不是整批；看板顶部显示插队计数</li>
+      <li>可撤销，撤销后回到正常顺序约束</li>
+    </ul>
+    <h3 style="margin-top:16px">gh-ost 工单</h3>
+    <p class="note" style="margin-top:0">
+      批次里可以有启用了 gh-ost 的工单。它"完成"= 切表完成，最终由 poller 把 workflow 置
+      <code>workflow_finish</code> ⇒ <b>卡点判定天然成立，无需特殊处理</b>。
+    </p>
+  </div>
+</div>
+
+<h2>六、分期落地</h2>
+<div class="steps">
+  <div class="step"><div class="n">0</div><div class="h">数据模型</div><div class="d">三张表 + migration + admin 注册</div></div>
+  <div class="step"><div class="n">1</div><div class="h">卡点 + 看板只读</div><div class="d">strict 拦截 + 详情页区块 + 定时到点被卡路径（标异常 + 通知）；dev 端到端验"按错顺序被拦 → 调顺序 → 放行"</div></div>
+  <div class="step"><div class="n">2</div><div class="h">调整 + 插队 + 留痕</div><div class="d">重排、豁免、操作记录页签、顺序调整通知</div></div>
+  <div class="step"><div class="n">3</div><div class="h">列表页 + 权限</div><div class="d">工单列表加两列与筛选、菜单、两个新 perm</div></div>
+  <div class="step"><div class="n">4</div><div class="h">110 prod 发布</div><div class="d">只读预检 + 授权后发布</div></div>
+</div>
+<p class="note">每阶段开工前先确认；批次<b>可选</b>——不建批次则行为与现在完全一致，零侵入。</p>
+
+<h2>七、已拍板的决策（2026-12-18）</h2>
+<div class="card">
+  <div class="q"><span class="n">Q1</span>卡点强度默认取 <b>strict</b> —— 顺序不对就执行不了，提示"该先执行 wf#xxx"。批次级仍可切 permissive / warn。</div>
+  <div class="q"><span class="n">Q2</span>批次<b>允许跨资源组</b>。批次按主组判定可见范围；别的组成员工单仍按其自身权限打码显示。</div>
+  <div class="q"><span class="n">Q3</span>卡点<b>卡审批</b>：strict 下前置工单必须 <code>workflow_finish</code>（finish 蕴含审批通过）。</div>
+  <div class="q"><span class="n">Q4</span><b>定时执行</b>到点但顺序不对 → <b>不执行 + 标异常 + 通知</b>，不硬跑。状态置 <code>workflow_exception</code>，写清"应先执行谁"，并写执行结果 + Audit 日志（不 raise，否则状态永远停在定时态、DBA 看不到提示）。恢复路径：重新设一次定时，或转人工执行。</div>
+  <div class="q"><span class="n">Q5</span>顺序调整 / 工单被卡，<b>都要通知</b>。新增 <code>notify_for_release_batch(event)</code>，复用现有钉钉 / 飞书 / 企微 / 邮件 / webhook 通道。</div>
+  <div class="q"><span class="n">Q6</span>批次级"上线时间窗"<b>本期不做</b>（明确排除项，不是遗漏）。</div>
+</div>
+
+<div class="foot">
+  本页为设计速览，完整规格（字段表、算法、拦截点、权限矩阵、风险表）在
+  <code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>；架构与流程图（权威图，随代码同 commit 更新）在
+  <code>docs/designs/2026-12-18_workflow-exec-order-diagram.html</code>。
+</div>
+
+</div>
+</body>
+</html>

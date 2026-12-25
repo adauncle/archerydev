@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>上线工单顺序（上线批次）· 架构与流程图</title>
+<style>
+  :root{
+    --bg:#f5f7fa; --card:#ffffff; --muted:#eef1f5; --ink:#303133; --ink2:#606266; --ink3:#909399;
+    --line:#e4e7ed; --line2:#dcdfe6; --acc:#409EFF; --ok:#67C23A; --okbg:#f0f9eb;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#14171c; --card:#1b1f26; --muted:#232830; --ink:#e6e8eb; --ink2:#a8b0bb; --ink3:#7d8692;
+      --line:#2b313b; --line2:#3a424e; --acc:#409EFF; --ok:#67C23A; --okbg:#1e2a1e;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.7}
+  .wrap{max-width:1180px;margin:0 auto;padding:32px 20px 72px}
+  header{margin-bottom:22px}
+  h1{font-size:25px;margin:0 0 10px;letter-spacing:.3px}
+  .lead{font-size:15px;color:var(--ink2);max-width:900px;margin:0}
+  .lead b{color:var(--acc)}
+  .meta{color:var(--ink3);font-size:12.5px;margin-top:10px}
+  .meta code{background:var(--muted);padding:1px 6px;border-radius:4px;font-size:12px}
+  h2{font-size:18px;margin:38px 0 6px;padding-left:11px;border-left:4px solid var(--acc)}
+  .hint{color:var(--ink3);font-size:12.5px;margin:0 0 14px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px}
+  .panel svg{display:block;width:100%;height:auto}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin-top:16px}
+  .card h3{font-size:14.5px;margin:0 0 10px}
+  .card ul{margin:0;padding-left:20px}
+  .card li{margin:4px 0}
+  .note{color:var(--ink2);font-size:13px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--muted);color:var(--ink2);font-weight:600;white-space:nowrap}
+  td code{background:var(--muted);padding:1px 5px;border-radius:3px;font-size:12px}
+  .foot{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);color:var(--ink3);font-size:12.5px}
+  .foot code{background:var(--muted);padding:1px 6px;border-radius:4px;font-size:12px}
+
+  .t1{font-size:13px;font-weight:500;fill:var(--ink);text-anchor:middle;dominant-baseline:middle}
+  .t2{font-size:11px;fill:var(--ink3);text-anchor:middle;dominant-baseline:middle}
+  .bnd{font-size:11.5px;fill:var(--ink3);text-anchor:start;dominant-baseline:middle}
+  .bndr{font-size:11.5px;fill:var(--ink3);text-anchor:end;dominant-baseline:middle}
+  .box{fill:var(--card);stroke:var(--line2);stroke-width:1}
+  .band{fill:var(--muted);stroke:var(--line);stroke-width:1}
+  .focal{fill:color-mix(in srgb, var(--acc) 9%, var(--card));stroke:var(--acc);stroke-width:1.2}
+  .ok{fill:var(--okbg);stroke:var(--line2);stroke-width:1}
+  .ln{stroke:var(--ink3);stroke-width:1.5;fill:none;marker-end:url(#rbArrow);stroke-linejoin:round}
+  .lnd{stroke:var(--ink3);stroke-width:1.5;fill:none;stroke-dasharray:5 4;marker-end:url(#rbArrow);stroke-linejoin:round}
+  @media print{
+    body{background:#fff}
+    .panel,.card{border-color:#ddd}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>上线工单顺序（上线批次）· 架构与流程图</h1>
+  <p class="lead">
+    在现有工单执行链<b>前面</b>加一道顺序卡点：一次上线 = 一个批次，批次内工单有明确执行顺序；
+    顺序不对就执行不了，拦截时明确告诉 DBA「该先执行 wf#xxx」。上游状态机、审批流、执行引擎、通知链路<b>全部不动</b>。
+  </p>
+  <p class="meta">
+    设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
+    状态：设计稿（待评审，<b>尚未实现</b>）　·
+    本图最后更新：2026-12-25
+  </p>
+</header>
+
+<h2>一、架构分层</h2>
+<p class="hint">实线＝主流程　虚线＝卡点校验调用（check_gate）　方框＝组件　浅绿＝放行分支　蓝描边＝卡点核心</p>
+<div class="panel">
+<svg viewBox="0 0 720 400" role="img" aria-label="上线工单顺序功能 分层架构图">
+  <defs>
+    <marker id="rbArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink3)"></path>
+    </marker>
+  </defs>
+
+  <rect class="band" x="8" y="8" width="688" height="72" rx="10"></rect>
+  <text class="bndr" x="682" y="26" text-anchor="end">① 页面层 · 批次上下文入口</text>
+  <rect class="box" x="22" y="36" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="100" y="50">批次列表页 · 看板</text>
+  <text class="t2" x="100" y="65">列表 / 详情两个入口</text>
+  <rect class="box" x="190" y="36" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="268" y="50">工单详情页</text>
+  <text class="t2" x="268" y="65">上线批次区块 · 卡点提示</text>
+  <rect class="box" x="358" y="36" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="436" y="50">工单列表页</text>
+  <text class="t2" x="436" y="65">新增批次 / 顺序两列</text>
+  <rect class="box" x="526" y="36" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="604" y="50">未建批次</text>
+  <text class="t2" x="604" y="65">行为与现在完全一致</text>
+
+  <rect class="band" x="8" y="114" width="688" height="72" rx="10"></rect>
+  <text class="bndr" x="682" y="132" text-anchor="end">② 上游执行链 · 一行不改</text>
+  <rect class="box" x="22" y="142" width="212" height="40" rx="8"></rect>
+  <text class="t1" x="128" y="156">sql_workflow.py::execute</text>
+  <text class="t2" x="128" y="171">人工「立即执行」· 主卡点</text>
+  <rect class="box" x="246" y="142" width="212" height="40" rx="8"></rect>
+  <text class="t1" x="352" y="156">execute_sql.py::execute</text>
+  <text class="t2" x="352" y="171">定时到点 / 队列兜底 · 二次防线</text>
+  <rect class="box" x="470" y="142" width="212" height="40" rx="8"></rect>
+  <text class="t1" x="576" y="156">execute_workflow / callback</text>
+  <text class="t2" x="576" y="171">执行 + 状态回写</text>
+
+  <rect class="band" x="8" y="220" width="688" height="72" rx="10"></rect>
+  <text class="bndr" x="682" y="238" text-anchor="end">③ 上线批次服务（新增 app sql/extensions/release_batch/）</text>
+  <rect class="focal" x="22" y="248" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="100" y="262">services/gate.py</text>
+  <text class="t2" x="100" y="277">check_gate() 卡点判定</text>
+  <rect class="box" x="190" y="248" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="268" y="262">services/reorder.py</text>
+  <text class="t2" x="268" y="277">整段重排 + 留痕</text>
+  <rect class="box" x="358" y="248" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="436" y="262">views.py</text>
+  <text class="t2" x="436" y="277">列表 · 看板 · 调序 · 插队</text>
+  <rect class="box" x="526" y="248" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="604" y="262">notify（通知）</text>
+  <text class="t2" x="604" y="277">复用既有通道</text>
+
+  <rect class="band" x="8" y="324" width="688" height="72" rx="10"></rect>
+  <text class="bndr" x="682" y="342" text-anchor="end">④ 数据层（新增 3 张表 + 上游表不动）</text>
+  <rect class="box" x="22" y="352" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="100" y="366">ReleaseBatch</text>
+  <text class="t2" x="100" y="381">批次 · 状态实时派生</text>
+  <rect class="box" x="190" y="352" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="268" y="366">ReleaseBatchItem</text>
+  <text class="t2" x="268" y="381">seq 1..N · bypass</text>
+  <rect class="box" x="358" y="352" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="436" y="366">ReleaseBatchLog</text>
+  <text class="t2" x="436" y="381">顺序调整留痕</text>
+  <rect class="box" x="526" y="352" width="156" height="40" rx="8"></rect>
+  <text class="t1" x="604" y="366">SqlWorkflow</text>
+  <text class="t2" x="604" y="381">上游工单表 · 不动</text>
+
+  <path class="ln" d="M268 80 V96 H128 V112"></path>
+  <text class="bnd" x="276" y="88">点「立即执行」</text>
+
+  <path class="lnd" d="M128 186 V212 H100 V246"></path>
+  <path class="lnd" d="M352 186 V214 H160 V246"></path>
+  <text class="bnd" x="360" y="210">check_gate()：人工 / 定时共用</text>
+
+  <path class="ln" d="M268 292 V348"></path>
+  <text class="bnd" x="276" y="312">批次 / 成员 / 留痕写入</text>
+
+  <path class="ln" d="M682 162 H706 V310 H604 V348"></path>
+  <text class="bnd" x="614" y="300">工单状态回写</text>
+</svg>
+</div>
+
+<h2>二、卡点判定流程</h2>
+<p class="hint">先权限与时间窗，再顺序卡点 —— 权限不通过时不泄露批次信息</p>
+<div class="panel">
+<svg viewBox="0 0 720 528" role="img" aria-label="check_gate 卡点判定流程图">
+  <defs>
+    <marker id="rbArrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink3)"></path>
+    </marker>
+  </defs>
+
+  <rect class="box" x="130" y="8" width="240" height="40" rx="8"></rect>
+  <text class="t1" x="250" y="22">执行入口</text>
+  <text class="t2" x="250" y="37">人工「立即执行」/ 定时到点</text>
+  <path class="ln" d="M250 48 V60" marker-end="url(#rbArrow2)"></path>
+
+  <rect class="box" x="130" y="62" width="240" height="40" rx="8"></rect>
+  <text class="t1" x="250" y="76">权限 · 时间窗校验</text>
+  <text class="t2" x="250" y="91">can_execute / on_correct_time_period</text>
+  <path class="ln" d="M250 102 V114" marker-end="url(#rbArrow2)"></path>
+
+  <path class="box" d="M250 116 L355 148 L250 180 L145 148 Z"></path>
+  <text class="t1" x="250" y="148">工单属于上线批次？</text>
+  <path class="ln" d="M355 148 H424" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="362" y="136">否</text>
+  <rect class="ok" x="428" y="126" width="272" height="44" rx="8"></rect>
+  <text class="t1" x="564" y="141">PASS：放行</text>
+  <text class="t2" x="564" y="157">不在批次 · 行为与现在完全一致</text>
+  <path class="ln" d="M250 180 V208" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="258" y="195">是</text>
+
+  <path class="box" d="M250 210 L355 242 L250 274 L145 242 Z"></path>
+  <text class="t1" x="250" y="242">bypass 插队豁免？</text>
+  <path class="ln" d="M355 242 H424" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="362" y="230">是</text>
+  <rect class="ok" x="428" y="220" width="272" height="44" rx="8"></rect>
+  <text class="t1" x="564" y="235">PASS_NOTE：放行</text>
+  <text class="t2" x="564" y="251">bypass 插队 · 标注「已插队」</text>
+  <path class="ln" d="M250 274 V302" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="258" y="289">否</text>
+
+  <path class="box" d="M250 304 L355 336 L250 368 L145 336 Z"></path>
+  <text class="t1" x="250" y="336">前置成员全部 finish？</text>
+  <path class="ln" d="M355 336 H424" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="362" y="324">是</text>
+  <rect class="ok" x="428" y="314" width="272" height="44" rx="8"></rect>
+  <text class="t1" x="564" y="329">PASS：放行执行</text>
+  <text class="t2" x="564" y="345">→ execute_workflow 真正执行</text>
+  <path class="ln" d="M250 368 V396" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="258" y="383">否</text>
+
+  <rect class="focal" x="130" y="398" width="240" height="44" rx="8"></rect>
+  <text class="t1" x="250" y="412">BLOCK：拦截</text>
+  <text class="t2" x="250" y="428">报「该先执行 wf#xxx」</text>
+
+  <path class="ln" d="M250 442 V452"></path>
+  <path class="ln" d="M250 452 H165 V460" marker-end="url(#rbArrow2)"></path>
+  <path class="ln" d="M250 452 H555 V460" marker-end="url(#rbArrow2)"></path>
+
+  <rect class="box" x="20" y="462" width="290" height="58" rx="8"></rect>
+  <text class="t1" x="165" y="478">人工路径：状态不变</text>
+  <text class="t2" x="165" y="494">调完顺序直接再点「立即执行」</text>
+  <text class="t2" x="165" y="508">不产生任何执行动作</text>
+
+  <rect class="box" x="410" y="462" width="290" height="58" rx="8"></rect>
+  <text class="t1" x="555" y="478">定时路径：不执行</text>
+  <text class="t2" x="555" y="494">标 workflow_exception + 写明应先执行谁</text>
+  <text class="t2" x="555" y="508">发通知；不 raise（否则状态卡住）</text>
+</svg>
+</div>
+
+<h2>三、图与代码的对应关系</h2>
+<div class="card">
+  <table>
+    <thead>
+      <tr><th>图上元素</th><th>对应代码位置</th><th>说明</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>批次列表页 / 批次看板</td><td><code>sql/extensions/release_batch/views.py</code> + <code>urls.py</code></td><td>列表 / 详情两个入口</td></tr>
+      <tr><td>工单详情页区块 · 工单列表页两列</td><td><code>sql/templates/detail.html</code> · <code>sql/templates/sqlworkflow.html</code></td><td>上游模板，改动需在图上体现</td></tr>
+      <tr><td>人工「立即执行」主卡点</td><td><code>sql/sql_workflow.py::execute</code></td><td>卡点不通过 → 返回错误页，<b>工单状态不变</b></td></tr>
+      <tr><td>定时到点 / 队列兜底二次防线</td><td><code>sql/utils/execute_sql.py::execute</code></td><td>不执行 + 标异常 + 通知，<b>不 raise</b></td></tr>
+      <tr><td>check_gate() 卡点判定</td><td><code>sql/extensions/release_batch/services/gate.py</code></td><td>卡点强度 strict / permissive / warn</td></tr>
+      <tr><td>整段重排 + 留痕</td><td><code>sql/extensions/release_batch/services/reorder.py</code></td><td>单事务重写 seq = 1..N，并写 ReleaseBatchLog</td></tr>
+      <tr><td>三张表</td><td><code>sql/extensions/release_batch/models.py</code></td><td>ReleaseBatch / ReleaseBatchItem / ReleaseBatchLog</td></tr>
+      <tr><td>notify（通知）</td><td><code>sql/notify.py</code></td><td>复用既有通道（钉钉 / 飞书 / 企微 / 邮件 / webhook），不新建</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>四、同步约定</h2>
+<div class="card">
+  <h3>本图是架构的唯一权威来源</h3>
+  <ul>
+    <li>设计速览页（<code>2026-12-18_workflow-exec-order-design.html</code>）与本设计稿（<code>.md</code>）都<b>只链接本图</b>，不重复维护一份图。</li>
+    <li>本图与设计稿、代码<b>同 commit</b>：改了模块结构、执行流程、页面路由、拦截点或数据模型，<b>必须</b>同步改本文件。</li>
+    <li>改动架构或代码时，同步更新页头的「本图最后更新」日期，并在 <code>docs/changelogs/</code> 写一条变更记录。</li>
+    <li>设计变更以 <code>2026-12-18_workflow-exec-order-design.md</code> 为准；本图只表达结构与流向，细节以设计稿为准。</li>
+  </ul>
+</div>
+
+<div class="foot">
+  完整规格（字段表、判定算法、拦截点、权限矩阵、风险表、已拍板决策）在
+  <code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>；
+  设计速览在 <code>docs/designs/2026-12-18_workflow-exec-order-design.html</code>。
+</div>
+
+</div>
+</body>
+</html>
