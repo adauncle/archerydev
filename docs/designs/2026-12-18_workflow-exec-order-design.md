@@ -7,6 +7,24 @@
 
 ---
 
+## 0. 开发规划（置顶）
+
+> **权威文件**：`docs/designs/2026-12-18_workflow-exec-order-dev-plan.md`
+> 状态：规划已就位，**尚未开工**；**每阶段开工前先确认**（项目既有分阶段闸口约定）。
+
+| 阶段 | 交付 | 验证 | 前置 |
+|---|---|---|---|
+| Phase 0 | 数据模型 + migration + admin + app 骨架 | pytest + dev migrate | — |
+| Phase 1 | strict 卡点 + 只读看板 + 详情页区块 + **定时到点被卡路径** | 134 dev 端到端 | Phase 0 |
+| Phase 2 | 顺序调整 + 插队豁免 + 留痕 + 通知 | dev 端到端 + pytest | Phase 1 |
+| Phase 3 | 工单列表页两列 + 批次筛选 + 菜单 + 权限 | dev UI 验证 | Phase 1 |
+| Phase 4 | 110 prod 发布 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 |
+
+每阶段的**任务清单、文件落位（含上游文件影响）、验收步骤、风险缓解、开工自检清单**
+在上面的规划文件里，本文不重复维护。
+
+---
+
 ## 1. 问题与目标
 
 ### 1.1 现状
@@ -363,6 +381,11 @@ check_gate(workflow):
 
 ## 9. 落地路径
 
+> **详细规划见置顶的开发规划文件**（任务清单、文件落位、验收步骤、风险缓解、开工自检清单）：
+> `docs/designs/2026-12-18_workflow-exec-order-dev-plan.md`
+>
+> 本节只保留阶段划分与依赖关系，避免两处维护同一份规划。
+
 | 阶段 | 交付 | 验证方式 |
 |---|---|---|
 | Phase 0 | 数据模型 + migration + admin 注册 | `makemigrations` / `migrate` + pytest |
@@ -370,6 +393,8 @@ check_gate(workflow):
 | Phase 2 | 顺序调整 + 插队豁免 + 留痕 + **顺序调整通知** | dev 端到端 + pytest |
 | Phase 3 | 列表页两列 + 筛选 + 菜单 + 权限 | dev UI 验证 |
 | Phase 4 | 110 prod 发布 | prod 只读预检 + 授权后发布 |
+
+依赖：`Phase 0 → Phase 1 →（Phase 2 / Phase 3 可并行）→ Phase 4`。
 
 每阶段开工前需先确认（见项目既有分阶段闸口约定）。
 

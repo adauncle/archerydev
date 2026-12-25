@@ -24,6 +24,8 @@
   h3{font-size:14.5px;margin:22px 0 10px;color:var(--ink)}
   .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px 22px;
     box-shadow:0 1px 3px rgba(0,0,0,.04)}
+  .card.top{border-color:var(--pri);margin-top:0}
+  .card.top h3{margin-top:0}
   .grid{display:grid;gap:16px}
   .g2{grid-template-columns:1fr 1fr}
   .g3{grid-template-columns:repeat(3,1fr)}
@@ -91,6 +93,27 @@
   </p>
   <p class="meta">设计稿 · 2026-12-18 · 完整规格见 <code>docs/designs/2026-12-18_workflow-exec-order-design.md</code></p>
 </header>
+
+<div class="card top">
+  <h3>开发规划（置顶）</h3>
+  <p class="note" style="margin:0 0 10px">
+    规划已就位、<b>尚未开工</b>；每阶段开工前先确认。
+    任务清单 / 文件落位 / 验收步骤 / 风险缓解 / 开工自检清单见权威文件
+    <code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>。
+  </p>
+  <table>
+    <thead>
+      <tr><th>阶段</th><th>交付</th><th>验证</th><th>前置</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Phase 0</td><td>数据模型 + migration + admin + app 骨架</td><td>pytest + dev migrate</td><td>—</td></tr>
+      <tr><td>Phase 1</td><td>strict 卡点 + 只读看板 + 详情页区块 + 定时到点被卡路径</td><td>134 dev 端到端</td><td>Phase 0</td></tr>
+      <tr><td>Phase 2</td><td>顺序调整 + 插队豁免 + 留痕 + 通知</td><td>dev 端到端 + pytest</td><td>Phase 1</td></tr>
+      <tr><td>Phase 3</td><td>工单列表页两列 + 批次筛选 + 菜单 + 权限</td><td>dev UI 验证</td><td>Phase 1</td></tr>
+      <tr><td>Phase 4</td><td>110 prod 发布</td><td>只读预检 → 授权 → 发布 → 冒烟</td><td>Phase 2 + 3</td></tr>
+    </tbody>
+  </table>
+</div>
 
 <h2>一、放在哪：执行链路前面加一道</h2>
 <div class="card">
