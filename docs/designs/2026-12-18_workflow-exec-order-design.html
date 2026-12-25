@@ -313,6 +313,7 @@
   <div class="q"><span class="n">Q4</span><b>定时执行</b>到点但顺序不对 → <b>不执行 + 标异常 + 通知</b>，不硬跑。状态置 <code>workflow_exception</code>，写清"应先执行谁"，并写执行结果 + Audit 日志（不 raise，否则状态永远停在定时态、DBA 看不到提示）。恢复路径：重新设一次定时，或转人工执行。</div>
   <div class="q"><span class="n">Q5</span>顺序调整 / 工单被卡，<b>都要通知</b>。新增 <code>notify_for_release_batch(event)</code>，复用现有钉钉 / 飞书 / 企微 / 邮件 / webhook 通道。</div>
   <div class="q"><span class="n">Q6</span>批次级"上线时间窗"<b>本期不做</b>（明确排除项，不是遗漏）。</div>
+  <div class="q"><span class="n">Q7+</span>评审补齐四条（2026-12-25）：<b>线下手工执行同样受卡点约束</b>（否则点一下就解锁后续工单）· <b>卡点带全局开关</b>（生产误拦时一键旁路）· <b>加成员归 Phase 2</b> · <b>批次状态不设冗余列</b>。详见设计稿 §11.2 与 §13。</div>
 </div>
 
 <div class="foot">
