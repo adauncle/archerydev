@@ -70,7 +70,7 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：设计稿（待评审，<b>尚未实现</b>）　·
+    状态：<b>Phase 0 已落地</b>（数据模型 + 迁移 + admin）；卡点 / 看板 Phase 1 待开发　·
     本图最后更新：2026-12-25
   </p>
 </header>
@@ -128,7 +128,7 @@
   <text class="t2" x="604" y="277">复用既有通道</text>
 
   <rect class="band" x="8" y="324" width="688" height="72" rx="10"></rect>
-  <text class="bndr" x="682" y="342" text-anchor="end">④ 数据层（新增 3 张表 + 上游表不动）</text>
+  <text class="bndr" x="682" y="342" text-anchor="end">④ 数据层（release_batch 三张表 Phase 0 已落地 + 上游表不动）</text>
   <rect class="box" x="22" y="352" width="156" height="40" rx="8"></rect>
   <text class="t1" x="100" y="366">ReleaseBatch</text>
   <text class="t2" x="100" y="381">批次 · 状态实时派生</text>
@@ -152,8 +152,8 @@
   <path class="ln" d="M268 292 V348"></path>
   <text class="bnd" x="276" y="312">批次 / 成员 / 留痕写入</text>
 
-  <path class="ln" d="M682 162 H706 V310 H604 V348"></path>
-  <text class="bnd" x="614" y="300">工单状态回写</text>
+  <path class="ln" d="M682 162 H706 V372 H684"></path>
+  <text class="bndr" x="676" y="300">工单状态回写</text>
 </svg>
 </div>
 
@@ -242,7 +242,7 @@
       <tr><td>全局开关（救火）</td><td><code>archery/settings.py</code>（django-environ）</td><td><code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code>，默认 on；置 off 时卡点整体旁路</td></tr>
       <tr><td>加成员 / 移除成员</td><td><code>services/reorder.py</code> + <code>views.py</code></td><td>加入工单追加到末尾；移除后整段重排 seq</td></tr>
       <tr><td>整段重排 + 留痕</td><td><code>sql/extensions/release_batch/services/reorder.py</code></td><td>单事务重写 seq = 1..N，并写 ReleaseBatchLog</td></tr>
-      <tr><td>三张表</td><td><code>sql/extensions/release_batch/models.py</code></td><td>ReleaseBatch / ReleaseBatchItem / ReleaseBatchLog</td></tr>
+      <tr><td>三张表</td><td><code>sql/extensions/release_batch/models.py</code></td><td>ReleaseBatch / ReleaseBatchItem / ReleaseBatchLog<br>（Phase 0 已落地）</td></tr>
       <tr><td>notify（通知）</td><td><code>sql/notify.py</code></td><td>复用既有通道（钉钉 / 飞书 / 企微 / 邮件 / webhook），不新建</td></tr>
     </tbody>
   </table>

@@ -19,13 +19,15 @@
 
 **批次是可选的** —— 不建批次 = 行为与现在完全一致（零侵入），这是降低落地阻力的关键。
 
-| 阶段 | 交付 | 主要落位 | 验证 | 前置 |
-|------|------|----------|------|------|
-| Phase 0 | 数据模型 + migration + admin + app 骨架 + **全局开关落地** | `sql/extensions/release_batch/` | pytest + dev migrate | — |
-| Phase 1 | strict 卡点（**auto/manual 同拦**）+ **可新建批次** + 只读看板 + 菜单入口 + 详情页区块 + **定时到点被卡路径** | `services/gate.py` + 2 个上游拦截点 | **134 dev 端到端** | Phase 0 |
-| Phase 2 | **加成员 / 移除成员** + 顺序调整 + 插队豁免 + 留痕 + 通知 | `services/reorder.py` + `sql/notify.py` | dev 端到端 + pytest | Phase 1 |
-| Phase 3 | 工单列表页两列 + 批次筛选 + 权限（菜单已在 Phase 1） | `sql/templates/sqlworkflow.html` | dev UI 验证 | Phase 1 |
-| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 |
+| 阶段 | 交付 | 主要落位 | 验证 | 前置 | 状态 |
+|------|------|----------|------|------|------|
+| Phase 0 | 数据模型 + migration + admin + app 骨架 + **全局开关落地** | `sql/extensions/release_batch/` | pytest + dev migrate | — | ✅ **已完成 2026-12-25** |
+| Phase 1 | strict 卡点（**auto/manual 同拦**）+ **可新建批次** + 只读看板 + 菜单入口 + 详情页区块 + **定时到点被卡路径** | `services/gate.py` + 2 个上游拦截点 | **134 dev 端到端** | Phase 0 | 待开工 |
+| Phase 2 | **加成员 / 移除成员** + 顺序调整 + 插队豁免 + 留痕 + 通知 | `services/reorder.py` + `sql/notify.py` | dev 端到端 + pytest | Phase 1 | 待开工 |
+| Phase 3 | 工单列表页两列 + 批次筛选 + 权限（菜单已在 Phase 1） | `sql/templates/sqlworkflow.html` | dev UI 验证 | Phase 1 | 待开工 |
+| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 | 待开工 |
+
+> **状态只在本文件维护**（本文件是开发规划的唯一权威来源），设计稿 §0 与速览页不重复记进度。
 
 > **Phase 1 必须包含"新建批次"**：否则只读看板没有数据、Phase 1 端到端无从验证。
 > "加入工单"（把已有工单塞进批次）属写操作，与调序/插队同批，落在 Phase 2（见设计稿 Q9）。
@@ -74,6 +76,14 @@ Phase 0 数据模型 ──┬──► Phase 1 strict 卡点 ──┬──►
 - `pytest tests/test_release_batch_models.py` 全过；
 - 134 dev `makemigrations` 无意外变更、`migrate` 干净；
 - 反向用例：同批次两个工单 seq 相同 / 同一工单入两个批次 → 都被拒。
+
+### 2.5 完成情况（2026-12-25）
+
+- **已完成**：三张表 + 迁移（`release_batch.0001_initial`）+ admin + 全局开关；
+- 单测 **17 passed**；慢查 202 + 新增 17 = **219 passed**；`manage.py check` 无问题；
+- dev 重启后双服务 active、页面探活正常、日志无异常；写入—派生—清理往返零残留；
+- 迁移依赖钉在既有 `sql.0008`（`sql` app 的历史漂移不在本次范围，见 Phase 0 changelog §6.1，
+  **Phase 4 发布 prod 前要单独处理**）。
 
 ## 3. Phase 1 · strict 卡点 + 只读看板 + 定时到点被卡路径
 

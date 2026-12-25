@@ -570,6 +570,23 @@ if CUSTOM_SLOWQUERY_ANALYZER_ENABLED:
         "CUSTOM_GH_OST_REBUILD_ANALYZE_AFTER", default=True,
     )
 
+## CUSTOM-MODIFIED: 上线批次（ReleaseBatch）—— app 注册与卡点全局开关 @ 2026-12-25 @ mavis
+## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §3.1 / §4.4
+## 关联规划: docs/designs/2026-12-18_workflow-exec-order-dev-plan.md §2
+## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase0.md
+##
+## app **常驻**（无条件进 INSTALLED_APPS）—— 设计稿 §3.1：
+##   表结构随 app 走，分期上线时不必反复改 INSTALLED_APPS；
+##   真正对外暴露的是路由与卡点，都在 Phase 1 之后，由下面的开关控制。
+INSTALLED_APPS += ("sql.extensions.release_batch.apps.ReleaseBatchConfig",)
+##
+## ★ 卡点全局开关（生产救火通道）—— 默认 on。
+##   置 off 时 Phase 1 的 check_gate 一律返回 PASS ⇒ 整套卡点旁路，其它功能不受影响。
+##   用法：卡点上线后若误拦了正常工单（前置失败、批次被搞乱等），
+##        改 .env 这一项 + 重启 gunicorn 与 qcluster 即可放开 —— 不改代码、不发版。
+##   切换动作写 Audit 日志；Phase 4 发布记录里写明该取值，救火路径进 runbook。
+CUSTOM_RELEASE_BATCH_GATE_ENABLED = env("CUSTOM_RELEASE_BATCH_GATE_ENABLED", default=True)
+
 # LDAP
 ENABLE_LDAP = env("ENABLE_LDAP", False)
 if ENABLE_LDAP:
