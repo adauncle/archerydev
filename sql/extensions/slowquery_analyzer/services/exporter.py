@@ -70,8 +70,14 @@ FORMAT_CONTENT_TYPE = {
 
 #: xlsx 单元格长度上限（Excel 硬上限 32767）
 MAX_CELL_SQL = 2000
-#: 建议摘要列长度上限
+#: 建议摘要里「说明」部分的字数预算（语句部分单独算，不占这个预算）
 MAX_CELL_SUMMARY = 500
+#: 摘要里「说明」部分的兜底长度（语句占掉预算后至少留这么多）
+MIN_SUMMARY_DETAIL = 80
+#: 摘要里单条语句的长度上限（超出截断并带标记，完整内容在「建议明细」sheet 里）
+MAX_SUMMARY_STATEMENT = 600
+#: 摘要里最多带几条语句（其余在「建议明细」sheet 里）
+MAX_SUMMARY_STATEMENTS = 2
 
 #: SQL 截断后的追加标记
 TRUNCATE_SQL_MARK = "…（已截断，完整 SQL 见平台内报告）"
@@ -241,22 +247,104 @@ def _metric_row(metrics):
     }
 
 
-def _summary_of(suggestions, error_message=""):
-    """建议摘要（取最靠前的一条，截断到 500）。
+def _one_line(text):
+    """把多行文本压成一行（摘要要在单元格里一行读完）。
 
+    ★ **只折叠引号外的空白**（换行 / 制表符 / 连续空格）——
+      引号里的内容一个字都不动：字面量里的空格与换行有语义，
+      压掉就等于改了 SQL（复制去执行会得到另一种结果）。
+    ★ MySQL 的两种转义都认：反斜杠 ``\\'`` 与双写 ``''``。
+    """
+    out = []
+    quote = None
+    space = False
+    s = text or ""
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < len(s):
+                out.append(s[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                if i + 1 < len(s) and s[i + 1] == quote:  # '' / "" 转义
+                    out.append(s[i + 1])
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            space = False
+            i += 1
+            continue
+        if ch.isspace():
+            if not space:
+                out.append(" ")
+                space = True
+            i += 1
+            continue
+        space = False
+        out.append(ch)
+        i += 1
+    return "".join(out).strip()
+
+
+def _statements_of(suggestions):
+    """收集各条建议里带的**可执行语句**（索引 DDL 优先，其次改写 SQL）。
+
+    ★ 不能只看最靠前那条建议：索引顾问的建议是 P1/inferred，
+      排在 measured 的 P0 后面，但它带的「索引建议（DDL）」才是能直接执行的那条。
+    ★ 一条建议最多取一条语句（DDL 与改写 SQL 同时存在时取 DDL）。
+    """
+    out = []
+    for sug in suggestions or []:
+        ddl = (sug.get("ddl_sql") or "").strip()
+        if ddl:
+            out.append(("索引DDL", ddl))
+            continue
+        rewrite = (sug.get("rewrite_sql") or "").strip()
+        if rewrite:
+            out.append(("改写SQL", rewrite))
+    return out
+
+
+def _summary_of(suggestions, error_message=""):
+    """建议摘要：等级 + 标题 + 可执行语句（索引 DDL / 改写 SQL）+ 说明（截断）。
+
+    ★ 语句必须**完整**出现在摘要里 —— 整改单是要直接交给开发去执行的，
+      只写"该建索引"而不给出语句，等于还得回平台再查一遍。
+    ★ 顺序固定「等级+标题 ｜ 语句 ｜ 说明」；预算不够时**先截说明**，
+      语句只在自己超长时才截（带截断标记，完整内容在「建议明细」sheet 里）。
     ★ 一条建议都没有（通常是分析失败的条目）时，用失败原因兜底 ——
-    否则导出的整改单里会出现一行"什么都没有"的空条目。
+      否则导出的整改单里会出现一行"什么都没有"的空条目。
     """
     if not suggestions:
         if error_message:
             return truncate("【分析失败】%s" % error_message, MAX_CELL_SUMMARY)
         return ""
     top = suggestions[0]
-    text = "【%s】%s" % (top.get("severity") or "-", top.get("title") or "")
+    parts = ["【%s】%s" % (top.get("severity") or "-", top.get("title") or "")]
+    for label, stmt in _statements_of(suggestions)[:MAX_SUMMARY_STATEMENTS]:
+        parts.append(
+            "%s：%s"
+            % (
+                label,
+                truncate(_one_line(stmt), MAX_SUMMARY_STATEMENT, TRUNCATE_SQL_MARK),
+            )
+        )
+    text = " ｜ ".join(parts)
     detail = (top.get("detail") or "").strip()
     if detail:
-        text += " —— %s" % detail
-    return truncate(text, MAX_CELL_SUMMARY)
+        budget = max(
+            MAX_CELL_SUMMARY - len(text) - len(" ｜ 说明："), MIN_SUMMARY_DETAIL
+        )
+        text = "%s ｜ 说明：%s" % (text, truncate(detail, budget))
+    return text
 
 
 def build_rows(items, mask_literal=False):
@@ -411,8 +499,8 @@ def render_xlsx(data):
             value = row.get(key)
             if key == "sql_sample":
                 value = truncate(value, MAX_CELL_SQL, TRUNCATE_SQL_MARK)
-            elif key == "summary":
-                value = truncate(value, MAX_CELL_SUMMARY)
+            # ★ summary 不在这里二次截断 —— 长度预算统一在 ``_summary_of`` 里做
+            #   （渲染器二次格式化会让四种格式口径分叉，且会把语句截掉）
             values.append(value)
         ws.append(values)
     ws.freeze_panes = "A2"

@@ -1200,7 +1200,7 @@ soar 原始输出（已过滤伪建议，保留供追溯）
     不一致就 <code>skipped</code>，<b>不猜、不兜底</b>。proxy 后端多节点时，节点对不上报告结论就是错的。
   </div>
   <div class="q" style="border-left-color:#909399">
-    <span class="n">G5</span><b>Excel 单元格 32767 字符上限</b> —— SQL 列截断 2000 字符 + 省略标记，建议摘要列截断 500 字符。
+    <span class="n">G5</span><b>Excel 单元格 32767 字符上限</b> —— SQL 列截断 2000 字符 + 省略标记；建议摘要列「说明」部分 500 字符，「可执行语句」部分单独算（单条 ≤600、最多 2 条，2026-12-25 增补：摘要要带索引 DDL / 改写 SQL）。
   </div>
 </div>
 

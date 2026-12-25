@@ -9,7 +9,7 @@
 * 脱敏规则（邮箱 / 身份证 / 手机号 / 长十六进制 / ≥7 位连续数字）；
   ★ **表名、列名、库名必须保留**（整改要知道改哪张表）
 * 文件名：未脱敏带 ``_unmasked``、ASCII 安全
-* xlsx：3 个 sheet、列头、行数、**长 SQL 截断到 2000**、建议摘要截断到 500
+* xlsx：3 个 sheet、列头、行数、**长 SQL 截断到 2000**、建议摘要**带索引 DDL / 改写 SQL**
   （用 openpyxl **读回来逐格核对**）
 * csv：utf-8 BOM、列头、**完整 SQL**（csv 没有单元格长度限制）
 * markdown / html：含 SQL 代码块、含改写 SQL、含**索引 DDL**
@@ -222,6 +222,80 @@ def test_summary_fallback_for_failed_item():
     assert "分析超时" in rows[0]["summary"]
 
 
+# ---------------------------------------------------------------- 建议摘要带可执行语句
+
+
+def test_summary_contains_index_ddl():
+    """★ 建议摘要必须带**索引创建语句** —— 整改单是直接交给开发去执行的，
+    只写「该建索引」而不给语句，等于还得回平台再查一遍。
+
+    ★ 语句来自**不是最靠前**的那条建议（索引顾问是 P1/inferred，
+      排在 measured 的 P0 后面）—— 所以不能只看第一条建议。
+    """
+    rows = ex.build_rows([_item()])
+    summary = rows[0]["summary"]
+    assert "索引DDL：" in summary
+    assert "ALTER TABLE `appdb`.`t_noindex_demo` ADD INDEX" in summary
+    assert "ALGORITHM=INPLACE" in summary
+
+
+def test_summary_contains_rewrite_sql():
+    """★ 改写 SQL 同样要进摘要（soar 改写建议带 rewrite_sql）"""
+    sug = {
+        "rule_code": "ARG.011",
+        "source": "soar_static",
+        "evidence_level": "inferred",
+        "severity": "P1",
+        "title": "建议改写为 IN 谓词",
+        "detail": "soar 的改写建议。",
+        "rewrite_sql": "SELECT id FROM t WHERE x IN (1, 2, 3)",
+        "ddl_sql": "",
+    }
+    rows = ex.build_rows([_item(suggestions=[sug])])
+    summary = rows[0]["summary"]
+    assert "改写SQL：" in summary
+    assert "SELECT id FROM t WHERE x IN (1, 2, 3)" in summary
+
+
+def test_summary_statement_survives_long_detail():
+    """★ 说明很长时**先截说明、不截语句** —— 语句才是要拿去执行的东西"""
+    sug = dict(_item()["suggestions"][0])
+    sug["detail"] = "说明文字" * 400
+    rows = ex.build_rows([_item(suggestions=[sug])])
+    summary = rows[0]["summary"]
+    assert "ALGORITHM=INPLACE" in summary, "语句被说明挤掉了"
+    assert "…" in summary, "说明没有被截断"
+
+
+def test_summary_statement_is_single_line():
+    """★ 语句压成一行（引号外的空白折叠，引号内一字不动 —— 字面量里的空格不能碰）"""
+    sug = dict(_item()["suggestions"][0])
+    sug["ddl_sql"] = "ALTER TABLE `t`\n  ADD INDEX `i` (`c`);"
+    rows = ex.build_rows([_item(suggestions=[sug])])
+    summary = rows[0]["summary"]
+    assert "\n" not in summary
+    assert "ALTER TABLE `t` ADD INDEX `i` (`c`);" in summary
+
+
+def test_summary_statement_keeps_literal_content():
+    """★ 字面量里的空格/换行**一个字都不能动** —— 压掉就等于改了 SQL"""
+    sug = dict(_item()["suggestions"][0])
+    sug["ddl_sql"] = ""
+    sug["rewrite_sql"] = "SELECT id FROM t WHERE name = 'a  b' AND tag = 'x\ty'"
+    rows = ex.build_rows([_item(suggestions=[sug])])
+    summary = rows[0]["summary"]
+    assert "'a  b'" in summary, "字面量里的连续空格被压掉了"
+    assert "'x\ty'" in summary, "字面量里的制表符被压掉了"
+
+
+def test_csv_summary_carries_statement():
+    """★ csv 只有「建议摘要」一列 ⇒ 语句必须在这里，
+    否则 csv 用户根本拿不到可执行语句（xlsx 还有「建议明细」sheet 兜底）"""
+    text = ex.render_csv(_data([_item()])).decode("utf-8-sig")
+    assert "索引DDL：" in text
+    assert "ALTER TABLE `appdb`.`t_noindex_demo` ADD INDEX" in text
+
+
 # ---------------------------------------------------------------- xlsx
 
 
@@ -274,15 +348,18 @@ def test_xlsx_long_sql_is_truncated():
     assert ex.TRUNCATE_SQL_MARK in value
 
 
-def test_xlsx_summary_truncated():
+def test_xlsx_summary_not_truncated_by_renderer():
+    """★ 摘要的长度预算统一在**算值处**（``_summary_of``）做 ——
+    渲染器不再二次截断，否则四种格式口径会分叉，而且会把语句截掉。"""
     data = _data([_item()])
-    data["rows"][0]["summary"] = "x" * 900
     wb = _read_xlsx(ex.render_xlsx(data))
     ws = wb["整改清单"]
     headers = [c.value for c in ws[1]]
     col = headers.index("建议摘要") + 1
     value = ws.cell(row=2, column=col).value
-    assert len(value) <= ex.MAX_CELL_SUMMARY + 1
+    # 渲染器原样输出：语句完整
+    assert "ALTER TABLE `appdb`.`t_noindex_demo` ADD INDEX" in value
+    assert "ALGORITHM=INPLACE" in value
 
 
 def test_xlsx_notice_sheet_has_mask_notice():
