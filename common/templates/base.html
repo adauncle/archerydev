@@ -112,6 +112,19 @@
                                         <a href="/sqlanalyze/">SQL分析</a>
                                     </li>
                                 {% endif %}
+                                <!-- CUSTOM-MODIFIED: 上线批次（ReleaseBatch）—— 菜单入口 @ 2026-12-25 @ mavis
+                                     CUSTOM-MODIFIED: 2026-12-28 菜单位置从「SQL优化」移到「SQL审核」 @ mavis
+                                       业务: 批次管的是工单上线顺序（成员就是「SQL上线」列表页的工单，
+                                             卡点挂在工单执行链上）⇒ 归属 SQL审核 区，不该挂在 SQL优化 下
+                                     关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+                                     关联变更: docs/changelogs/2026-12-28_workflow-exec-order-menu-location.md
+                                     路由由 CUSTOM_RELEASE_BATCH_ENABLED 控制, 功能关着时链接会 404
+                                     ⇒ 菜单同时看这个开关（release_batch_enabled 来自 global_info） -->
+                                {% if release_batch_enabled and perms.sql.menu_releasebatch %}
+                                    <li>
+                                        <a href="/release_batch/list/">上线批次</a>
+                                    </li>
+                                {% endif %}
                             </ul>
                             <!-- /.nav-second-level -->
                         </li>
@@ -207,15 +220,6 @@
                                 {% if perms.sql.menu_slowquery %}
                                     <li>
                                         <a href="/slowquery/">慢查日志</a>
-                                    </li>
-                                {% endif %}
-                                <!-- CUSTOM-MODIFIED: 上线批次（ReleaseBatch）—— 菜单入口 @ 2026-12-25 @ mavis
-                                     关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
-                                     路由由 CUSTOM_RELEASE_BATCH_ENABLED 控制, 功能关着时链接会 404
-                                     ⇒ 菜单同时看这个开关（release_batch_enabled 来自 global_info） -->
-                                {% if release_batch_enabled and perms.sql.menu_releasebatch %}
-                                    <li>
-                                        <a href="/release_batch/list/">上线批次</a>
                                     </li>
                                 {% endif %}
                             </ul>

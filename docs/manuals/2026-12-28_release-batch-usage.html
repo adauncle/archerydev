@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>上线批次（上线工单顺序）· 操作使用说明</title>
+<style>
+  :root{
+    --bg:#f5f7fa; --card:#ffffff; --muted:#eef1f5; --ink:#303133; --ink2:#606266; --ink3:#909399;
+    --line:#e4e7ed; --line2:#dcdfe6; --acc:#409EFF; --ok:#67C23A; --okbg:#f0f9eb; --warnbg:#fdf6ec; --warnbd:#faecd8; --warnink:#b88230;
+    --errbg:#fef0f0; --errbd:#fde2e2; --errink:#c45656; --infobg:#f4f9ff; --infobd:#d9ecff; --infoink:#337ecc;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#14171c; --card:#1b1f26; --muted:#232830; --ink:#e6e8eb; --ink2:#a8b0bb; --ink3:#7d8692;
+      --line:#2b313b; --line2:#3a424e; --acc:#409EFF; --ok:#67C23A; --okbg:#1e2a1e; --warnbg:#2a2418; --warnbd:#4a3d24; --warnink:#d9a441;
+      --errbg:#2a1c1c; --errbd:#4a2a2a; --errink:#e08a8a; --infobg:#182434; --infobd:#25405e; --infoink:#7fb3e8;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.7}
+  .wrap{max-width:1120px;margin:0 auto;padding:32px 20px 72px}
+  h1{font-size:24px;margin:0 0 10px;letter-spacing:.3px}
+  .lead{font-size:15px;color:var(--ink2);max-width:940px;margin:0}
+  .meta{color:var(--ink3);font-size:12.5px;margin-top:10px}
+  .meta code{background:var(--muted);padding:1px 6px;border-radius:4px;font-size:12px}
+  h2{font-size:17px;margin:34px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+  h3{font-size:14.5px;margin:20px 0 8px;color:var(--ink)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin-top:12px}
+  .note{color:var(--ink2);font-size:13px}
+  .hint{color:var(--ink3);font-size:12.5px;margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--muted);color:var(--ink2);font-weight:600;white-space:nowrap}
+  td code{background:var(--muted);padding:1px 5px;border-radius:3px;font-size:12px}
+  .box{border-radius:6px;padding:10px 14px;margin:10px 0;font-size:13px}
+  .box-ok{background:var(--okbg);border:1px solid #e1f3d8;color:#529b2e}
+  .box-warn{background:var(--warnbg);border:1px solid var(--warnbd);color:var(--warnink)}
+  .box-err{background:var(--errbg);border:1px solid var(--errbd);color:var(--errink)}
+  .box-info{background:var(--infobg);border:1px solid var(--infobd);color:var(--infoink)}
+  pre{background:var(--muted);border:1px solid var(--line);border-radius:6px;padding:12px 14px;overflow:auto;
+    font-size:12.5px;line-height:1.6;margin:10px 0}
+  code{font-family:Consolas,Menlo,Monaco,monospace}
+  .step{font-weight:600;color:var(--acc);white-space:nowrap}
+  .ck{text-align:center;width:34px;color:var(--ink3)}
+  .foot{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);color:var(--ink3);font-size:12.5px}
+  .foot code{background:var(--muted);padding:1px 5px;border-radius:4px;font-size:12px}
+  ul{margin:6px 0;padding-left:20px}
+  li{margin:3px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>上线批次（上线工单顺序）· 操作使用说明</h1>
+  <p class="lead">
+    在工单执行链前面加一道顺序卡点：一次上线 = 一个批次，批次内工单有明确执行顺序；
+    顺序不对就执行不了，拦截时明确告诉 DBA「该先执行 wf#xxx」。
+    <b>系统只守住顺序并提示下一个该执行谁，不会自动执行任何工单</b>，批次由人工推进。
+  </p>
+  <p class="meta">
+    验证环境：134 dev　·　功能版本：Phase 0 + Phase 1 + Phase 2 + Phase 3　·　
+    本说明对应代码提交 <code>d89cc83</code>　·　
+    设计稿 <code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
+    架构图 <code>docs/designs/2026-12-18_workflow-exec-order-diagram.html</code>
+  </p>
+</header>
+
+<h2>一、验证环境与入口</h2>
+
+<div class="card">
+<table>
+<thead>
+<tr><th style="width:170px">项目</th><th>值 / 说明</th></tr>
+</thead>
+<tbody>
+<tr><td>访问地址</td><td><code>http://172.20.2.134:9003</code></td></tr>
+<tr><td>功能总开关</td><td><code>CUSTOM_RELEASE_BATCH_ENABLED = True</code>（开 ⇒ 菜单、路由、卡点、列表页两列全部生效）</td></tr>
+<tr><td>卡点旁路开关</td><td><code>CUSTOM_RELEASE_BATCH_GATE_ENABLED = True</code>（开 ⇒ 卡点正常拦截）</td></tr>
+<tr><td>菜单位置</td><td>顶部 <b>SQL审核</b> → <b>上线批次</b>（与「SQL上线」「SQL分析」同区）</td></tr>
+<tr><td>批次列表页</td><td><code>/release_batch/list/</code></td></tr>
+<tr><td>批次看板页</td><td><code>/release_batch/detail/&lt;批次号&gt;/</code></td></tr>
+<tr><td>工单列表页</td><td><code>/sqlworkflow/</code>（工具条多一个「上线批次」下拉）</td></tr>
+<tr><td>工单详情页</td><td><code>/detail/&lt;工单号&gt;/</code>（多一个「上线批次」区块）</td></tr>
+<tr><td>验证用账号</td><td><code>archery</code>（<b>超级用户</b> ⇒ 四个批次权限码默认放行；见下方注意事项）</td></tr>
+<tr><td>可用的已审批通过工单</td><td>dev 上共 13 条，示例 <code>wf#73 / wf#71 / wf#69 / wf#67 / wf#65 / wf#56 / wf#52 / wf#33 / wf#30 / wf#27 / wf#13 / wf#9</code>（提交人 archery）</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="box box-warn">
+<b>账号权限注意</b>：四个权限码（<code>menu_releasebatch</code> / <code>view_releasebatch</code> /
+<code>add_releasebatch</code> / <code>change_releasebatch</code>）在 dev 上已建好，
+但<b>目前没有任何用户或用户组被授予</b>。<br>
+· <b>超级用户</b>（如 <code>archery</code>）不受影响，可直接验证全部功能；<br>
+· <b>普通账号</b>（如 gyf、mkq 等）看不到「上线批次」菜单，直访 <code>/release_batch/list/</code> 会 403 —— 这是预期行为，不是缺陷。
+</div>
+
+<div class="card">
+<p class="hint" style="margin-bottom:6px"><b>批次可见范围</b>（决定你在批次列表页、看板页、列表页下拉里能看到哪些批次）：</p>
+<table>
+<thead><tr><th style="width:330px">账号</th><th>能看到哪些批次</th></tr></thead>
+<tbody>
+<tr><td>超级用户 / 有 <code>sql.audit_user</code></td><td>全部批次</td></tr>
+<tr><td>有 <code>sql.sql_review</code> 或 <code>sql.sql_execute_for_resource_group</code></td><td>自己所在资源组的批次（按<b>批次主组</b>匹配）</td></tr>
+<tr><td>其他人</td><td>只有<b>自己创建</b>的批次</td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:8px">
+批次里<b>别的组</b>的成员工单仍按<b>该工单自己的权限</b>判定：无权查看的成员在看板上只显示工单号与状态，名称 / 实例 / 库名一律打码（显示「无权限查看」）。
+</p>
+</div>
+
+<h2>二、主流程：照着走一遍</h2>
+
+<p class="hint">用 3 个已审批通过的工单走一遍，就能覆盖「建批次 → 排顺序 → 顺序不对被拦 → 调序放行 → 列表页看见」这条主线。</p>
+
+<div class="card">
+<table>
+<thead>
+<tr><th style="width:48px">步</th><th style="width:150px">在哪</th><th style="width:230px">做什么</th><th>应该看到什么</th></tr>
+</thead>
+<tbody>
+<tr>
+  <td class="step">1</td><td>SQL审核 → 上线批次</td>
+  <td>「新建上线批次」填：批次名 <code>验证-20261228</code>、需求链接（选填）、主组、卡点强度 <b>strict</b>、备注（选填）</td>
+  <td>提交后<b>直接跳到该批次的看板页</b>（不是列表页）</td>
+</tr>
+<tr>
+  <td class="step">2</td><td>看板页「工单顺序」页签顶部「加入工单」</td>
+  <td>工单号填 <code>73</code> → 加入；再填 <code>71</code> → 加入；再填 <code>69</code> → 加入</td>
+  <td>每加一个，顺序表多一行，序号连续 1 / 2 / 3；顶部横幅提示「当前应执行：wf#73（顺序 1/3）」</td>
+</tr>
+<tr>
+  <td class="step">3</td><td>看板页「工单顺序」页签</td>
+  <td>在 <b>wf#69</b> 那一行把顺序号输入框改成 <code>1</code> → 点「移到」</td>
+  <td>顺序变成 wf#69=1、wf#73=2、wf#71=3；顶部提示「已把 wf#69 从第 3 位移到第 1 位。」</td>
+</tr>
+<tr>
+  <td class="step">4</td><td>切「操作记录」页签</td>
+  <td>看刚才那条调序</td>
+  <td>有记录：操作=调整顺序，顺序变化=第 3 位 → 第 1 位，说明里有工单号</td>
+</tr>
+<tr>
+  <td class="step">5</td><td>看板页点 wf#71 的「去执行」</td>
+  <td>跳到工单详情页 → 点「立即执行」</td>
+  <td><b>被拦</b>，跳错误页，文字写明「前面还有 2 个工单未完成：wf#69（顺序 1）、wf#73（顺序 2）」；<b>工单状态不变</b></td>
+</tr>
+<tr>
+  <td class="step">6</td><td>工单详情页</td>
+  <td>看「立即执行」按钮上方</td>
+  <td>红色提示条「上线批次顺序未满足，本工单现在不能执行」，逐条列出该先执行谁 + 看板链接</td>
+</tr>
+<tr>
+  <td class="step">7</td><td>回到看板页</td>
+  <td>把 wf#69 / wf#73 的顺序调到 wf#71 之前</td>
+  <td>提示「当前应执行」变成 wf#71</td>
+</tr>
+<tr>
+  <td class="step">8</td><td>工单列表页 <code>/sqlworkflow/</code></td>
+  <td>找这 3 个工单；用工具条「上线批次」下拉选该批次</td>
+  <td>表格多出<b>「上线批次」「顺序」两列</b>（显示 <code>1/3</code> 这种）；下拉筛选后只剩该批次的工单</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<h2>三、每个操作的行为细节</h2>
+
+<h3>3.1 新建批次</h3>
+<div class="card">
+<table>
+<thead><tr><th style="width:150px">字段</th><th style="width:90px">必填</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>批次名</td><td>是</td><td>最多 100 字；为空会被拒（提示「批次名不能为空。」）</td></tr>
+<tr><td>需求 / 上线单链接</td><td>否</td><td>最多 500 字，列表页显示为「需求单」外链</td></tr>
+<tr><td>主组</td><td>否</td><td><b>决定这个批次谁可见</b>；下拉只列你自己有执行权限的资源组，可选「（不指定）」</td></tr>
+<tr><td>卡点强度</td><td>否</td><td>默认 <code>strict</code>，三档含义见 §四</td></tr>
+<tr><td>备注</td><td>否</td><td>纯文本，显示在看板批次头</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>3.2 加入工单</h3>
+<ul>
+<li>在<b>看板页「工单顺序」页签</b>顶部（不是工单列表页）；工单号填数字（工单 id），<b>追加到队尾</b>，随后整段重排 seq = 1..N</li>
+<li>只能加入<b>「已审批通过、尚未执行」</b>的工单；其它状态会被拒，提示「只能加入「已审批通过、尚未执行」的工单；当前 wf#xx 的状态是 xxx。」</li>
+<li>只能加入<b>你自己有权查看</b>的工单，否则提示「无权查看 wf#xx，不能把它加入批次。」</li>
+<li>一个工单最多属于一个批次（重复加会提示「该工单已属于上线批次「X」」）</li>
+<li>批次已中止后不能再加工单</li>
+</ul>
+
+<h3>3.3 调整顺序</h3>
+<p>每行「批次操作」列里的控件：</p>
+<div class="card">
+<table>
+<thead><tr><th style="width:150px">控件</th><th>行为</th></tr></thead>
+<tbody>
+<tr><td>顺序号输入框</td><td>填目标顺序号（取值范围 = 本段边界，页面已用 min/max 限制）</td></tr>
+<tr><td>置顶</td><td>移到本段第 1 位</td></tr>
+<tr><td>上移 / 下移</td><td>各挪一位；到段边界时按钮置灰</td></tr>
+<tr><td>置底</td><td>移到本段最后一位</td></tr>
+<tr><td>移到</td><td>按输入框里的顺序号移动</td></tr>
+</tbody>
+</table>
+</div>
+<div class="box box-info">
+<b>可调范围 = 目标成员所在的「连续可重排段」</b>：已经开始的成员（排队中 / 定时执行中 / 执行中 / 已完成 / 已异常 / 已终止）顺序锁定，
+它的行上显示「顺序已锁定」，调序按钮不出现。<br>
+<b>后果</b>：目标位置只能落在本段内 —— 跨段移动会被拒，提示
+「目标顺序 N 超出可调整范围（a..b）：已开始的成员顺序锁定，不能挤动。」<br>
+每次调序都是<b>整段重写</b> seq = 1..N，不会出现断号或重号。
+</div>
+<div class="box box-err">
+<b>开始执行的成员不能移除</b>：提示「wf#xx 已经开始执行，顺序已锁定，不能移出批次。」
+</div>
+
+<h3>3.4 插队豁免</h3>
+<ul>
+<li>行内「插队」按钮 + <b>原因输入框（必填）</b>，不填会被拒：「插队豁免必须填写原因。」</li>
+<li>豁免只对<b>该工单</b>生效：卡点对它放行，并在工单详情页给橙色提示「该工单已插队豁免（原因：…），可直接执行。」</li>
+<li>已插队的行显示「已插队」徽标，按钮变成「撤销插队」；看板顶部横幅显示插队工单个数</li>
+</ul>
+
+<h3>3.5 移除成员</h3>
+<ul>
+<li>行内「移除」按钮 → <b>把工单移出批次</b>（工单本身不删，还在工单列表页里）</li>
+<li>移除后剩余成员<b>整段重排</b>，序号保持连续</li>
+<li>已开始的成员不允许移除</li>
+</ul>
+
+<h3>3.6 变更卡点强度</h3>
+<p>看板页「工单顺序」页签顶部「卡点强度」下拉 → 「应用」。三档含义见 §四；变更会留痕。</p>
+
+<h3>3.7 中止批次</h3>
+<ul>
+<li>看板页「工单顺序」页签顶部「中止批次」+ <b>原因（必填）</b></li>
+<li>中止后<b>该批次所有工单的顺序约束立即解除</b>（放行但带提示）—— 否则这个批次会被永久卡死</li>
+<li>中止后不能再加工单、不能再调序；批次列表页状态显示「已中止」</li>
+</ul>
+
+<h3>3.8 看卡点效果（工单详情页）</h3>
+<div class="card">
+<table>
+<thead><tr><th style="width:190px">位置</th><th>内容</th></tr></thead>
+<tbody>
+<tr><td>「上线批次」区块</td><td>所属批次 / 我的顺序 n/N / 上一个 / 下一个 / 下一个该执行 / 「回到批次看板」按钮</td></tr>
+<tr><td>「立即执行」上方提示条</td><td>红色=顺序未满足（列出该先执行谁）；橙色=已插队豁免；蓝色=其它提示（warn 策略 / 批次已中止）</td></tr>
+<tr><td>点「立即执行」/「已手动完成」</td><td>被拦 → 跳错误页，错误文字与提示条一致；<b>工单状态不变、不入队、不删定时任务</b> —— 调完顺序直接再点即可</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>3.9 工单列表页：两列与筛选</h3>
+<ul>
+<li>工具条新增「上线批次」下拉，<b>只列你有权查看的批次</b>；选中后表格自动刷新</li>
+<li>表格新增两列：<b>「上线批次」</b>（批次名）与 <b>「顺序」</b>（<code>3/8</code>，我在第几位 / 批次共几个成员）</li>
+<li>不在批次的工单：两列为空（批次名显示「—」）</li>
+<li>批次名<b>可点</b>跳到批次看板；只有你无权查看该批次时才给纯文本</li>
+<li>下拉里选中一个批次后，表格只显示该批次内的工单</li>
+</ul>
+
+<h3>3.10 操作记录</h3>
+<p>看板页第二个页签「操作记录」：时间 / 操作 / 顺序变化（第 X 位 → 第 Y 位）/ 说明 / 操作人。记录新建批次、加入工单、移除工单、调序、插队与撤销插队、中止批次、变更卡点强度。</p>
+
+<h3>3.11 通知</h3>
+<ul>
+<li>三类事件发通知：<b>顺序被调整</b> / <b>工单被卡</b> / <b>定时到点被卡</b></li>
+<li>复用平台既有通道（钉钉 / 飞书 / 企业微信 / 邮件 / 通用 webhook），<b>没有新建通道</b></li>
+<li>收件人：该工单的<b>提交人</b> + 批次的<b>创建人</b></li>
+<li>开关在 <b>系统配置页</b>「是否开启上线批次顺序通知」（默认开）</li>
+</ul>
+
+<h2>四、卡点三档强度</h2>
+
+<div class="card">
+<table>
+<thead><tr><th style="width:130px">强度</th><th style="width:300px">放行条件</th><th>什么时候用</th></tr></thead>
+<tbody>
+<tr><td><code>strict</code>（默认）</td><td>前置成员必须<b>全部完成</b>才放行</td><td>要求严格串行的一次上线</td></tr>
+<tr><td><code>permissive</code></td><td>前置成员只要<b>不在执行中</b>就放行（已失败 / 已终止的可跳过）</td><td>前置失败后要能继续往下推</td></tr>
+<tr><td><code>warn</code></td><td><b>只提示不拦截</b></td><td>先观察一段时间，不真的拦</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="box box-info">
+被拦时的原话（示例）：<br>
+「该工单属于上线批次「验证-20261228」，当前顺序 3/3；前面还有 2 个工单未完成：wf#69（顺序 1）、wf#73（顺序 2）；请先完成它们，或到批次看板（/release_batch/detail/12/）调整顺序。」
+</div>
+
+<h2>五、边界：不该发生什么</h2>
+
+<div class="card">
+<table>
+<thead><tr><th style="width:260px">场景</th><th>预期</th></tr></thead>
+<tbody>
+<tr><td>不建批次的工单</td><td>执行路径与改动前<b>完全一致</b>，不出现任何批次相关内容</td></tr>
+<tr><td>被拦的工单</td><td><b>状态不变</b>（不是异常、不是取消）、不入队、不删定时任务</td></tr>
+<tr><td>「线下手工执行 / 已手动完成」</td><td><b>同样被拦</b>（否则等于给卡点开后门）</td></tr>
+<tr><td>定时工单到点但顺序不满足</td><td>不执行；工单置为已异常终止 + 写明应先执行谁 + 留痕 + 发通知；<b>不会把工单永久卡在定时状态</b></td></tr>
+<tr><td>调序后</td><td>seq 连续 1..N，无断号、无重号</td></tr>
+<tr><td>批次已中止</td><td>批次内所有工单放行（带提示），不再被拦</td></tr>
+<tr><td>用普通账号直访 <code>/release_batch/list/</code></td><td>403（无权限）；这是预期，不是故障</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>六、验收清单</h2>
+
+<div class="card">
+<table>
+<thead><tr><th class="ck">✓</th><th style="width:300px">验收项</th><th>怎么算通过</th></tr></thead>
+<tbody>
+<tr><td class="ck">□</td><td>菜单与列表页</td><td>「SQL审核 → 上线批次」可点；列表页能看到批次、进度、状态、「下一个该执行」</td></tr>
+<tr><td class="ck">□</td><td>建批次</td><td>填完提交直接进看板；批次头显示状态 / 进度 / 卡点强度 / 主组 / 创建人</td></tr>
+<tr><td class="ck">□</td><td>加入工单</td><td>加入 3 个已审批通过的工单，序号连续 1/2/3；非审批通过状态被拒并给出原因</td></tr>
+<tr><td class="ck">□</td><td>调序</td><td>移到第 1 位生效、提示正确、操作记录有「第 3 位 → 第 1 位」</td></tr>
+<tr><td class="ck">□</td><td>越界调序被拒</td><td>有已开始的成员时，跨段移动被拒并说明可调整范围</td></tr>
+<tr><td class="ck">□</td><td>顺序不对被拦</td><td>点「立即执行」被拦，错误页写明该先执行谁；<b>工单状态不变</b></td></tr>
+<tr><td class="ck">□</td><td>线下手工执行同样被拦</td><td>点「已手动完成」也被拦，状态不变</td></tr>
+<tr><td class="ck">□</td><td>插队豁免</td><td>不填原因被拒；填了就放行 + 详情页橙色提示 + 看板顶部插队计数</td></tr>
+<tr><td class="ck">□</td><td>移除成员</td><td>移出后剩余成员序号重排连续；工单本身仍在工单列表页</td></tr>
+<tr><td class="ck">□</td><td>卡点强度切换</td><td>切 permissive 后前置失败不再卡住；切 warn 只提示不拦</td></tr>
+<tr><td class="ck">□</td><td>中止批次</td><td>不填原因被拒；中止后该批次全部放行</td></tr>
+<tr><td class="ck">□</td><td>列表页两列</td><td>「上线批次」「顺序」两列出现，顺序显示 <code>n/N</code>，不在批次的为空</td></tr>
+<tr><td class="ck">□</td><td>批次筛选</td><td>下拉只列可见批次；选中后表格只剩该批次工单</td></tr>
+<tr><td class="ck">□</td><td>看板跳转</td><td>列表页点批次名能打开对应看板</td></tr>
+<tr><td class="ck">□</td><td>通知</td><td>调序 / 被卡后，既有通道（钉钉、邮件或 webhook）收到消息</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>七、排查表</h2>
+
+<div class="card">
+<table>
+<thead><tr><th style="width:250px">现象</th><th>原因与处理</th></tr></thead>
+<tbody>
+<tr><td>看不到「上线批次」菜单</td><td>① 功能总开关关了（<code>CUSTOM_RELEASE_BATCH_ENABLED</code>）；② 缺 <code>sql.menu_releasebatch</code> 权限码；③ 进「SQL审核」区还需要 <code>sql.menu_sqlcheck</code>；④ 非超级用户且未被授予批次权限</td></tr>
+<tr><td>直访列表页 403</td><td>缺 <code>sql.view_releasebatch</code>（超级用户不受影响）</td></tr>
+<tr><td>点执行没被拦</td><td>① 工单不在任何批次里；② 卡点旁路开关关了（<code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code>）；③ 该工单已插队豁免；④ 批次已中止；⑤ 卡点强度是 permissive / warn</td></tr>
+<tr><td>卡点把工单永久卡住</td><td>前置工单已失败或已终止。处理：把批次强度切成 permissive，或给该工单插队豁免，或中止批次</td></tr>
+<tr><td>列表页没有两列 / 没有下拉</td><td>功能总开关关了（这一页的两列与下拉同样受它控制）</td></tr>
+<tr><td>看不到通知</td><td>系统配置页的「是否开启上线批次顺序通知」被关；或该用户本来就不在收件人范围（收件人 = 工单提交人 + 批次创建人）</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>八、生产上的两个开关与救火路径</h2>
+
+<div class="card">
+<table>
+<thead><tr><th style="width:300px">开关</th><th style="width:110px">默认</th><th>作用</th></tr></thead>
+<tbody>
+<tr><td><code>CUSTOM_RELEASE_BATCH_ENABLED</code></td><td>off</td><td>功能总开关：菜单、路由、卡点、列表页两列一起开关</td></tr>
+<tr><td><code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code></td><td>on</td><td>只旁路顺序卡点，其它功能不受影响</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="box box-warn">
+<b>救火路径</b>（生产上卡点误拦）：改 <code>.env</code> 把 <code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code> 置 <code>False</code>
+→ 重启 gunicorn 与 django-q worker → 卡点整体旁路；旁路期间批次数据仍保留，恢复后改回 <code>True</code> 再重启即可。<br>
+两个开关都在 <code>.env</code> 里，<b>改完必须重启</b>（生产模式不热加载）。
+</div>
+
+<p class="foot">
+本文只描述功能用法，不含任何生产变更动作。功能在 134 dev 已真跑验证通过
+（端到端 12/12 + A/B 对照 6/6 + 残留归零），110 prod <b>零改动</b>，发布属下一阶段、需逐项授权。
+</p>
+
+</div>
+</body>
+</html>
