@@ -1,13 +1,15 @@
 # 上线工单顺序（上线批次）· 开发规划
 
-> **状态**：Phase 0 + Phase 1 + Phase 2 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知**）—— **Phase 3 待开工**
+> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选**）—— **Phase 4 待开工（110 prod 发布）**
 > **置顶位置**：本文是「开发规划」的**唯一权威来源**；设计稿（§0）、速览页、架构图页都只链接它
 > 关联设计：`docs/designs/2026-12-18_workflow-exec-order-design.md`
 > 架构图：`docs/designs/2026-12-18_workflow-exec-order-diagram.html`
 > 闸口：**每阶段开工前先确认**（项目既有约定）；Phase 4 涉及 110 prod，另需逐项授权
 > 变更记录：`docs/changelogs/2026-12-25_workflow-exec-order-dev-plan.md`、
 > `docs/changelogs/2026-12-25_workflow-exec-order-phase0.md`、
-> `docs/changelogs/2026-12-25_workflow-exec-order-phase1.md`
+> `docs/changelogs/2026-12-25_workflow-exec-order-phase1.md`、
+> `docs/changelogs/2026-12-28_workflow-exec-order-phase2.md`、
+> `docs/changelogs/2026-12-28_workflow-exec-order-phase3.md`
 
 ---
 
@@ -26,7 +28,7 @@
 | Phase 0 | 数据模型 + migration + admin + app 骨架 + **全局开关落地** | `sql/extensions/release_batch/` | pytest + dev migrate | — | ✅ **已完成 2026-12-25** |
 | Phase 1 | strict 卡点（**auto/manual 同拦**）+ **可新建批次** + 只读看板 + 菜单入口 + 详情页区块 + **定时到点被卡路径** | `services/gate.py` + 2 个上游拦截点 | **134 dev 端到端** | Phase 0 | ✅ **已完成 2026-12-25** |
 | Phase 2 | **加成员 / 移除成员** + 顺序调整 + 插队豁免 + 留痕 + 通知 | `services/reorder.py` + `sql/notify.py` | dev 端到端 + pytest | Phase 1 | ✅ **已完成 2026-12-28** |
-| Phase 3 | 工单列表页两列 + 批次筛选 + 权限（菜单已在 Phase 1） | `sql/templates/sqlworkflow.html` | dev UI 验证 | Phase 1 | 待开工 |
+| Phase 3 | 工单列表页两列 + 批次筛选 + 权限（菜单已在 Phase 1） | `sql/templates/sqlworkflow.html` | dev UI 验证 | Phase 1 | ✅ **已完成 2026-12-28** |
 | Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 | 待开工 |
 
 > **状态只在本文件维护**（本文件是开发规划的唯一权威来源），设计稿 §0 与速览页不重复记进度。
@@ -232,13 +234,24 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 
 | # | 任务 | 落位 | 说明 |
 |---|------|------|------|
-| 3.1 | 工单列表页两列 | `sql/templates/sqlworkflow.html` | 新增「上线批次」「顺序」两列（Element UI `el-table`，与现有列一致）+ 批次筛选下拉 |
+| 3.1 | 工单列表页两列 | `sql/templates/sqlworkflow.html` | 新增「上线批次」「顺序」两列 + 批次筛选下拉（该页实际是 **bootstrap-table**，非 Element UI —— 落地按实际栈写，偏差见 Phase 3 changelog §4） |
 | 3.2 | 菜单与筛选联动 | `archery/urls.py` + 菜单配置 | 菜单入口**已在 Phase 1 落地**；本阶段做工单列表页的批次筛选与看板跳转联动 |
 | 3.3 | 权限 | 权限迁移 | `view_releasebatch`（看板菜单）、`change_releasebatch`（顺序调整）；建批次可用 `add_releasebatch` 或复用 `sql.sql_submit` |
 | 3.4 | 可见范围 | `views.py` | 按**批次主组**判定：超管/审计员全量；有 `sql_review` 或 `sql_execute_for_resource_group` 的看本组；其他人只看自己提交的 |
 | 3.5 | 跨组打码 | `views.py` | 批次**允许**跨组收工单，但别的组的成员工单仍按其自身权限判定：无权查看的成员只看得到工单号与状态，名称/实例/库名打码 |
 
 **验收**：dev UI 验证（不同角色看同一批次，可见范围与打码符合预期）。
+
+**完成情况（2026-12-28）**：本阶段全部交付并已在 **134 dev 端到端真跑**。
+- 端到端 **12 / 12 PASS**（功能开：两列取值 + 批次筛选 + 看板跳转权限）；
+- **A/B 对照 6 / 6 PASS**：把 `CUSTOM_RELEASE_BATCH_ENABLED` 置 `False` 并重启 ⇒
+  列表页无筛选下拉、无两列、接口行无批次字段；还原后 `.env` 与原件**逐字节一致**；
+- pytest **11 项全过**；全量回归 **287 passed**；
+- **与本节原写的两处偏差**（已落地，详见 Phase 3 changelog §3/§4）：
+  ① 任务 3.1 的 "Element UI `el-table`" —— 该页实际是 **bootstrap-table**，按实际栈加列；
+  ② 任务 3.5 的"跨组打码" —— 列表页**不对批次名打码**（与详情页区块同口径：
+  能看工单就能看到它的批次上下文），只对"跳看板链接"设限；
+- **110 prod**：零改动。
 
 ## 6. Phase 4 · 110 prod 发布
 
@@ -265,8 +278,8 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 | 手段 | 覆盖 | 何时用 |
 |------|------|--------|
 | pytest | 模型、不变式、gate 判定、重排原子性 | 每个 Phase 的代码提交前 |
-| 134 dev 端到端（真跑） | 错序被拦 → 调序 → 放行；定时到点被卡 | Phase 1 / Phase 2 |
-| 浏览器 E2E | 页面渲染、交互、角色可见范围 | Phase 3 |
+| 134 dev 端到端（真跑） | 错序被拦 → 调序 → 放行；定时到点被卡；列表页两列与批次筛选 | Phase 1 / Phase 2 / Phase 3 |
+| 浏览器 E2E | 页面渲染、交互、角色可见范围 | Phase 3（本次以 **HTTP 级**端到端覆盖两列与筛选，浏览器点击级验证留作可选补充） |
 | 110 prod 只读预检 | 环境适配点核对 | Phase 4 前 |
 | 110 prod 冒烟 | 部署后功能可用性 | Phase 4 后 |
 

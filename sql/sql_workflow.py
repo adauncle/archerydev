@@ -105,6 +105,22 @@ def _sql_workflow_list(request):
     # 过滤组合筛选项
     workflow = SqlWorkflow.objects.filter(**filter_dict)
 
+    ## CUSTOM-MODIFIED: 上线批次筛选（Phase 3） @ 2026-12-28 @ mavis
+    ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6.4 / §7
+    ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
+    ## 取数与可见范围判定放在 release_batch app 的 services/listview.py；
+    ## app 未启用 / 判定出错时返回原 queryset ⇒ 行为与改动前完全一致。
+    release_batch_id = request.POST.get("release_batch_id")
+    if release_batch_id:
+        try:
+            from sql.extensions.release_batch.services.listview import (
+                filter_queryset_by_batch,
+            )
+
+            workflow = filter_queryset_by_batch(workflow, user, release_batch_id)
+        except Exception:  # pragma: no cover —— app 未启用时零侵入
+            logger.error("上线批次筛选异常: %s", traceback.format_exc())
+
     # 过滤搜索项，模糊检索项包括提交人名称、工单名
     if search:
         workflow = workflow.filter(
@@ -128,6 +144,21 @@ def _sql_workflow_list(request):
 
     # QuerySet 序列化
     rows = [row for row in workflow_list]
+
+    ## CUSTOM-MODIFIED: 上线批次两列（Phase 3） @ 2026-12-28 @ mavis
+    ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6.4
+    ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
+    ## 每行补 release_batch_id / release_batch_name / release_batch_seq /
+    ## release_batch_total / release_batch_url（不在批次则全为空）。
+    ## 逻辑放在 app 内；总开关关 / 判定出错 ⇒ 行数据与改动前完全一致。
+    if getattr(settings, "CUSTOM_RELEASE_BATCH_ENABLED", False):
+        try:
+            from sql.extensions.release_batch.services.listview import decorate_rows
+
+            rows = decorate_rows(rows, user)
+        except Exception:  # pragma: no cover —— 判定出错不挡列表页
+            logger.error("上线批次列表列取数异常: %s", traceback.format_exc())
+
     result = {"total": count, "rows": rows}
     # 返回查询结果
     return HttpResponse(

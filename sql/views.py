@@ -162,6 +162,25 @@ def sqlworkflow(request):
     )
     resource_group = ResourceGroup.objects.filter(group_id__in=resource_group_id)
 
+    ## CUSTOM-MODIFIED: 上线批次筛选下拉 + 列表页两列开关（Phase 3） @ 2026-12-28 @ mavis
+    ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6.4 / §7
+    ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
+    ## 下拉只列**该用户可见的批次**（按批次主组判可见范围），且要求 view_releasebatch 权限；
+    ## 总开关关 ⇒ 不出现下拉、表格也不出现两列 ⇒ 行为与改动前完全一致。
+    release_batches = []
+    release_batch_enabled = False
+    try:
+        from sql.extensions.release_batch.services.listview import (
+            feature_enabled,
+            visible_batch_choices,
+        )
+
+        release_batch_enabled = feature_enabled()
+        if release_batch_enabled and request.user.has_perm("sql.view_releasebatch"):
+            release_batches = visible_batch_choices(request.user)
+    except Exception:  # pragma: no cover —— app 未启用时零侵入
+        logger.error("上线批次列表页上下文异常: %s", traceback.format_exc())
+
     return render(
         request,
         "sqlworkflow.html",
@@ -169,6 +188,8 @@ def sqlworkflow(request):
             "status_list": SQL_WORKFLOW_CHOICES,
             "instance": instance,
             "resource_group": resource_group,
+            "release_batches": release_batches,
+            "release_batch_enabled": release_batch_enabled,
         },
     )
 

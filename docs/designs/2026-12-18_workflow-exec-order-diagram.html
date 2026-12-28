@@ -70,7 +70,7 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 1 + Phase 2 已落地</b>（strict 卡点 + 只读看板 + <b>加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知</b>）；工单列表页两列在 Phase 3　·
+    状态：<b>Phase 1 + Phase 2 + Phase 3 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b>）　·
     本图最后更新：2026-12-28
   </p>
 </header>
@@ -95,7 +95,7 @@
   <text class="t2" x="268" y="65">上线批次区块 · 卡点提示</text>
   <rect class="box" x="358" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="436" y="50">工单列表页</text>
-  <text class="t2" x="436" y="65">两列 + 筛选（Phase 3）</text>
+  <text class="t2" x="436" y="65">两列 + 批次筛选（Phase 3）</text>
   <rect class="box" x="526" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="604" y="50">未建批次</text>
   <text class="t2" x="604" y="65">行为与现在完全一致</text>
@@ -384,7 +384,65 @@
 </svg>
 </div>
 
-<h2>五、图与代码的对应关系</h2>
+<h2>五、工单列表页的两列与批次筛选（Phase 3）</h2>
+<p class="hint">列表页与列表接口都是上游文件，批次取数与可见范围判定全部放在 app 内（<code>services/listview.py</code>），上游只做一次 try/except 调用 ⇒ 总开关关时行为与改动前完全一致</p>
+<div class="panel">
+<svg viewBox="0 0 720 240" role="img" aria-label="工单列表页两列与批次筛选取数图">
+  <defs>
+    <marker id="rbArrow5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink3)"></path>
+    </marker>
+  </defs>
+
+  <!-- 批次名链接：走顶层专用通道（从列表页顶部绕行到看板顶部），
+       不再横穿中间的盒子，也不压住盒内标题 -->
+  <path class="ln" d="M142 38 V22 H620 V38" marker-end="url(#rbArrow5)"></path>
+  <text class="bnd" x="152" y="12">批次名链接（仅当有权查看该批次）</text>
+
+  <rect class="box" x="22" y="38" width="240" height="46" rx="8"></rect>
+  <text class="t1" x="142" y="54">工单列表页 /sqlworkflow/</text>
+  <text class="t2" x="142" y="70">工具条「上线批次」下拉 + 两列</text>
+
+  <rect class="box" x="282" y="38" width="240" height="46" rx="8"></rect>
+  <text class="t1" x="402" y="54">列表接口 /sqlworkflow_list/</text>
+  <text class="t2" x="402" y="70">入参 release_batch_id（空 = 不过滤）</text>
+
+  <rect class="box" x="542" y="38" width="156" height="46" rx="8"></rect>
+  <text class="t1" x="620" y="54">批次看板</text>
+  <text class="t2" x="620" y="70">两列的批次名点进来</text>
+
+  <path class="ln" d="M142 84 V114" marker-end="url(#rbArrow5)"></path>
+  <path class="ln" d="M402 84 V114" marker-end="url(#rbArrow5)"></path>
+
+  <rect class="focal" x="22" y="120" width="460" height="46" rx="8"></rect>
+  <text class="t1" x="252" y="136">services/listview.py</text>
+  <text class="t2" x="252" y="152">两列取数 + 批次筛选 + 可见范围判定</text>
+
+  <path class="ln" d="M252 166 V184" marker-end="url(#rbArrow5)"></path>
+
+  <rect class="box" x="22" y="190" width="460" height="46" rx="8"></rect>
+  <text class="t1" x="252" y="206">release_batch_item（批次成员表）</text>
+  <text class="t2" x="252" y="222">一个工单最多属于一个批次 ⇒ 反查批次名与 seq</text>
+</svg>
+</div>
+
+<div class="card">
+  <h3>两列的口径（设计稿 §6.4 + §7）</h3>
+  <table>
+    <thead>
+      <tr><th>项</th><th>口径</th><th>理由</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>上线批次列</td><td>显示批次名；<b>能看这个工单，就能看到它的批次上下文</b></td><td>与 Phase 1 工单详情页「上线批次」区块同口径；列表行的工单本来就在用户自己的可见范围内</td></tr>
+      <tr><td>顺序列</td><td><code>3/8</code>（我在第几位 / 批次共几个成员）；不在批次 ⇒ 空</td><td>分母是<b>批次总成员数</b>，不是当前页有几个</td></tr>
+      <tr><td>跳看板链接</td><td>只有该用户<b>有权查看该批次</b>时才给；否则纯文本</td><td>既避免点进去 404，也不把批次内部结构暴露出去</td></tr>
+      <tr><td>筛选下拉</td><td>只列该用户可见的批次（按批次主组判可见范围）</td><td>与批次看板的可见范围同一套规则</td></tr>
+      <tr><td>筛选传了看不见的批次 id</td><td>返回<b>空结果集</b>（不是忽略该参数）</td><td>忽略等于"批次不存在"，空集等于"这个批次里没有你能看的工单"，两者都不泄露</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>六、图与代码的对应关系</h2>
 <div class="card">
   <table>
     <thead>
@@ -393,7 +451,7 @@
     <tbody>
       <tr><td>批次列表页 / 批次看板</td><td><code>sql/extensions/release_batch/views.py</code> + <code>urls.py</code></td><td>Phase 1 + Phase 2 已落地：看板 + 新建批次 + 加成员 / 移除成员 / 调序 / 插队 / 中止 / 变更策略</td></tr>
       <tr><td>工单详情页区块</td><td><code>sql/templates/detail.html</code> + <code>sql/views.py::detail</code></td><td>Phase 1 已落地：所属批次 / 我的顺序 / 上一个 / 下一个 / 看板链接 + 卡点提示条</td></tr>
-      <tr><td>工单列表页两列</td><td><code>sql/templates/sqlworkflow.html</code></td><td>Phase 3</td></tr>
+      <tr><td>工单列表页两列</td><td><code>sql/templates/sqlworkflow.html</code> + <code>sql/views.py::sqlworkflow</code></td><td>Phase 3 已落地：bootstrap-table 加「上线批次」「顺序」两列 + 工具条批次筛选下拉</td></tr>
       <tr><td>人工「立即执行」主卡点</td><td><code>sql/sql_workflow.py::execute</code></td><td>卡点不通过 → 返回错误页，<b>工单状态不变</b>；auto 与 manual 同拦</td></tr>
       <tr><td>定时到点 / 队列兜底二次防线</td><td><code>sql/utils/execute_sql.py::execute</code></td><td>不执行 + 标异常 + 写执行结果 + 写 Audit，<b>不 raise</b></td></tr>
       <tr><td>check_gate() 卡点判定</td><td><code>sql/extensions/release_batch/services/gate.py</code></td><td>卡点强度 strict / permissive / warn；异常顺序检测（重复 seq / 失败前置 / 环）</td></tr>
@@ -408,11 +466,13 @@
       <tr><td>三张表</td><td><code>sql/extensions/release_batch/models.py</code></td><td>ReleaseBatch / ReleaseBatchItem / ReleaseBatchLog<br>（Phase 0 已落地）</td></tr>
       <tr><td>notify（通知）</td><td><code>sql/notify.py</code> + <code>services/notify.py</code></td><td>Phase 2 已落地：复用既有通道（钉钉 / 飞书 / 企微 / 邮件 / webhook），不新建</td></tr>
       <tr><td>通知开关</td><td><code>sql/notify.py::release_batch_notify_enabled</code> + <code>common/templates/config.html</code></td><td>Phase 2 已落地：独立配置项 <code>release_batch_notify_enabled</code>，默认开</td></tr>
+      <tr><td>列表页两列取数 + 批次筛选</td><td><code>sql/extensions/release_batch/services/listview.py</code></td><td>Phase 3 已落地：两列口径、批次筛选、可见范围判定；上游只做一次 try/except 调用</td></tr>
+      <tr><td>列表接口的批次筛选与两列字段</td><td><code>sql/sql_workflow.py::_sql_workflow_list</code></td><td>Phase 3 已落地：入参 <code>release_batch_id</code>；返回行新增 <code>release_batch_id / _name / _seq / _total / _url</code></td></tr>
     </tbody>
   </table>
 </div>
 
-<h2>六、同步约定</h2>
+<h2>七、同步约定</h2>
 <div class="card">
   <h3>本图是架构的唯一权威来源</h3>
   <ul>

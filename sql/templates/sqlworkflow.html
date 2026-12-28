@@ -29,6 +29,22 @@
                 {% endfor %}
             </select>
         </div>
+        {% comment %}
+        CUSTOM-MODIFIED: 上线批次筛选下拉（Phase 3） @ 2026-12-28 @ mavis
+        关联: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
+        下拉只列该用户可见的批次（后端 visible_batches 按批次主组判可见范围）
+        {% endcomment %}
+        {% if release_batch_enabled %}
+        <div class="form-group">
+            <select id="release_batch_id" class="form-control selectpicker"
+                    data-live-search="true">
+                <option value="" selected="selected">上线批次</option>
+                {% for rb in release_batches %}
+                <option value="{{ rb.id }}">{{ rb.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% endif %}
         <div class='form-group'>
             <div id="reservation" class="form-control"
                  style="background: #fff; cursor: pointer; padding: 5px 10px; border: 1px solid #ccc; width: 100%">
@@ -180,6 +196,9 @@
                             navStatus: $("#navStatus").val(),
                             instance_id: $("#instance_id").val(),
                             group_id: $("#group_id").val(),
+                            // CUSTOM-MODIFIED: 上线批次筛选（Phase 3） @ 2026-12-28 @ mavis
+                            // 功能未启用时元素不存在 ⇒ 传空串（后端忽略空值）
+                            release_batch_id: ($("#release_batch_id").length ? $("#release_batch_id").val() : ""),
                             start_date: start_date,
                             end_date: end_date,
                             search: params.search
@@ -260,6 +279,42 @@
                 }, {
                     title: '组',
                     field: 'group_name'
+                {% comment %}
+                CUSTOM-MODIFIED: 上线批次两列（Phase 3） @ 2026-12-28 @ mavis
+                关联: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
+                批次名用 textContent 构造（不把用户输入当 HTML 解析）
+                {% endcomment %}
+                {% if release_batch_enabled %}, {
+                    title: '上线批次',
+                    field: 'release_batch_name',
+                    formatter: function (value, row, index) {
+                        var span = document.createElement('span');
+                        if (!value) {
+                            span.textContent = '—';
+                            return span.outerHTML;
+                        }
+                        if (row.release_batch_url) {
+                            // 有权查看该批次 ⇒ 给看板链接
+                            var a = document.createElement('a');
+                            a.setAttribute('href', row.release_batch_url);
+                            a.setAttribute('title', value);
+                            a.textContent = value;
+                            span.appendChild(a);
+                        } else {
+                            span.textContent = value;
+                        }
+                        return span.outerHTML;
+                    }
+                }, {
+                    title: '顺序',
+                    field: 'release_batch_seq',
+                    formatter: function (value, row, index) {
+                        if (!value || !row.release_batch_total) {
+                            return '—';
+                        }
+                        return value + '/' + row.release_batch_total;
+                    }
+                {% endif %}
                 }, {
                     title: '操作',
                     field: 'operation',
@@ -356,6 +411,11 @@
         });
 
         $("#group_id").change(function () {
+            get_workflow_list();
+        });
+
+        // CUSTOM-MODIFIED: 上线批次筛选变动自动刷新（Phase 3） @ 2026-12-28 @ mavis
+        $("#release_batch_id").change(function () {
             get_workflow_list();
         });
 
