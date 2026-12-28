@@ -176,7 +176,7 @@
 <thead><tr><th style="width:150px">字段</th><th style="width:90px">必填</th><th>说明</th></tr></thead>
 <tbody>
 <tr><td>批次名</td><td>是</td><td>最多 100 字；为空会被拒（提示「批次名不能为空。」）</td></tr>
-<tr><td>需求 / 上线单链接</td><td>否</td><td>最多 500 字，列表页显示为「需求单」外链</td></tr>
+<tr><td>需求 / 上线单链接</td><td>否</td><td>最多 500 字。<b>只有 <code>http://</code> / <code>https://</code> 开头的才渲染成外链</b>；填需求单号、说明文字等按纯文本显示（避免拼出点不开的相对链接）</td></tr>
 <tr><td>主组</td><td>否</td><td><b>决定这个批次谁可见</b>；下拉只列你自己有执行权限的资源组，可选「（不指定）」</td></tr>
 <tr><td>卡点强度</td><td>否</td><td>默认 <code>strict</code>，三档含义见 §四</td></tr>
 <tr><td>备注</td><td>否</td><td>纯文本，显示在看板批次头</td></tr>
@@ -345,6 +345,7 @@
 <tr><td>点执行没被拦</td><td>① 工单不在任何批次里；② 卡点旁路开关关了（<code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code>）；③ 该工单已插队豁免；④ 批次已中止；⑤ 卡点强度是 permissive / warn</td></tr>
 <tr><td>卡点把工单永久卡住</td><td>前置工单已失败或已终止。处理：把批次强度切成 permissive，或给该工单插队豁免，或中止批次</td></tr>
 <tr><td>列表页没有两列 / 没有下拉</td><td>功能总开关关了（这一页的两列与下拉同样受它控制）</td></tr>
+<tr><td>批次页「需求 / 上线单」显示成一行文字而不是链接</td><td>该字段填的不是 URL（只有 http/https 开头才渲染成链接）—— 想让它可点就填完整 URL</td></tr>
 <tr><td>看不到通知</td><td>系统配置页的「是否开启上线批次顺序通知」被关；或该用户本来就不在收件人范围（收件人 = 工单提交人 + 批次创建人）</td></tr>
 </tbody>
 </table>

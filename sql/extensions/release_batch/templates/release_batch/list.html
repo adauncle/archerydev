@@ -119,7 +119,14 @@
         <td><a href="{{ row.detail_url }}">{{ row.name }}</a></td>
         <td>
           {% if row.demand_url %}
+          {% if row.demand_is_link %}
           <a href="{{ row.demand_url }}" target="_blank" rel="noopener">需求单</a>
+          {% else %}
+          {# CUSTOM-MODIFIED: 2026-12-28 @ mavis
+             关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(a)
+             不是 http/https 就按纯文本显示，别渲染成相对链接 #}
+          <span class="rb-muted">{{ row.demand_url }}</span>
+          {% endif %}
           {% else %}
           <span class="rb-muted">—</span>
           {% endif %}

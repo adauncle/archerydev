@@ -280,3 +280,64 @@ def test_visibility_scope_for_superuser(client, env):
     body = client.get("/release_batch/list/").content.decode()
     assert "甲批次" in body
     assert "乙批次" in body
+
+
+# ---------------------------------------------------------------- 链接 404 修正
+# 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md
+
+
+def test_board_go_execute_link_resolves(client, env):
+    """看板「去执行」按钮的 href 必须**能 resolve**。
+
+    回归：原来写死 ``/sql/detail/<id>/``，而平台把 sql app 的路由挂在根路径
+    （真实路径 ``/detail/<id>/``）⇒ 一点必 404。
+    """
+    from django.urls import resolve
+
+    user = _grant(env["su"], "view_releasebatch")
+    client.force_login(user)
+    batch = _mk_batch(env, name="去执行链接批次")
+    wf = _mk_wf(env, "去执行工单")
+    ReleaseBatchItem.objects.create(batch=batch, workflow=wf, seq=1)
+
+    body = client.get("/release_batch/detail/%s/" % batch.id).content.decode()
+
+    assert 'href="/detail/%s/"' % wf.id in body
+    assert "/sql/detail/" not in body
+    # 链接目标真的能解析出视图（不只是字符串对）
+    assert resolve("/detail/%s/" % wf.id)
+
+
+def test_demand_url_rendered_as_link_only_when_http(client, env):
+    """需求链接填了**非 URL** ⇒ 按纯文本显示，不渲染成相对链接（否则一点 404）。"""
+    user = _grant(env["su"], "view_releasebatch")
+    client.force_login(user)
+    batch = _mk_batch(env, name="需求链接批次", demand_url="阿三大苏打")
+
+    body = client.get("/release_batch/detail/%s/" % batch.id).content.decode()
+
+    assert 'href="阿三大苏打"' not in body
+    assert "需求 / 上线单：阿三大苏打" in body
+
+
+def test_demand_url_rendered_as_link_when_http(client, env):
+    """需求链接填了真 URL ⇒ 仍然是外链（行为不变）。"""
+    user = _grant(env["su"], "view_releasebatch")
+    client.force_login(user)
+    batch = _mk_batch(env, name="需求链接批次2", demand_url="http://demand/9")
+
+    body = client.get("/release_batch/detail/%s/" % batch.id).content.decode()
+
+    assert 'href="http://demand/9"' in body
+
+
+def test_list_page_demand_url_not_link(client, env):
+    """批次列表页的「需求单」列同样不把非 URL 渲染成链接。"""
+    user = _grant(env["su"], "view_releasebatch")
+    client.force_login(user)
+    _mk_batch(env, name="列表需求链接批次", demand_url="阿三大苏打")
+
+    body = client.get("/release_batch/list/").content.decode()
+
+    assert 'href="阿三大苏打"' not in body
+    assert "阿三大苏打" in body

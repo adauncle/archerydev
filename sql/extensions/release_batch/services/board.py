@@ -28,6 +28,8 @@ __all__ = [
     "batch_status_text",
     "visible_batches",
     "can_view_workflow",
+    "workflow_detail_url",
+    "is_http_url",
     "member_view",
     "batch_rows",
     "build_workflow_context",
@@ -99,6 +101,47 @@ def can_view_workflow(user, workflow_id):
         return False
 
 
+def workflow_detail_url(workflow_id):
+    """工单详情页 URL（看板「去执行」按钮用）。
+
+    ## CUSTOM-MODIFIED: 2026-12-28 修链接 404 @ mavis
+    ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(b)
+
+    **不要凭"应用名 + 视图名"拼路径**：平台把 sql app 的路由挂在**根路径**
+    （``archery/urls.py``: ``path("", include(("sql.urls", "sql"), namespace="sql"))``），
+    工单详情页的真实路径是 ``/detail/<工单号>/``，**没有** ``/sql/`` 前缀。
+    原来这里写死 ``/sql/detail/<id>/`` ⇒ 看板「去执行」一点就 404。
+
+    :param workflow_id: 工单 id
+    :return: 工单详情页路径
+    """
+    try:
+        from django.urls import reverse
+
+        return reverse("sql:detail", args=(workflow_id,))
+    except Exception:  # pragma: no cover —— 路由未就位时的兜底
+        return "/detail/%s/" % workflow_id
+
+
+def is_http_url(value):
+    """这个值该不该按「链接」渲染？
+
+    ## CUSTOM-MODIFIED: 2026-12-28 修链接 404 @ mavis
+    ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(a)
+
+    需求 / 上线单链接这个字段允许填**任意文本**（需求单号、说明文字……）。
+    渲染层若不甄别就无条件塞进 ``href``，填了非 URL 会变成**相对链接** ⇒
+    点一下就 404；``javascript:`` 之类的值还会被原样放进 href。
+
+    ⇒ 只有 ``http://`` / ``https://`` 开头才算链接，其余按纯文本显示。
+
+    :param value: 原始文本
+    :return: True / False
+    """
+    v = (value or "").strip().lower()
+    return v.startswith("http://") or v.startswith("https://")
+
+
 def member_view(item, user):
     """把一个批次成员整理成看板可用的行数据（跨组打码在这里做）。
 
@@ -131,7 +174,7 @@ def member_view(item, user):
         )
         row["db_name"] = workflow.db_name if workflow else ""
         row["engineer"] = workflow.engineer_display or workflow.engineer if workflow else ""
-        row["detail_url"] = "/sql/detail/%s/" % item.workflow_id
+        row["detail_url"] = workflow_detail_url(item.workflow_id)
     else:
         row["masked"] = True
         row["detail_url"] = ""
