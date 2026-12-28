@@ -87,10 +87,6 @@
         {% if demand_is_link %}
         <a href="{{ batch.demand_url }}" target="_blank" rel="noopener">需求 / 上线单</a>
         {% else %}
-        {# CUSTOM-MODIFIED: 2026-12-28 @ mavis
-           关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(a)
-           这个字段允许填任意文本（需求单号、说明文字）⇒ 不是 http/https 就别渲染成链接，
-           否则浏览器会按相对路径拼成 /release_batch/detail/<id>/<原文> ⇒ 点一下 404 #}
         <span class="rb-muted">需求 / 上线单：{{ batch.demand_url }}</span>
         {% endif %}
         {% endif %}

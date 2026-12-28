@@ -104,16 +104,8 @@ def can_view_workflow(user, workflow_id):
 def workflow_detail_url(workflow_id):
     """工单详情页 URL（看板「去执行」按钮用）。
 
-    ## CUSTOM-MODIFIED: 2026-12-28 修链接 404 @ mavis
-    ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(b)
-
-    **不要凭"应用名 + 视图名"拼路径**：平台把 sql app 的路由挂在**根路径**
-    （``archery/urls.py``: ``path("", include(("sql.urls", "sql"), namespace="sql"))``），
-    工单详情页的真实路径是 ``/detail/<工单号>/``，**没有** ``/sql/`` 前缀。
-    原来这里写死 ``/sql/detail/<id>/`` ⇒ 看板「去执行」一点就 404。
-
-    :param workflow_id: 工单 id
-    :return: 工单详情页路径
+    用 reverse 取真值 —— 平台把 sql app 的路由挂在根路径，写死 "/sql/detail/" 会 404
+    （changelog: 2026-12-28_workflow-exec-order-link-404.md）
     """
     try:
         from django.urls import reverse
@@ -126,17 +118,8 @@ def workflow_detail_url(workflow_id):
 def is_http_url(value):
     """这个值该不该按「链接」渲染？
 
-    ## CUSTOM-MODIFIED: 2026-12-28 修链接 404 @ mavis
-    ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(a)
-
-    需求 / 上线单链接这个字段允许填**任意文本**（需求单号、说明文字……）。
-    渲染层若不甄别就无条件塞进 ``href``，填了非 URL 会变成**相对链接** ⇒
-    点一下就 404；``javascript:`` 之类的值还会被原样放进 href。
-
-    ⇒ 只有 ``http://`` / ``https://`` 开头才算链接，其余按纯文本显示。
-
-    :param value: 原始文本
-    :return: True / False
+    只有 http/https 开头才算链接，其余按纯文本显示
+    （changelog: 2026-12-28_workflow-exec-order-link-404.md）
     """
     v = (value or "").strip().lower()
     return v.startswith("http://") or v.startswith("https://")

@@ -119,9 +119,7 @@ def list_view(request):
                 "id": batch.id,
                 "name": batch.name,
                 "demand_url": batch.demand_url,
-                # CUSTOM-MODIFIED: 2026-12-28 @ mavis
-                # 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(a)
-                # 需求链接字段允许填任意文本 ⇒ 只有 http/https 才当链接渲染
+                # 只有 http/https 才当链接渲染（changelog: 2026-12-28_workflow-exec-order-link-404.md）
                 "demand_is_link": board_service.is_http_url(batch.demand_url),
                 "policy": batch.policy,
                 "policy_text": batch.get_policy_display(),
@@ -193,9 +191,7 @@ def detail_view(request, batch_id):
             "can_change": can_change,
             "bypass_count": bypass_count,
             "has_cycle": bool(cycle),
-            # CUSTOM-MODIFIED: 2026-12-28 @ mavis
-            # 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-link-404.md §2(a)
-            # 需求链接字段允许填任意文本 ⇒ 只有 http/https 才当链接渲染
+            # 只有 http/https 才当链接渲染（changelog: 2026-12-28_workflow-exec-order-link-404.md）
             "demand_is_link": board_service.is_http_url(batch.demand_url),
             "flash_msg": (request.GET.get("msg") or "").strip(),
             "flash_err": (request.GET.get("err") or "").strip(),
