@@ -1910,6 +1910,13 @@ def config(request):
         sys_config["default_query_template"] = (
             "你是一个熟悉 {{db_type}} 的工程师, 我会给你一些基本信息和要求, 你会生成一个查询语句给我使用, 不要返回任何注释和序号, 仅返回查询语句：{{table_schema}} \n {{user_input}}"
         )
+    ## CUSTOM-MODIFIED: 2026-12-28 上线批次顺序通知开关默认开 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.6
+    ## 配置项不存在 ⇒ 视为"开"（设计稿 §5.4 要求默认开）。
+    ## 之所以注入成显式的 "true" 而不是留空：配置页的开关按 value === 'true' 判显隐，
+    ## 留空会被渲染成"关"，管理员一保存就把通知关了。
+    if "release_batch_notify_enabled" not in sys_config:
+        sys_config["release_batch_notify_enabled"] = "true"
 
     context = {
         "group_list": group_list,

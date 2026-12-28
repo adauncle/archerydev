@@ -1,26 +1,37 @@
 # -*- coding: utf-8 -*-
-"""上线批次 —— 只读看板 + 新建批次（Phase 1）。
+"""上线批次 —— 只读看板 + 写操作（Phase 1 只读 / Phase 2 写操作）。
 
 ## CUSTOM-MODIFIED: 2026-12-25 新增 @ mavis
+## CUSTOM-MODIFIED: 2026-12-28 补 Phase 2 写端点 @ mavis
 ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §6（页面设计）/ §7（权限）
-## 关联规划: docs/designs/2026-12-18_workflow-exec-order-dev-plan.md §3（Phase 1 交付物 1.6 / 1.9）
+## 关联规划: docs/designs/2026-12-18_workflow-exec-order-dev-plan.md §3（Phase 1）/ §4（Phase 2）
 ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
+## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md
 
-## 本阶段的页面只有三个
+## 页面
 
-    GET  /release_batch/list/                批次列表（只读）
-    GET  /release_batch/detail/<batch_id>/    批次看板（只读）
-    POST /release_batch/create/              新建批次（Phase 1 的唯一写操作）
+    GET  /release_batch/list/                  批次列表（只读）
+    GET  /release_batch/detail/<batch_id>/      批次看板
+    POST /release_batch/create/                新建批次
+    POST /release_batch/<batch_id>/member/add/     加入工单
+    POST /release_batch/<batch_id>/member/remove/  移除工单
+    POST /release_batch/<batch_id>/reorder/        调整顺序
+    POST /release_batch/<batch_id>/bypass/         插队豁免 / 撤销插队
+    POST /release_batch/<batch_id>/abort/          中止批次
+    POST /release_batch/<batch_id>/policy/         变更卡点强度
 
 **看板不直接执行工单**：行内的「去执行」跳工单详情页，复用平台既有的执行入口
-（详情页会显示卡点提示）。加成员 / 调序 / 插队 / 中止属写操作，落在 Phase 2。
+（详情页会显示卡点提示）。
 
 ## 权限
 
 - 列表页 / 看板页：``sql.view_releasebatch``
 - 新建批次：``sql.add_releasebatch``
+- 其余写操作：``sql.change_releasebatch``
 - 可见范围与跨组打码：见 :mod:`sql.extensions.release_batch.services.board`
 """
+
+from urllib.parse import quote
 
 from django.contrib.auth.decorators import permission_required
 from django.http import HttpResponseRedirect
@@ -32,6 +43,8 @@ from sql.utils.resource_group import user_groups
 
 from .models import POLICY_CHOICES, POLICY_STRICT, ReleaseBatch, ReleaseBatchLog
 from .services import board as board_service
+from .services import notify as notify_service
+from .services import reorder as reorder_service
 from .services.gate import board_url
 
 #: 批次状态筛选项（派生状态）
@@ -48,6 +61,42 @@ STATUS_FILTERS = (
 def _operator_display(user):
     """操作人显示名（平台 User 模型有 display 属性，取不到就退回用户名）。"""
     return getattr(user, "display", "") or user.username
+
+
+def _operator_fields(user):
+    """(username, display) 二元组。"""
+    return (
+        getattr(user, "username", "") or "",
+        _operator_display(user) if user else "",
+    )
+
+
+def _get_batch(request, batch_id):
+    """按可见范围取批次（看不见就是 404，不泄露"存在但无权"）。"""
+    return get_object_or_404(
+        board_service.visible_batches(request.user), pk=batch_id
+    )
+
+
+def _redirect_msg(batch_id, message):
+    """回看板并带一条成功提示。"""
+    url = board_url(batch_id)
+    if message:
+        url = "%s?msg=%s" % (url, quote(message))
+    return HttpResponseRedirect(url)
+
+
+def _redirect_err(batch_id, message):
+    """回看板并带一条错误提示（业务错误不跳 error.html —— 留在看板上下文里更好用）。"""
+    url = board_url(batch_id)
+    if message:
+        url = "%s?err=%s" % (url, quote(message))
+    return HttpResponseRedirect(url)
+
+
+# ==============================================================================
+# 只读页面
+# ==============================================================================
 
 
 @permission_required("sql.view_releasebatch", raise_exception=True)
@@ -108,15 +157,19 @@ def list_view(request):
 
 @permission_required("sql.view_releasebatch", raise_exception=True)
 def detail_view(request, batch_id):
-    """批次看板（只读）。"""
-    batch = get_object_or_404(
-        board_service.visible_batches(request.user), pk=batch_id
-    )
+    """批次看板。"""
+    batch = _get_batch(request, batch_id)
     derived = batch.derive_status()
     counts = batch.item_status_counts()
     next_item = batch.next_item()
     rows = board_service.batch_rows(batch, request.user)
     logs = batch.logs.all()[:50]
+    members = list(
+        batch.items.select_related("workflow").order_by("seq", "id")
+    )
+    cycle = board_service.detect_cycle(members)
+    bypass_count = len([r for r in rows if r["bypass"]])
+    can_change = request.user.has_perm("sql.change_releasebatch")
     return render(
         request,
         "release_batch/detail.html",
@@ -127,12 +180,17 @@ def detail_view(request, batch_id):
             "status": derived,
             "status_text": board_service.batch_status_text(derived),
             "policy_text": batch.get_policy_display(),
+            "policy_choices": POLICY_CHOICES,
             "finished": counts["finished"],
             "total": counts["total"],
             "progress": "%s/%s" % (counts["finished"], counts["total"]),
             "next_workflow_id": next_item.workflow_id if next_item else None,
             "next_seq": next_item.seq if next_item else None,
-            "can_change": request.user.has_perm("sql.change_releasebatch"),
+            "can_change": can_change,
+            "bypass_count": bypass_count,
+            "has_cycle": bool(cycle),
+            "flash_msg": (request.GET.get("msg") or "").strip(),
+            "flash_err": (request.GET.get("err") or "").strip(),
         },
     )
 
@@ -140,7 +198,7 @@ def detail_view(request, batch_id):
 @permission_required("sql.add_releasebatch", raise_exception=True)
 @require_POST
 def create_batch(request):
-    """新建上线批次（Phase 1 的唯一写操作）。
+    """新建上线批次。
 
     字段：名称 / 需求链接 / 主组 / 卡点强度 / 备注。
     """
@@ -174,6 +232,172 @@ def create_batch(request):
         operator_display=_operator_display(request.user),
     )
     return HttpResponseRedirect(reverse("release_batch:detail", args=(batch.id,)))
+
+
+# ==============================================================================
+# Phase 2 写操作
+# ==============================================================================
+
+
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def add_member(request, batch_id):
+    """把工单加入批次（追加到队尾）。
+
+    设计稿 §5.5：**候选范围 = 自己有权限查看的工单** —— 加成员不能成为跨组偷看的旁路。
+    """
+    _get_batch(request, batch_id)
+    raw_workflow_id = (request.POST.get("workflow_id") or "").strip()
+    note = (request.POST.get("note") or "").strip()
+    if not raw_workflow_id.isdigit() or int(raw_workflow_id) <= 0:
+        return _redirect_err(batch_id, "工单号必须是正整数。")
+    workflow_id = int(raw_workflow_id)
+
+    if not board_service.can_view_workflow(request.user, workflow_id):
+        return _redirect_err(
+            batch_id, "无权查看 wf#%s，不能把它加入批次。" % workflow_id
+        )
+
+    operator, display = _operator_fields(request.user)
+    try:
+        result = reorder_service.add_member(
+            batch_id, workflow_id, operator, display, note
+        )
+    except reorder_service.BatchOperationError as exc:
+        return _redirect_err(batch_id, str(exc))
+    return _redirect_msg(
+        batch_id, "已把 wf#%s 加入批次（顺序 %s）。" % (workflow_id, result["seq"])
+    )
+
+
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def remove_member(request, batch_id):
+    """把工单移出批次（不删工单本身），并整段重排。"""
+    _get_batch(request, batch_id)
+    raw_item_id = (request.POST.get("item_id") or "").strip()
+    reason = (request.POST.get("reason") or "").strip()
+    if not raw_item_id.isdigit() or int(raw_item_id) <= 0:
+        return _redirect_err(batch_id, "成员记录 ID 必须是正整数。")
+
+    operator, display = _operator_fields(request.user)
+    try:
+        result = reorder_service.remove_member(
+            batch_id, int(raw_item_id), operator, display, reason
+        )
+    except reorder_service.BatchOperationError as exc:
+        return _redirect_err(batch_id, str(exc))
+    return _redirect_msg(
+        batch_id, "已把 wf#%s 移出批次，剩余成员顺序已重排。" % result["workflow_id"]
+    )
+
+
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def reorder(request, batch_id):
+    """调整顺序 —— 统一走 ``reorder(batch, item, target_seq)``。"""
+    batch = _get_batch(request, batch_id)
+    raw_item_id = (request.POST.get("item_id") or "").strip()
+    reason = (request.POST.get("reason") or "").strip()
+    # 目标顺序号有两个来源：调序按钮自带 value（target_seq），
+    # 或行内输入框（target_seq_input）。按钮优先，没有按钮才用输入框。
+    raw_target = (request.POST.get("target_seq") or "").strip()
+    if not raw_target:
+        raw_target = (request.POST.get("target_seq_input") or "").strip()
+    if not raw_item_id.isdigit() or int(raw_item_id) <= 0:
+        return _redirect_err(batch_id, "成员记录 ID 必须是正整数。")
+    if not raw_target.isdigit() or int(raw_target) <= 0:
+        return _redirect_err(batch_id, "目标顺序号必须是正整数。")
+
+    operator, display = _operator_fields(request.user)
+    try:
+        result = reorder_service.reorder(
+            batch_id, int(raw_item_id), int(raw_target), operator, display, reason
+        )
+    except reorder_service.BatchOperationError as exc:
+        return _redirect_err(batch_id, str(exc))
+
+    if not result.get("changed"):
+        return _redirect_msg(batch_id, "顺序未发生变化。")
+    item = result["item"]
+    # 通知：顺序被调整（设计稿 §5.4）
+    notify_service.notify_reordered(
+        batch,
+        item,
+        result["before_seq"],
+        result["after_seq"],
+        reason,
+        operator,
+        display,
+    )
+    return _redirect_msg(
+        batch_id,
+        "已把 wf#%s 从第 %s 位移到第 %s 位。"
+        % (item.workflow_id, result["before_seq"], result["after_seq"]),
+    )
+
+
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def bypass(request, batch_id):
+    """插队豁免 / 撤销插队（``action=bypass`` / ``action=unbypass``）。"""
+    _get_batch(request, batch_id)
+    raw_item_id = (request.POST.get("item_id") or "").strip()
+    reason = (request.POST.get("reason") or "").strip()
+    action = (request.POST.get("action") or "bypass").strip()
+    if not raw_item_id.isdigit() or int(raw_item_id) <= 0:
+        return _redirect_err(batch_id, "成员记录 ID 必须是正整数。")
+
+    operator, display = _operator_fields(request.user)
+    enabled = action != "unbypass"
+    try:
+        result = reorder_service.set_bypass(
+            batch_id, int(raw_item_id), enabled, reason, operator, display
+        )
+    except reorder_service.BatchOperationError as exc:
+        return _redirect_err(batch_id, str(exc))
+    item = result["item"]
+    if enabled:
+        return _redirect_msg(
+            batch_id, "已给 wf#%s 开插队豁免（原因：%s）。" % (item.workflow_id, reason)
+        )
+    return _redirect_msg(batch_id, "已撤销 wf#%s 的插队豁免。" % item.workflow_id)
+
+
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def abort(request, batch_id):
+    """中止批次 —— 顺序约束立即解除（否则该批次会永久卡死）。"""
+    _get_batch(request, batch_id)
+    reason = (request.POST.get("reason") or "").strip()
+    operator, display = _operator_fields(request.user)
+    try:
+        reorder_service.abort_batch(batch_id, reason, operator, display)
+    except reorder_service.BatchOperationError as exc:
+        return _redirect_err(batch_id, str(exc))
+    return _redirect_msg(batch_id, "批次已中止，顺序约束已解除。")
+
+
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def policy(request, batch_id):
+    """变更批次卡点强度（strict / permissive / warn）。"""
+    _get_batch(request, batch_id)
+    new_policy = (request.POST.get("policy") or "").strip()
+    operator, display = _operator_fields(request.user)
+    try:
+        result = reorder_service.change_policy(
+            batch_id, new_policy, operator, display
+        )
+    except reorder_service.BatchOperationError as exc:
+        return _redirect_err(batch_id, str(exc))
+    if not result.get("changed"):
+        return _redirect_msg(batch_id, "卡点强度未发生变化。")
+    return _redirect_msg(
+        batch_id,
+        "卡点强度已从 %s 改为 %s。"
+        % (result["before"], result["after"]),
+    )
 
 
 def _group_choices(user):

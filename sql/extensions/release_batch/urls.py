@@ -14,11 +14,15 @@
 
 最终 URL：
 
-    GET  /release_batch/list/                批次列表（只读）
-    GET  /release_batch/detail/<batch_id>/    批次看板（只读）
-    POST /release_batch/create/              新建批次
-
-Phase 2 会再加：加成员 / 移除成员 / 调序 / 插队 / 中止批次。
+    GET  /release_batch/list/                    批次列表（只读）
+    GET  /release_batch/detail/<batch_id>/        批次看板
+    POST /release_batch/create/                  新建批次
+    POST /release_batch/<batch_id>/member/add/   加入工单
+    POST /release_batch/<batch_id>/member/remove/ 移除工单
+    POST /release_batch/<batch_id>/reorder/      调整顺序
+    POST /release_batch/<batch_id>/bypass/       插队豁免 / 撤销插队
+    POST /release_batch/<batch_id>/abort/        中止批次
+    POST /release_batch/<batch_id>/policy/       变更卡点强度
 """
 
 from django.urls import path
@@ -31,4 +35,16 @@ urlpatterns = [
     path("list/", views.list_view, name="list"),
     path("detail/<int:batch_id>/", views.detail_view, name="detail"),
     path("create/", views.create_batch, name="create"),
+    ## CUSTOM-MODIFIED: 2026-12-28 Phase 2 写端点 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §2.3
+    path("<int:batch_id>/member/add/", views.add_member, name="member_add"),
+    path(
+        "<int:batch_id>/member/remove/",
+        views.remove_member,
+        name="member_remove",
+    ),
+    path("<int:batch_id>/reorder/", views.reorder, name="reorder"),
+    path("<int:batch_id>/bypass/", views.bypass, name="bypass"),
+    path("<int:batch_id>/abort/", views.abort, name="abort"),
+    path("<int:batch_id>/policy/", views.policy, name="policy"),
 ]

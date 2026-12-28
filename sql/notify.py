@@ -42,6 +42,43 @@ class EventType(Enum):
     EXECUTE = "execute"
     AUDIT = "audit"
     M2SQL = "m2sql"
+    ## CUSTOM-MODIFIED: 2026-12-28 上线批次事件（Phase 2） @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+    RELEASE_BATCH = "release_batch"
+
+
+## CUSTOM-MODIFIED: 2026-12-28 上线批次事件载荷 @ mavis
+## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+@dataclass
+class ReleaseBatchEvent:
+    """上线批次事件（通知载荷）。
+
+    批次事件**没有工单审批流**，所以没有 ``WorkflowAudit``；
+    群机器人通道只需要 ``group_id``，个人通道需要收件人 —— 这些字段都放在这里。
+    """
+
+    event: str = ""
+    title: str = ""
+    content: str = ""
+    group_id: int = 0
+    batch_id: int = 0
+    batch_name: str = ""
+    workflow_id: int = 0
+    operator: str = ""
+    operator_display: str = ""
+    recipients: List[Users] = field(default_factory=list)
+    cc_recipients: List[Users] = field(default_factory=list)
+
+
+## CUSTOM-MODIFIED: 2026-12-28 上线批次事件的 audit 占位 @ mavis
+## 既有 webhook 类通道发送时读 ``self.audit.group_id``；批次事件没有审批流，
+## 用这个占位顶上（只提供渠道真正用到的字段），从而**不改任何既有通道的发送逻辑**。
+@dataclass
+class _ReleaseBatchAuditShim:
+    group_id: int = 0
+    current_audit: str = ""
+    create_user: str = ""
+
 
 
 @dataclass
@@ -64,14 +101,28 @@ class Notifier:
     event_type: EventType = EventType.AUDIT
     audit: WorkflowAudit = None
     audit_detail: WorkflowAuditDetail = None
+    ## CUSTOM-MODIFIED: 2026-12-28 上线批次事件载荷 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+    release_batch_event: ReleaseBatchEvent = None
 
     def __post_init__(self):
-        if not self.audit and not self.workflow:
-            raise ValueError("需要提供 WorkflowAudit 或 workflow")
-        if not self.workflow:
-            self.workflow = self.audit.get_workflow()
-        if not self.audit and not isinstance(self.workflow, My2SqlResult):
-            self.audit = self.workflow.get_audit()
+        ## CUSTOM-MODIFIED: 2026-12-28 支持上线批次事件 @ mavis
+        ## 批次事件没有 workflow / audit ⇒ 走单独分支：workflow 指向事件载荷，
+        ## audit 用一个只带 group_id 的占位顶上（既有通道只读这一个字段）。
+        if self.release_batch_event is not None:
+            self.workflow = self.release_batch_event
+            if not self.audit:
+                self.audit = _ReleaseBatchAuditShim(
+                    group_id=self.release_batch_event.group_id,
+                    create_user=self.release_batch_event.operator,
+                )
+        else:
+            if not self.audit and not self.workflow:
+                raise ValueError("需要提供 WorkflowAudit 或 workflow")
+            if not self.workflow:
+                self.workflow = self.audit.get_workflow()
+            if not self.audit and not isinstance(self.workflow, My2SqlResult):
+                self.audit = self.workflow.get_audit()
         # 防止 get_auditor 显式的传了个 None
         if not self.sys_config:
             self.sys_config = SysConfig()
@@ -103,6 +154,20 @@ class GenericWebhookNotifier(Notifier):
 
     def render(self):
         self.request_data = {}
+        ## CUSTOM-MODIFIED: 2026-12-28 上线批次事件走同一个 webhook 通道 @ mavis
+        ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+        if isinstance(self.workflow, ReleaseBatchEvent):
+            self.request_data["release_batch"] = {
+                "event": self.workflow.event,
+                "batch_id": self.workflow.batch_id,
+                "batch_name": self.workflow.batch_name,
+                "workflow_id": self.workflow.workflow_id,
+                "title": self.workflow.title,
+                "content": self.workflow.content,
+                "group_id": self.workflow.group_id,
+                "operator": self.workflow.operator_display or self.workflow.operator,
+            }
+            return
         if isinstance(self.workflow, SqlWorkflow):
             workflow_content = SqlWorkflowContent.objects.get(workflow=self.workflow)
             self.request_data["workflow_content"] = WorkflowContentSerializer(
@@ -360,6 +425,20 @@ class LegacyRender(Notifier):
             )
         ]
 
+    ## CUSTOM-MODIFIED: 2026-12-28 上线批次事件渲染 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+    def render_release_batch(self):
+        """上线批次事件 —— 标题 / 正文 / 收件人都在事件载荷里，直接拼成消息。"""
+        event = self.release_batch_event
+        self.messages = [
+            LegacyMessage(
+                msg_title=event.title,
+                msg_content=event.content,
+                msg_to=list(event.recipients),
+                msg_cc=list(event.cc_recipients),
+            )
+        ]
+
     def render(self):
         """渲染消息, 存储到 self.messages"""
         if self.event_type == EventType.EXECUTE:
@@ -368,16 +447,25 @@ class LegacyRender(Notifier):
             self.render_audit()
         if self.event_type == EventType.M2SQL:
             self.render_m2sql()
+        ## CUSTOM-MODIFIED: 2026-12-28 上线批次事件 @ mavis
+        if self.event_type == EventType.RELEASE_BATCH:
+            self.render_release_batch()
 
 
 class DingdingWebhookNotifier(LegacyRender):
     name = "dingding_webhook"
     sys_config_key: str = "ding"
 
+    ## CUSTOM-MODIFIED: 2026-12-28 取资源组改为容错写法 @ mavis
+    ## 上线批次事件的 group_id 可能为 0 或指向已删除的资源组 —— 此时直接跳过发送，
+    ## 而不是抛 DoesNotExist 让 auto_notify 记一条错误日志。
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
     def send(self):
-        dingding_webhook = ResourceGroup.objects.get(
-            group_id=self.audit.group_id
-        ).ding_webhook
+        group_id = getattr(self.audit, "group_id", 0) or 0
+        if not group_id:
+            return
+        resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
+        dingding_webhook = resource_group.ding_webhook if resource_group else ""
         if not dingding_webhook:
             return
         msg_sender = MsgSender()
@@ -481,10 +569,14 @@ class FeishuWebhookNotifier(LegacyRender):
     name = "feishu_webhook"
     sys_config_key: str = "feishu_webhook"
 
+    ## CUSTOM-MODIFIED: 2026-12-28 取资源组改为容错写法 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
     def send(self):
-        feishu_webhook = ResourceGroup.objects.get(
-            group_id=self.audit.group_id
-        ).feishu_webhook
+        group_id = getattr(self.audit, "group_id", 0) or 0
+        if not group_id:
+            return
+        resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
+        feishu_webhook = resource_group.feishu_webhook if resource_group else ""
         if not feishu_webhook:
             return
         msg_sender = MsgSender()
@@ -516,10 +608,14 @@ class QywxWebhookNotifier(LegacyRender):
     name = "qywx_webhook"
     sys_config_key: str = "qywx_webhook"
 
+    ## CUSTOM-MODIFIED: 2026-12-28 取资源组改为容错写法 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
     def send(self):
-        qywx_webhook = ResourceGroup.objects.get(
-            group_id=self.audit.group_id
-        ).qywx_webhook
+        group_id = getattr(self.audit, "group_id", 0) or 0
+        if not group_id:
+            return
+        resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
+        qywx_webhook = resource_group.qywx_webhook if resource_group else ""
         if not qywx_webhook:
             return
         msg_sender = MsgSender()
@@ -565,6 +661,9 @@ def auto_notify(
     audit: WorkflowAudit = None,
     audit_detail: WorkflowAuditDetail = None,
     event_type: EventType = EventType.AUDIT,
+    ## CUSTOM-MODIFIED: 2026-12-28 上线批次事件载荷 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+    release_batch_event: ReleaseBatchEvent = None,
 ):
     """
     加载所有的 notifier, 调用 notifier 的 render 和 send 方法
@@ -585,6 +684,7 @@ def auto_notify(
                 audit_detail=audit_detail,
                 event_type=event_type,
                 sys_config=sys_config,
+                release_batch_event=release_batch_event,
             )
             notifier.run()
         except Exception as e:  # NOQA 捕获一些错误, 让其他的 notifier 可以正常运行
@@ -634,3 +734,45 @@ def notify_for_my2sql(task):
     # 发送
     sys_config = SysConfig()
     auto_notify(workflow=result, sys_config=sys_config, event_type=EventType.M2SQL)
+
+
+## CUSTOM-MODIFIED: 2026-12-28 上线批次通知开关 + 发送入口 @ mavis
+## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §5.4
+## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.6
+
+#: 上线批次通知开关的配置项（独立项，不塞进 notify_phase_control —— 理由见 changelog §3.6）
+RELEASE_BATCH_NOTIFY_CONFIG_KEY = "release_batch_notify_enabled"
+
+
+def release_batch_notify_enabled(sys_config: SysConfig = None):
+    """上线批次通知开关 —— **默认开**。
+
+    配置项未设置（不存在 / 空串）⇒ 视为开。
+    配置项为 ``false`` ⇒ 关。
+    """
+    if not sys_config:
+        sys_config = SysConfig()
+    value = sys_config.get(RELEASE_BATCH_NOTIFY_CONFIG_KEY, True)
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "no", "off")
+    return bool(value)
+
+
+def notify_for_release_batch(event: ReleaseBatchEvent, sys_config: SysConfig = None):
+    """上线批次事件通知 —— **复用既有通道，不新建通道**。
+
+    顺序被调整 / 工单被卡 / 定时到点被卡 三类事件都走这里。
+    开关关闭时直接返回（静默）。
+    """
+    if event is None:
+        return
+    if not sys_config:
+        sys_config = SysConfig()
+    if not release_batch_notify_enabled(sys_config):
+        return
+    auto_notify(
+        workflow=None,
+        release_batch_event=event,
+        sys_config=sys_config,
+        event_type=EventType.RELEASE_BATCH,
+    )

@@ -370,6 +370,20 @@ def execute(request):
     else:
         gate_result = check_gate(SqlWorkflow.objects.get(id=workflow_id))
     if gate_result is not None and gate_result.is_block:
+        ## CUSTOM-MODIFIED: 上线批次被卡通知（Phase 2） @ 2026-12-28 @ mavis
+        ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §5.4
+        ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+        ## 通知失败**绝不影响**拦截本身 —— try/except 兜底，只记日志。
+        try:
+            from sql.extensions.release_batch.services.notify import notify_blocked
+
+            notify_blocked(gate_result, timing=False)
+        except Exception:
+            logger.error(
+                "上线批次被卡通知发送失败 workflow_id=%s",
+                workflow_id,
+                exc_info=True,
+            )
         context = {"errMsg": gate_result.reason}
         return render(request, "error.html", context)
 

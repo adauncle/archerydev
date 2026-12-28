@@ -32,6 +32,9 @@ WORKFLOW_STATUS_TIMINGTASK = "workflow_timingtask"
 WORKFLOW_STATUS_FINISH = "workflow_finish"
 WORKFLOW_STATUS_EXCEPTION = "workflow_exception"
 WORKFLOW_STATUS_ABORT = "workflow_abort"
+## CUSTOM-MODIFIED: 2026-12-28 补两个状态常量（Phase 2 的"可重排"判定要用） @ mavis
+WORKFLOW_STATUS_REVIEW_PASS = "workflow_review_pass"
+WORKFLOW_STATUS_MANREVIEWING = "workflow_manreviewing"
 
 #: 卡点强度（批次级可配，默认 strict）
 POLICY_STRICT = "strict"
@@ -216,14 +219,33 @@ class ReleaseBatchItem(models.Model):
         return bool(self.workflow_id) and self.workflow.status == WORKFLOW_STATUS_FINISH
 
     def is_locked(self):
-        """顺序是否已锁定（不变式 3）—— 已 executing / finish / exception 的成员不可再改顺序。"""
+        """执行锁定（不变式 3）—— 已 executing / finish / exception 的成员不可再改顺序。
+
+        ## CUSTOM-MODIFIED: 2026-12-28 补 abort @ mavis
+        ## 已终止的工单同样不该被拖动顺序（它的位置是别人等待的依据）。
+        """
         if not self.workflow_id:
             return False
         return self.workflow.status in (
             WORKFLOW_STATUS_EXECUTING,
             WORKFLOW_STATUS_FINISH,
             WORKFLOW_STATUS_EXCEPTION,
+            WORKFLOW_STATUS_ABORT,
         )
+
+    def is_seq_locked(self):
+        """顺序锁定 —— 已经开始（含排队 / 定时 / 已终止）的成员顺序只读。
+
+        ## CUSTOM-MODIFIED: 2026-12-28 新增 @ mavis
+        ## 与 :meth:`is_locked` 区分：
+        ##   ``is_locked``       = 执行锁定 ⇒ 决定是否隐藏「去执行」按钮；
+        ##   ``is_seq_locked``   = 顺序锁定 ⇒ 决定是否显示调序按钮。
+        ## 排队中 / 定时执行中的工单还没执行完，仍可「去执行」（排队重试），
+        ## 但它们的顺序已经不能动了 —— 两者不能混成一个判定。
+        """
+        from .services.reorder import is_movable
+
+        return not is_movable(self)
 
     def predecessors(self):
         """同批次内 ``seq`` 更小的成员（不变式 5：卡点只看这些）。

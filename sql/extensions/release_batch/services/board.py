@@ -18,7 +18,21 @@
 """
 
 from ..models import ReleaseBatch, ReleaseBatchItem
-from .gate import board_url, check_gate
+from .gate import board_url, check_gate, detect_cycle
+from .reorder import is_movable, movable_bounds
+
+__all__ = [
+    "STATUS_TEXT",
+    "BATCH_STATUS_TEXT",
+    "status_text",
+    "batch_status_text",
+    "visible_batches",
+    "can_view_workflow",
+    "member_view",
+    "batch_rows",
+    "build_workflow_context",
+    "detect_cycle",
+]
 
 #: 工单状态的中文说法
 STATUS_TEXT = {
@@ -125,11 +139,32 @@ def member_view(item, user):
 
 
 def batch_rows(batch, user):
-    """批次看板的成员行（按 seq 排序）。"""
-    items = batch.items.select_related("workflow", "workflow__instance").order_by(
-        "seq", "id"
+    """批次看板的成员行（按 seq 排序）。
+
+    ## CUSTOM-MODIFIED: 2026-12-28 标注可重排区间 @ mavis
+    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.3
+    每行带出 ``movable``（能不能调序）、``min_seq`` / ``max_seq``（可调区间的上下界）、
+    ``can_up`` / ``can_down``（上移 / 下移按钮是否可用）—— 模板据此渲染调序控件。
+    """
+    items = list(
+        batch.items.select_related("workflow", "workflow__instance").order_by(
+            "seq", "id"
+        )
     )
-    return [member_view(i, user) for i in items]
+    bounds = movable_bounds(items)
+    rows = []
+    for item in items:
+        row = member_view(item, user)
+        bound = bounds.get(item.id)
+        movable = bool(bound) and is_movable(item)
+        row["movable"] = movable
+        row["min_seq"] = bound[0] if bound else item.seq
+        row["max_seq"] = bound[1] if bound else item.seq
+        row["can_up"] = bool(movable and item.seq > row["min_seq"])
+        row["can_down"] = bool(movable and item.seq < row["max_seq"])
+        row["seq_locked"] = not movable
+        rows.append(row)
+    return rows
 
 
 def build_workflow_context(workflow):

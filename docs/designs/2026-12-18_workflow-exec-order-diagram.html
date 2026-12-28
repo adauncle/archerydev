@@ -70,8 +70,8 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 1 已落地</b>（strict 卡点 + 只读看板 + 新建批次 + 详情页区块）；调序 / 插队 / 通知在 Phase 2　·
-    本图最后更新：2026-12-25
+    状态：<b>Phase 1 + Phase 2 已落地</b>（strict 卡点 + 只读看板 + <b>加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知</b>）；工单列表页两列在 Phase 3　·
+    本图最后更新：2026-12-28
   </p>
 </header>
 
@@ -89,7 +89,7 @@
   <text class="bndr" x="682" y="26" text-anchor="end">① 页面层 · 批次上下文入口</text>
   <rect class="box" x="22" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="100" y="50">批次列表页 · 看板</text>
-  <text class="t2" x="100" y="65">只读看板 + 新建批次</text>
+  <text class="t2" x="100" y="65">加成员 / 调序 / 插队（Phase 2）</text>
   <rect class="box" x="190" y="36" width="156" height="40" rx="8"></rect>
   <text class="t1" x="268" y="50">工单详情页</text>
   <text class="t2" x="268" y="65">上线批次区块 · 卡点提示</text>
@@ -113,19 +113,19 @@
   <text class="t2" x="576" y="171">执行 + 状态回写</text>
 
   <rect class="band" x="8" y="220" width="688" height="72" rx="10"></rect>
-  <text class="bndr" x="682" y="238" text-anchor="end">③ 上线批次服务（新增 app sql/extensions/release_batch/；Phase 1 已落地 gate + 只读看板）</text>
+  <text class="bndr" x="682" y="238" text-anchor="end">③ 上线批次服务（新增 app sql/extensions/release_batch/；Phase 1 + Phase 2 已落地）</text>
   <rect class="focal" x="22" y="248" width="156" height="40" rx="8"></rect>
   <text class="t1" x="100" y="262">services/gate.py</text>
-  <text class="t2" x="100" y="277">check_gate() 卡点（Phase 1）</text>
+  <text class="t2" x="100" y="277">check_gate() 卡点</text>
   <rect class="box" x="190" y="248" width="156" height="40" rx="8"></rect>
   <text class="t1" x="268" y="262">services/reorder.py</text>
-  <text class="t2" x="268" y="277">整段重排 + 留痕（Phase 2）</text>
+  <text class="t2" x="268" y="277">加成员 / 整段重排 / 插队</text>
   <rect class="box" x="358" y="248" width="156" height="40" rx="8"></rect>
   <text class="t1" x="436" y="262">views.py</text>
-  <text class="t2" x="436" y="277">只读看板 + 新建（Phase 1）</text>
+  <text class="t2" x="436" y="277">看板 + 6 个写端点</text>
   <rect class="box" x="526" y="248" width="156" height="40" rx="8"></rect>
-  <text class="t1" x="604" y="262">notify（通知）</text>
-  <text class="t2" x="604" y="277">复用既有通道（Phase 2）</text>
+  <text class="t1" x="604" y="262">services/notify.py</text>
+  <text class="t2" x="604" y="277">收件人 + 文案（Phase 2）</text>
 
   <rect class="band" x="8" y="324" width="688" height="72" rx="10"></rect>
   <text class="bndr" x="682" y="342" text-anchor="end">④ 数据层（release_batch 三张表 Phase 0 已落地 + 上游表不动）</text>
@@ -244,14 +244,154 @@
 </svg>
 </div>
 
-<h2>三、图与代码的对应关系</h2>
+<h2>三、写操作与并发控制（Phase 2）</h2>
+<p class="hint">调序是"读全部 → 改全部 → 写全部"，两个事务并发会写乱顺序甚至写出重复 seq ⇒ 单事务 + 先锁批次行；目标位置只能落在目标成员所在的<b>连续可重排段</b>内 ⇒ 已开始的成员不会被挤动</p>
+<div class="panel">
+<svg viewBox="0 0 720 520" role="img" aria-label="上线批次写操作（调序）与并发控制流程图">
+  <defs>
+    <marker id="rbArrow3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink3)"></path>
+    </marker>
+  </defs>
+
+  <rect class="box" x="190" y="8" width="340" height="38" rx="8"></rect>
+  <text class="t1" x="360" y="22">看板点调序控件</text>
+  <text class="t2" x="360" y="37">上移 / 下移 / 置顶 / 置底 / 移到第 N 位</text>
+  <path class="ln" d="M360 46 V56" marker-end="url(#rbArrow3)"></path>
+
+  <rect class="box" x="190" y="58" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="74">POST /release_batch/&lt;id&gt;/reorder/</text>
+  <text class="t2" x="360" y="90">权限 sql.change_releasebatch</text>
+  <path class="ln" d="M360 100 V110" marker-end="url(#rbArrow3)"></path>
+
+  <rect class="focal" x="190" y="112" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="128">事务开始：锁批次行</text>
+  <text class="t2" x="360" y="144">select_for_update() · 批次写操作的唯一入口</text>
+  <path class="ln" d="M360 154 V164" marker-end="url(#rbArrow3)"></path>
+
+  <rect class="box" x="190" y="166" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="182">锁成员行 + 读全部成员</text>
+  <text class="t2" x="360" y="198">按 (seq, id) 排序 · 锁顺序 批次 → 成员</text>
+  <path class="ln" d="M360 208 V218" marker-end="url(#rbArrow3)"></path>
+
+  <path class="box" d="M360 220 L470 248 L360 276 L250 248 Z"></path>
+  <text class="t1" x="360" y="248">目标成员「尚未开始」？</text>
+  <path class="ln" d="M470 248 H554" marker-end="url(#rbArrow3)"></path>
+  <text class="bnd" x="478" y="238">否</text>
+  <rect class="box" x="560" y="228" width="140" height="40" rx="8"></rect>
+  <text class="t1" x="630" y="243">拒绝</text>
+  <text class="t2" x="630" y="258">顺序已锁定</text>
+  <path class="ln" d="M360 276 V286" marker-end="url(#rbArrow3)"></path>
+  <text class="bnd" x="368" y="284">是</text>
+
+  <path class="box" d="M360 288 L470 316 L360 344 L250 316 Z"></path>
+  <text class="t1" x="360" y="309">目标位置在</text>
+  <text class="t1" x="360" y="325">连续可重排段内？</text>
+  <path class="ln" d="M470 316 H554" marker-end="url(#rbArrow3)"></path>
+  <text class="bnd" x="478" y="306">否</text>
+  <rect class="box" x="560" y="296" width="140" height="40" rx="8"></rect>
+  <text class="t1" x="630" y="311">拒绝</text>
+  <text class="t2" x="630" y="326">超出可调整范围</text>
+  <path class="ln" d="M360 344 V354" marker-end="url(#rbArrow3)"></path>
+  <text class="bnd" x="368" y="352">是</text>
+
+  <rect class="box" x="190" y="356" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="372">摘出 → 插入目标位 → 整段重写 seq = 1..N</text>
+  <text class="t2" x="360" y="388">只做整段重排，不做单点改 seq</text>
+  <path class="ln" d="M360 398 V408" marker-end="url(#rbArrow3)"></path>
+
+  <rect class="box" x="190" y="410" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="426">写 ReleaseBatchLog（reorder）</text>
+  <text class="t2" x="360" y="442">谁 / 何时 / 从第几位到第几位 / 为什么</text>
+  <path class="ln" d="M360 452 V462" marker-end="url(#rbArrow3)"></path>
+
+  <rect class="ok" x="190" y="464" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="480">提交事务 + 通知「顺序被调整」</text>
+  <text class="t2" x="360" y="496">→ 既有通知通道（见第五节）</text>
+</svg>
+</div>
+
+<div class="card">
+  <h3>连续可重排段的判定（设计稿 §5.1 三档规则的可执行形式）</h3>
+  <table>
+    <thead>
+      <tr><th>成员序列（✓ = 尚未开始，✗ = 已开始）</th><th>可重排段</th><th>结论</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>✓ ✓ ✓</td><td>[1, 3]</td><td>全部可任意重排（批次未开始）</td></tr>
+      <tr><td>✗ ✓ ✓</td><td>[2, 3]</td><td>1 号锁定；2、3 之间可互换</td></tr>
+      <tr><td>✓ ✗ ✓</td><td>{1} / {3}</td><td>两段都只有 1 个成员 ⇒ 都不动（不能挤动中间的已执行成员）</td></tr>
+      <tr><td>✗ ✗ ✓</td><td>[3, 3]</td><td>只能追加新工单，不能动 3 号</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>四、通知链路（Phase 2）</h2>
+<p class="hint">三个事件（顺序被调整 / 工单被卡 / 定时到点被卡）→ 收件人解析 → <b>既有通道</b>，一个通道都没新建；通知失败不影响业务动作</p>
+<div class="panel">
+<svg viewBox="0 0 720 352" role="img" aria-label="上线批次通知链路图">
+  <defs>
+    <marker id="rbArrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink3)"></path>
+    </marker>
+  </defs>
+
+  <rect class="box" x="22" y="8" width="212" height="46" rx="8"></rect>
+  <text class="t1" x="128" y="24">顺序被调整</text>
+  <text class="t2" x="128" y="40">views.py（调序成功后）</text>
+
+  <rect class="box" x="254" y="8" width="212" height="46" rx="8"></rect>
+  <text class="t1" x="360" y="24">工单被卡</text>
+  <text class="t2" x="360" y="40">sql_workflow.py::execute</text>
+
+  <rect class="box" x="486" y="8" width="212" height="46" rx="8"></rect>
+  <text class="t1" x="592" y="24">定时到点被卡</text>
+  <text class="t2" x="592" y="40">execute_sql.py::execute</text>
+
+  <path class="ln" d="M128 54 V72"></path>
+  <path class="ln" d="M360 54 V72"></path>
+  <path class="ln" d="M592 54 V72"></path>
+  <path class="ln" d="M128 72 H592"></path>
+  <path class="ln" d="M360 72 V86" marker-end="url(#rbArrow4)"></path>
+
+  <rect class="focal" x="140" y="90" width="440" height="46" rx="8"></rect>
+  <text class="t1" x="360" y="106">services/notify.py</text>
+  <text class="t2" x="360" y="122">收件人：成员工单提交人（主送）+ 批次创建人（抄送）</text>
+  <path class="ln" d="M360 136 V152" marker-end="url(#rbArrow4)"></path>
+
+  <rect class="box" x="140" y="154" width="440" height="46" rx="8"></rect>
+  <text class="t1" x="360" y="170">sql/notify.py::notify_for_release_batch</text>
+  <text class="t2" x="360" y="186">开关 release_batch_notify_enabled（独立配置项 · 默认开）</text>
+  <path class="ln" d="M360 200 V216" marker-end="url(#rbArrow4)"></path>
+
+  <rect class="box" x="140" y="218" width="440" height="46" rx="8"></rect>
+  <text class="t1" x="360" y="234">EventType.RELEASE_BATCH → render_release_batch()</text>
+  <text class="t2" x="360" y="250">渲染成 LegacyMessage（标题 / 正文 / 主送 / 抄送）</text>
+  <path class="ln" d="M360 264 V280" marker-end="url(#rbArrow4)"></path>
+
+  <rect class="ok" x="22" y="284" width="156" height="44" rx="8"></rect>
+  <text class="t1" x="100" y="300">钉钉</text>
+  <text class="t2" x="100" y="316">群机器人 / 个人</text>
+  <rect class="ok" x="194" y="284" width="156" height="44" rx="8"></rect>
+  <text class="t1" x="272" y="300">飞书</text>
+  <text class="t2" x="272" y="316">群机器人 / 个人</text>
+  <rect class="ok" x="366" y="284" width="156" height="44" rx="8"></rect>
+  <text class="t1" x="444" y="300">企业微信</text>
+  <text class="t2" x="444" y="316">群机器人 / 个人</text>
+  <rect class="ok" x="538" y="284" width="160" height="44" rx="8"></rect>
+  <text class="t1" x="618" y="300">邮件 / 通用 webhook</text>
+  <text class="t2" x="618" y="316">既有通道 · 未新建</text>
+</svg>
+</div>
+
+<h2>五、图与代码的对应关系</h2>
 <div class="card">
   <table>
     <thead>
       <tr><th>图上元素</th><th>对应代码位置</th><th>说明</th></tr>
     </thead>
     <tbody>
-      <tr><td>批次列表页 / 批次看板</td><td><code>sql/extensions/release_batch/views.py</code> + <code>urls.py</code></td><td>Phase 1 已落地：只读看板 + 新建批次（加成员 / 调序在 Phase 2）</td></tr>
+      <tr><td>批次列表页 / 批次看板</td><td><code>sql/extensions/release_batch/views.py</code> + <code>urls.py</code></td><td>Phase 1 + Phase 2 已落地：看板 + 新建批次 + 加成员 / 移除成员 / 调序 / 插队 / 中止 / 变更策略</td></tr>
       <tr><td>工单详情页区块</td><td><code>sql/templates/detail.html</code> + <code>sql/views.py::detail</code></td><td>Phase 1 已落地：所属批次 / 我的顺序 / 上一个 / 下一个 / 看板链接 + 卡点提示条</td></tr>
       <tr><td>工单列表页两列</td><td><code>sql/templates/sqlworkflow.html</code></td><td>Phase 3</td></tr>
       <tr><td>人工「立即执行」主卡点</td><td><code>sql/sql_workflow.py::execute</code></td><td>卡点不通过 → 返回错误页，<b>工单状态不变</b>；auto 与 manual 同拦</td></tr>
@@ -260,15 +400,19 @@
       <tr><td>看板取数 · 可见范围 · 跨组打码</td><td><code>sql/extensions/release_batch/services/board.py</code></td><td>按批次主组判可见范围；跨组成员工单按其自身权限打码</td></tr>
       <tr><td>两个开关</td><td><code>archery/settings.py</code>（django-environ）</td><td><code>CUSTOM_RELEASE_BATCH_ENABLED</code>（总开关，默认 off）+ <code>CUSTOM_RELEASE_BATCH_GATE_ENABLED</code>（卡点旁路，默认 on）</td></tr>
       <tr><td>菜单 + 权限码</td><td><code>common/templates/base.html</code> + <code>sql/models.py::Permission</code> + <code>release_batch/migrations/0002</code></td><td>menu_releasebatch / view_releasebatch / add_releasebatch / change_releasebatch</td></tr>
-      <tr><td>加成员 / 移除成员</td><td><code>services/reorder.py</code> + <code>views.py</code></td><td>Phase 2：加入工单追加到末尾；移除后整段重排 seq</td></tr>
-      <tr><td>整段重排 + 留痕</td><td><code>sql/extensions/release_batch/services/reorder.py</code></td><td>Phase 2：单事务重写 seq = 1..N，并写 ReleaseBatchLog</td></tr>
+      <tr><td>加成员 / 移除成员</td><td><code>services/reorder.py</code> + <code>views.py</code></td><td>Phase 2 已落地：加入工单追加到末尾；移除后整段重排 seq</td></tr>
+      <tr><td>整段重排 + 留痕</td><td><code>sql/extensions/release_batch/services/reorder.py</code></td><td>Phase 2 已落地：单事务重写 seq = 1..N，并写 ReleaseBatchLog</td></tr>
+      <tr><td>并发控制（锁批次行）</td><td><code>services/reorder.py::_lock_batch</code> / <code>_lock_members</code></td><td>Phase 2 已落地：事务内先锁批次行再锁成员行，锁顺序固定 ⇒ 串行化本批次写操作</td></tr>
+      <tr><td>连续可重排段</td><td><code>services/reorder.py::movable_bounds</code> / <code>movable_segment</code></td><td>Phase 2 已落地：目标位置只能落在目标成员所在段内 ⇒ 已开始的成员 seq 永远不变</td></tr>
+      <tr><td>插队豁免</td><td><code>services/reorder.py::set_bypass</code> + <code>models.py::ReleaseBatchItem.save</code></td><td>Phase 2 已落地：原因必填；只对该工单生效；可撤销</td></tr>
       <tr><td>三张表</td><td><code>sql/extensions/release_batch/models.py</code></td><td>ReleaseBatch / ReleaseBatchItem / ReleaseBatchLog<br>（Phase 0 已落地）</td></tr>
-      <tr><td>notify（通知）</td><td><code>sql/notify.py</code></td><td>Phase 2：复用既有通道（钉钉 / 飞书 / 企微 / 邮件 / webhook），不新建</td></tr>
+      <tr><td>notify（通知）</td><td><code>sql/notify.py</code> + <code>services/notify.py</code></td><td>Phase 2 已落地：复用既有通道（钉钉 / 飞书 / 企微 / 邮件 / webhook），不新建</td></tr>
+      <tr><td>通知开关</td><td><code>sql/notify.py::release_batch_notify_enabled</code> + <code>common/templates/config.html</code></td><td>Phase 2 已落地：独立配置项 <code>release_batch_notify_enabled</code>，默认开</td></tr>
     </tbody>
   </table>
 </div>
 
-<h2>四、同步约定</h2>
+<h2>六、同步约定</h2>
 <div class="card">
   <h3>本图是架构的唯一权威来源</h3>
   <ul>

@@ -127,6 +127,20 @@ def execute(workflow_id, user=None):
         if gate_result is not None and gate_result.is_block:
             # 不执行 + 标异常 + 写执行结果 + 写 Audit, **不 raise**
             _finish_blocked_by_gate(workflow_detail, gate_result)
+            ## CUSTOM-MODIFIED: 上线批次被卡通知（定时/队列路径） @ 2026-12-28 @ mavis
+            ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §5.4
+            ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+            ## 通知失败**绝不影响**收尾 —— try/except 兜底，只记日志。
+            try:
+                from sql.extensions.release_batch.services.notify import notify_blocked
+
+                notify_blocked(gate_result, timing=True)
+            except Exception:
+                logger.error(
+                    "上线批次定时被卡通知发送失败 workflow_id=%s",
+                    workflow_id,
+                    exc_info=True,
+                )
             return None
         # 将工单状态修改为执行中
         SqlWorkflow(id=workflow_id, status="workflow_executing").save(

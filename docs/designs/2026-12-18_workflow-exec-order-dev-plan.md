@@ -1,6 +1,6 @@
 # 上线工单顺序（上线批次）· 开发规划
 
-> **状态**：Phase 1 已落地（strict 卡点 + 只读看板 + 新建批次 + 详情页区块）—— **Phase 2 待开工**
+> **状态**：Phase 0 + Phase 1 + Phase 2 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知**）—— **Phase 3 待开工**
 > **置顶位置**：本文是「开发规划」的**唯一权威来源**；设计稿（§0）、速览页、架构图页都只链接它
 > 关联设计：`docs/designs/2026-12-18_workflow-exec-order-design.md`
 > 架构图：`docs/designs/2026-12-18_workflow-exec-order-diagram.html`
@@ -25,7 +25,7 @@
 |------|------|----------|------|------|------|
 | Phase 0 | 数据模型 + migration + admin + app 骨架 + **全局开关落地** | `sql/extensions/release_batch/` | pytest + dev migrate | — | ✅ **已完成 2026-12-25** |
 | Phase 1 | strict 卡点（**auto/manual 同拦**）+ **可新建批次** + 只读看板 + 菜单入口 + 详情页区块 + **定时到点被卡路径** | `services/gate.py` + 2 个上游拦截点 | **134 dev 端到端** | Phase 0 | ✅ **已完成 2026-12-25** |
-| Phase 2 | **加成员 / 移除成员** + 顺序调整 + 插队豁免 + 留痕 + 通知 | `services/reorder.py` + `sql/notify.py` | dev 端到端 + pytest | Phase 1 | 待开工 |
+| Phase 2 | **加成员 / 移除成员** + 顺序调整 + 插队豁免 + 留痕 + 通知 | `services/reorder.py` + `sql/notify.py` | dev 端到端 + pytest | Phase 1 | ✅ **已完成 2026-12-28** |
 | Phase 3 | 工单列表页两列 + 批次筛选 + 权限（菜单已在 Phase 1） | `sql/templates/sqlworkflow.html` | dev UI 验证 | Phase 1 | 待开工 |
 | Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 | 待开工 |
 
@@ -219,6 +219,14 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 
 **验收**：dev 端到端（重排后 seq 连续、已执行成员不可改、bypass 必填原因、通知到达）
 + pytest（重排的事务原子性、锁定校验）。
+
+**完成情况（2026-12-28）**：本阶段全部交付并已在 **134 dev 端到端真跑**。
+- 端到端 **36 / 36 PASS**（真实 HTTP 打运行中的 gunicorn + 真实 DB + 真实通知通道）；
+- pytest **29 项全过**；全量回归 276 passed；
+- 落点与原计划的差异（可重排段的判定形式、通知开关的形态、看板用 Bootstrap 3）见
+  `docs/changelogs/2026-12-28_workflow-exec-order-phase2.md` §3 / §4；
+- **踩坑（必读）**：`Model.delete()` 会把实例 pk 置 `None` ⇒ "删完再按 id 过滤剩余成员"会**过滤不掉已删成员**
+  ⇒ 整段重排静默失效。修法是"先算剩余成员，再删"。见该 changelog §6。
 
 ## 5. Phase 3 · 列表页两列 + 筛选 + 菜单 + 权限
 
