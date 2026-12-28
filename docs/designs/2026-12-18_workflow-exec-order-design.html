@@ -110,7 +110,8 @@
       <tr><td>Phase 1</td><td>strict 卡点 + 只读看板 + 详情页区块 + 定时到点被卡路径</td><td>134 dev 端到端</td><td>Phase 0</td></tr>
       <tr><td>Phase 2</td><td>顺序调整 + 插队豁免 + 留痕 + 通知</td><td>dev 端到端 + pytest</td><td>Phase 1</td></tr>
       <tr><td>Phase 3</td><td>工单列表页两列 + 批次筛选 + 菜单 + 权限</td><td>dev UI 验证</td><td>Phase 1</td></tr>
-      <tr><td>Phase 4</td><td>110 prod 发布</td><td>只读预检 → 授权 → 发布 → 冒烟</td><td>Phase 2 + 3</td></tr>
+      <tr><td>Phase 5</td><td>工单列表页勾选批量加入批次</td><td>dev UI 验证</td><td>Phase 3</td></tr>
+      <tr><td>Phase 4</td><td>110 prod 发布</td><td>只读预检 → 授权 → 发布 → 冒烟</td><td>Phase 2 + 3 + 5</td></tr>
     </tbody>
   </table>
 </div>
@@ -301,7 +302,8 @@
   <div class="step"><div class="n">1</div><div class="h">卡点 + 看板只读</div><div class="d">strict 拦截 + 详情页区块 + 定时到点被卡路径（标异常 + 通知）；dev 端到端验"按错顺序被拦 → 调顺序 → 放行"</div></div>
   <div class="step"><div class="n">2</div><div class="h">调整 + 插队 + 留痕</div><div class="d">重排、豁免、操作记录页签、顺序调整通知</div></div>
   <div class="step"><div class="n">3</div><div class="h">列表页 + 权限</div><div class="d">工单列表加两列与筛选、菜单、两个新 perm</div></div>
-  <div class="step"><div class="n">4</div><div class="h">110 prod 发布</div><div class="d">只读预检 + 授权后发布</div></div>
+  <div class="step"><div class="n">5</div><div class="h">列表页勾选批量加入</div><div class="d">勾选一批工单一次加入批次；不合格的跳过并逐条给原因</div></div>
+  <div class="step"><div class="n">4</div><div class="h">110 prod 发布</div><div class="d">只读预检 + 授权后发布（含 Phase 5）</div></div>
 </div>
 <p class="note">每阶段开工前先确认；批次<b>可选</b>——不建批次则行为与现在完全一致，零侵入。</p>
 

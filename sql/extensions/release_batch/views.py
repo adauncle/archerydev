@@ -13,7 +13,9 @@
     GET  /release_batch/list/                  批次列表（只读）
     GET  /release_batch/detail/<batch_id>/      批次看板
     POST /release_batch/create/                新建批次
+    POST /release_batch/create_with_items/     新建批次并加入工单（Phase 5）
     POST /release_batch/<batch_id>/member/add/     加入工单
+    POST /release_batch/<batch_id>/member/add_batch/  批量加入工单（Phase 5）
     POST /release_batch/<batch_id>/member/remove/  移除工单
     POST /release_batch/<batch_id>/reorder/        调整顺序
     POST /release_batch/<batch_id>/bypass/         插队豁免 / 撤销插队
@@ -34,12 +36,11 @@
 from urllib.parse import quote
 
 from django.contrib.auth.decorators import permission_required
-from django.http import HttpResponseRedirect
+from django.db import transaction
+from django.http import HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
-
-from sql.utils.resource_group import user_groups
 
 from .models import POLICY_CHOICES, POLICY_STRICT, ReleaseBatch, ReleaseBatchLog
 from .services import board as board_service
@@ -152,7 +153,7 @@ def list_view(request):
             "keyword": keyword,
             "status_filters": STATUS_FILTERS,
             "can_create": request.user.has_perm("sql.add_releasebatch"),
-            "group_choices": _group_choices(request.user),
+            "group_choices": board_service.user_group_choices(request.user),
         },
     )
 
@@ -404,12 +405,128 @@ def policy(request, batch_id):
     )
 
 
+# ==============================================================================
+# Phase 5 批量加入
+# ==============================================================================
+
+
+def _parse_ids(raw):
+    """解析工单 id 列表（逗号 / 空格 / 换行分隔，也接受重复参数）。"""
+    if not raw:
+        return []
+    if isinstance(raw, (list, tuple)):
+        out = []
+        for item in raw:
+            out.extend(_parse_ids(item))
+        return out
+    out = []
+    for chunk in str(raw).replace("\n", ",").replace(" ", ",").split(","):
+        chunk = chunk.strip()
+        if chunk.isdigit():
+            out.append(int(chunk))
+    return out
+
+
+def _split_by_permission(user, workflow_ids):
+    """按「能不能查看这个工单」拆成 (可加入, 无权查看的工单列表)。"""
+    allowed = []
+    denied = []
+    for workflow_id in workflow_ids:
+        if board_service.can_view_workflow(user, workflow_id):
+            allowed.append(workflow_id)
+        else:
+            denied.append(
+                {"workflow_id": workflow_id, "reason": "无权查看 wf#%s。" % workflow_id}
+            )
+    return allowed, denied
+
+
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def add_members(request, batch_id):
+    """批量加入工单（工单列表页勾选后一次提交）。"""
+    _get_batch(request, batch_id)
+    workflow_ids = _parse_ids(request.POST.get("workflow_ids"))
+    if not workflow_ids:
+        return JsonResponse({"ok": False, "error": "没有选中任何工单。"}, status=400)
+
+    operator, display = _operator_fields(request.user)
+    allowed, denied = _split_by_permission(request.user, workflow_ids)
+    try:
+        result = reorder_service.add_members_batch(
+            batch_id, allowed, operator, display, request.POST.get("note") or ""
+        )
+    except reorder_service.BatchOperationError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "added": result["added"],
+            "skipped": denied + result["skipped"],
+            "batch_url": board_url(batch_id),
+        }
+    )
+
+
+@permission_required("sql.add_releasebatch", raise_exception=True)
+@permission_required("sql.change_releasebatch", raise_exception=True)
+@require_POST
+def create_with_items(request):
+    """新建批次并加入工单（一个事务：失败则批次也不留下）。"""
+    name = (request.POST.get("name") or "").strip()
+    if not name:
+        return JsonResponse({"ok": False, "error": "批次名不能为空。"}, status=400)
+
+    demand_url = (request.POST.get("demand_url") or "").strip()[:500]
+    remark = (request.POST.get("remark") or "").strip()
+    policy = (request.POST.get("policy") or POLICY_STRICT).strip()
+    if policy not in dict(POLICY_CHOICES):
+        policy = POLICY_STRICT
+    try:
+        group_id = int(request.POST.get("group_id") or 0)
+    except (TypeError, ValueError):
+        group_id = 0
+
+    workflow_ids = _parse_ids(request.POST.get("workflow_ids"))
+    operator, display = _operator_fields(request.user)
+    allowed, denied = _split_by_permission(request.user, workflow_ids)
+
+    try:
+        with transaction.atomic():
+            batch = ReleaseBatch.objects.create(
+                name=name[:100],
+                demand_url=demand_url,
+                group_id=group_id,
+                policy=policy,
+                remark=remark,
+                created_by=request.user.username,
+                created_by_display=_operator_display(request.user),
+            )
+            ReleaseBatchLog.objects.create(
+                batch=batch,
+                operation_type="create",
+                operation_info="新建上线批次「%s」（卡点强度：%s）" % (batch.name, policy),
+                operator=request.user.username,
+                operator_display=_operator_display(request.user),
+            )
+            result = reorder_service.add_members_batch(
+                batch.id, allowed, operator, display
+            )
+    except reorder_service.BatchOperationError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "batch_id": batch.id,
+            "batch_url": board_url(batch.id),
+            "added": result["added"],
+            "skipped": denied + result["skipped"],
+        }
+    )
+
+
 def _group_choices(user):
     """新建批次时的资源组下拉（该用户所在的组）。"""
-    try:
-        return [
-            {"group_id": g.group_id, "group_name": g.group_name}
-            for g in user_groups(user)
-        ]
-    except Exception:  # pragma: no cover —— 资源组读失败不该让页面 500
-        return []
+    return board_service.user_group_choices(user)

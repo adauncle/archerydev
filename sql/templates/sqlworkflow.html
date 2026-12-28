@@ -45,6 +45,23 @@
             </select>
         </div>
         {% endif %}
+        <!-- CUSTOM-MODIFIED: 上线批次批量加入（Phase 5） @ 2026-12-28 @ mavis
+             关联: docs/changelogs/2026-12-28_workflow-exec-order-phase5.md §3 -->
+        {% if release_batch_can_change %}
+        <div class="form-group rb-batch-tools">
+            <span id="rb-picked-info" class="text-muted">未选择工单</span>
+            <select id="rb-target-batch" class="form-control selectpicker"
+                    data-live-search="true" title="目标批次">
+                <option value="">选择目标批次…</option>
+                {% for rb in release_batches %}
+                <option value="{{ rb.id }}">{{ rb.name }}</option>
+                {% endfor %}
+            </select>
+            <button type="button" id="rb-add-batch" class="btn btn-primary btn-sm">批量加入</button>
+            <button type="button" id="rb-create-with-items" class="btn btn-default btn-sm">新建批次并加入</button>
+            <button type="button" id="rb-clear-picked" class="btn btn-default btn-sm">清空选择</button>
+        </div>
+        {% endif %}
         <div class='form-group'>
             <div id="reservation" class="form-control"
                  style="background: #fff; cursor: pointer; padding: 5px 10px; border: 1px solid #ccc; width: 100%">
@@ -60,6 +77,90 @@
             </button>
         </div>
     </div>
+    <!-- CUSTOM-MODIFIED: 上线批次批量加入 —— 已选面板 + 新建批次模态框 + 结果模态框 @ 2026-12-28 @ mavis
+         关联: docs/changelogs/2026-12-28_workflow-exec-order-phase5.md §3 -->
+    <style>
+    .rb-batch-tools { margin-left: 12px; padding-left: 12px; border-left: 1px solid #e4e7ed; }
+    .rb-picked-panel { margin: 8px 0; padding: 6px 10px; background: #f4f9ff;
+                       border: 1px solid #d9ecff; border-radius: 6px; font-size: 12.5px; }
+    .rb-picked-panel .label { margin-right: 4px; }
+    </style>
+    {% if release_batch_can_change %}
+    <div id="rb-picked-panel" class="rb-picked-panel" style="display:none;"></div>
+    <div style="display:none;">{% csrf_token %}</div>
+
+    <div class="modal fade" id="rbCreateModal" tabindex="-1" role="dialog" aria-hidden="true">
+        <div class="modal-dialog" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span></button>
+                    <h4 class="modal-title">新建上线批次并加入已选工单</h4>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label class="control-label" for="rb-new-name">批次名</label>
+                        <input type="text" class="form-control" id="rb-new-name" maxlength="100"
+                               placeholder="建议：日期 + 功能名">
+                    </div>
+                    <div class="form-group">
+                        <label class="control-label" for="rb-new-policy">卡点强度</label>
+                        <select class="form-control" id="rb-new-policy">
+                            <option value="strict">strict（顺序不对就执行不了，默认）</option>
+                            <option value="permissive">permissive（前置不在执行中即放行）</option>
+                            <option value="warn">warn（只提示不拦截）</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="control-label" for="rb-new-group">主组（决定这个批次谁可见）</label>
+                        <select class="form-control" id="rb-new-group">
+                            <option value="0">（不指定）</option>
+                            {% for g in release_batch_groups %}
+                            <option value="{{ g.group_id }}">{{ g.group_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label class="control-label" for="rb-new-demand">需求 / 上线单链接</label>
+                        <input type="text" class="form-control" id="rb-new-demand" maxlength="500"
+                               placeholder="选填，填 http/https 开头的才会渲染成链接">
+                    </div>
+                    <div class="form-group">
+                        <label class="control-label" for="rb-new-remark">备注</label>
+                        <input type="text" class="form-control" id="rb-new-remark" placeholder="选填">
+                    </div>
+                    <div class="rb-picked-panel" style="margin:0;">
+                        将加入：<span id="rb-create-count">0</span> 个工单（顺序 = 工单号升序）
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" data-dismiss="modal">取消</button>
+                    <button type="button" class="btn btn-primary" id="rb-create-submit">创建并加入</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="rbResultModal" tabindex="-1" role="dialog" aria-hidden="true">
+        <div class="modal-dialog" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span></button>
+                    <h4 class="modal-title">批量加入结果</h4>
+                </div>
+                <div class="modal-body">
+                    <div id="rb-result-summary" style="margin-bottom:8px;font-weight:600;"></div>
+                    <ul id="rb-result-list" style="margin:0;padding-left:18px;"></ul>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" data-dismiss="modal">知道了</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- 审核列表的表格-->
     <div class="table-responsive">
         <table id="sqlaudit-list" data-toggle="table" class="table table-striped table-hover"
@@ -205,6 +306,30 @@
                         }
                     },
                 columns: [{
+                // CUSTOM-MODIFIED: Phase 5 勾选列（自绘勾选框，不用内置 checkbox 列） @ 2026-12-28 @ mavis
+                // 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase5.md §4.1
+                {% if release_batch_can_change %}
+                    title: '',
+                    field: 'rb_pick',
+                    width: 40,
+                    formatter: function (value, row, index) {
+                        var span = document.createElement('span');
+                        if (row.release_batch_id) {
+                            span.className = 'text-muted';
+                            span.title = '已在批次：' + row.release_batch_name;
+                            span.textContent = '—';
+                            return span.outerHTML;
+                        }
+                        var box = document.createElement('input');
+                        box.type = 'checkbox';
+                        box.className = 'rb-pick-box';
+                        box.setAttribute('data-wf-id', String(row.id));
+                        box.setAttribute('data-wf-name', row.workflow_name || '');
+                        span.appendChild(box);
+                        return span.outerHTML;
+                    },
+                }, {
+                {% endif %}
                     title: '工单名称',
                     field: 'workflow_name',
                     formatter: function (value, row, index) {
@@ -284,7 +409,8 @@
                 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
                 批次名用 textContent 构造（不把用户输入当 HTML 解析）
                 {% endcomment %}
-                {% if release_batch_enabled %}, {
+                {% if release_batch_enabled %}
+                }, {
                     title: '上线批次',
                     field: 'release_batch_name',
                     formatter: function (value, row, index) {
@@ -323,6 +449,10 @@
                     }
                 }],
                 onLoadSuccess: function () {
+                    // CUSTOM-MODIFIED: 翻页 / 筛选后恢复勾选（Phase 5）
+                    {% if release_batch_can_change %}
+                    rbRestorePicks();
+                    {% endif %}
                 },
                 onLoadError: onLoadErrorCallback,
                 onSearch: function (e) {
@@ -424,5 +554,215 @@
             get_workflow_list();
         });
     </script>
+    {% if release_batch_can_change %}
+    <script>
+        // CUSTOM-MODIFIED: 上线批次批量加入 —— 勾选维护 + 提交（Phase 5） @ 2026-12-28 @ mavis
+        // 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase5.md §4
+        // 勾选状态自己维护：bootstrap-table 1.22.4 没有 checkField，
+        // 内置 getSelections() 只返回当前页 ⇒ 跨页勾选必须自己存。
+        var rbPicked = {};   // {'<wf_id>': {id: 10304, name: '工单名'}}
+        var rbCsrf = '';
+
+        function rbIds() {
+            var ids = [];
+            for (var k in rbPicked) {
+                if (Object.prototype.hasOwnProperty.call(rbPicked, k)) {
+                    ids.push(parseInt(k, 10));
+                }
+            }
+            ids.sort(function (a, b) { return a - b; });
+            return ids;
+        }
+
+        // 翻页 / 筛选 / 刷新后，把当前页的勾选状态恢复出来
+        function rbRestorePicks() {
+            $('.rb-pick-box').each(function () {
+                this.checked = Object.prototype.hasOwnProperty.call(
+                    rbPicked, String(this.getAttribute('data-wf-id')));
+            });
+        }
+
+        function rbSyncPanel() {
+            var ids = rbIds();
+            var n = ids.length;
+            $('#rb-picked-info').text(n ? ('已选 ' + n + ' 个工单') : '未选择工单');
+            $('#rb-create-count').text(n);
+            var panel = document.getElementById('rb-picked-panel');
+            if (!panel) { return; }
+            panel.textContent = '';
+            if (!n) { panel.style.display = 'none'; return; }
+            panel.style.display = '';
+            var head = document.createElement('span');
+            head.className = 'label label-info';
+            head.textContent = '已选 ' + n + ' 个';
+            panel.appendChild(head);
+            ids.forEach(function (wid) {
+                var tag = document.createElement('span');
+                tag.className = 'label label-default';
+                tag.style.marginRight = '4px';
+                tag.textContent = 'wf#' + wid + ' ' + (rbPicked[String(wid)].name || '');
+                panel.appendChild(tag);
+            });
+            var clear = document.createElement('button');
+            clear.type = 'button';
+            clear.className = 'btn btn-link btn-xs';
+            clear.textContent = '清空';
+            clear.onclick = function () { rbClearPicked(); };
+            panel.appendChild(clear);
+        }
+
+        function rbClearPicked() {
+            rbPicked = {};
+            $('.rb-pick-box').each(function () { this.checked = false; });
+            rbSyncPanel();
+        }
+
+        function rbShowResult(summary, items) {
+            document.getElementById('rb-result-summary').textContent = summary || '';
+            var list = document.getElementById('rb-result-list');
+            list.textContent = '';
+            (items || []).forEach(function (it) {
+                var li = document.createElement('li');
+                li.className = it.cls || '';
+                li.textContent = it.text;
+                list.appendChild(li);
+            });
+            $('#rbResultModal').modal('show');
+        }
+
+        function rbShowError(msg) {
+            rbShowResult('', [{text: msg, cls: 'text-danger'}]);
+        }
+
+        function rbPost(url, data, onOk) {
+            $('#rb-add-batch, #rb-create-submit').prop('disabled', true);
+            $.ajax({
+                type: 'post',
+                url: url,
+                dataType: 'json',
+                headers: {'X-CSRFToken': rbCsrf},
+                data: $.extend({csrfmiddlewaretoken: rbCsrf}, data)
+            }).done(function (res) {
+                if (res && res.ok) {
+                    var added = res.added || [];
+                    var skipped = res.skipped || [];
+                    var items = [];
+                    added.forEach(function (a) {
+                        items.push({
+                            text: 'wf#' + a.workflow_id + ' → 顺序 ' + a.seq +
+                                  (a.name ? '　' + a.name : ''),
+                            cls: 'text-success'
+                        });
+                    });
+                    skipped.forEach(function (s) {
+                        items.push({
+                            text: 'wf#' + s.workflow_id + ' 跳过：' + s.reason,
+                            cls: 'text-warning'
+                        });
+                    });
+                    rbShowResult('成功加入 ' + added.length + ' 个工单，跳过 ' +
+                                 skipped.length + ' 个。', items);
+                    if (onOk) { onOk(res); }
+                } else {
+                    rbShowError((res && res.error) || '操作失败。');
+                }
+            }).fail(function (xhr) {
+                var msg = '请求失败（HTTP ' + xhr.status + '）。';
+                if (xhr.responseJSON && xhr.responseJSON.error) {
+                    msg = xhr.responseJSON.error;
+                } else if (xhr.responseText) {
+                    try {
+                        var parsed = JSON.parse(xhr.responseText);
+                        if (parsed.error) { msg = parsed.error; }
+                    } catch (e) { /* 不是 JSON 就用默认文案 */ }
+                }
+                rbShowError(msg);
+            }).always(function () {
+                $('#rb-add-batch, #rb-create-submit').prop('disabled', false);
+            });
+        }
+
+        // 勾选框：委托到 document，表格重绘后依然有效
+        $(document).on('change', '.rb-pick-box', function () {
+            var key = String(this.getAttribute('data-wf-id'));
+            if (this.checked) {
+                rbPicked[key] = {
+                    id: parseInt(key, 10),
+                    name: this.getAttribute('data-wf-name') || ''
+                };
+            } else {
+                delete rbPicked[key];
+            }
+            rbSyncPanel();
+        });
+
+        // 加入已有批次
+        $('#rb-add-batch').on('click', function () {
+            var ids = rbIds();
+            if (!ids.length) { rbShowError('请先勾选要加入的工单。'); return; }
+            var batchId = $('#rb-target-batch').val();
+            if (!batchId) { rbShowError('请先选择目标批次。'); return; }
+            rbPost('/release_batch/' + batchId + '/member/add_batch/',
+                   {workflow_ids: ids.join(',')},
+                   function () {
+                       rbClearPicked();
+                       get_workflow_list();
+                   });
+        });
+
+        // 新建批次并加入
+        $('#rb-create-with-items').on('click', function () {
+            var ids = rbIds();
+            if (!ids.length) { rbShowError('请先勾选要加入的工单。'); return; }
+            $('#rb-create-count').text(ids.length);
+            $('#rbCreateModal').modal('show');
+        });
+
+        $('#rb-create-submit').on('click', function () {
+            var ids = rbIds();
+            if (!ids.length) { rbShowError('请先勾选要加入的工单。'); return; }
+            var name = ($('#rb-new-name').val() || '').replace(/^\s+|\s+$/g, '');
+            if (!name) { rbShowError('批次名不能为空。'); return; }
+            rbPost('/release_batch/create_with_items/', {
+                name: name,
+                policy: $('#rb-new-policy').val(),
+                group_id: $('#rb-new-group').val(),
+                demand_url: $('#rb-new-demand').val() || '',
+                remark: $('#rb-new-remark').val() || '',
+                workflow_ids: ids.join(',')
+            }, function (res) {
+                rbClearPicked();
+                get_workflow_list();
+                // 新建的批次立刻出现在下拉里（页面是服务端渲染，不刷新看不到）
+                rbAddBatchOption(res.batch_id, name);
+                $('#rbCreateModal').modal('hide');
+            });
+        });
+
+        $('#rb-clear-picked').on('click', function () { rbClearPicked(); });
+
+        function rbAddBatchOption(batchId, name) {
+            if (!batchId) { return; }
+            $('#rb-target-batch, #release_batch_id').each(function () {
+                var sel = this;
+                if (!sel || !sel.options) { return; }
+                if (sel.querySelector('option[value="' + batchId + '"]')) { return; }
+                var opt = document.createElement('option');
+                opt.value = String(batchId);
+                opt.textContent = name;
+                sel.appendChild(opt);
+                if ($.fn.selectpicker) {
+                    try { $(sel).selectpicker('refresh'); } catch (e) { /* 插件没初始化就算了 */ }
+                }
+            });
+        }
+
+        $(function () {
+            rbCsrf = $('input[name="csrfmiddlewaretoken"]').val() || getCookie('csrftoken');
+            rbSyncPanel();
+            rbRestorePicks();
+        });
+    </script>
+    {% endif %}
 {% endblock %}
 

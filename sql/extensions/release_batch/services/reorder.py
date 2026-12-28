@@ -184,6 +184,107 @@ def _operator_fields(user):
 # ==============================================================================
 
 
+def add_members_batch(batch_id, workflow_ids, operator, operator_display="", note=""):
+    """批量把工单加入批次（追加到队尾）。
+
+    与 :func:`add_member` 的差别：
+
+    1. **一个事务**：整个批次在一个事务里，中途出现真正的异常 ⇒ 整体回滚，不留半截；
+    2. **部分成功**：单个工单不合格 ⇒ **跳过并记原因**，其余照常加入
+       （一次加八个，若因一个状态不对就全回滚，用户得反复试）；
+    3. **顺序 = 工单号升序**（= 提交先后）：列表是服务端分页，"用户勾选的先后"
+       跨页无法可靠还原，而 id 升序稳定可预期；
+    4. **不锁工单行**：执行中的工单状态已是 queuing/executing，本就不满足加入条件；
+       批量锁二十个工单行会与执行链抢锁（DBA 点一次"批量加入"可能卡在某个正在执行的工单上）。
+
+    :param batch_id: 批次 id
+    :param workflow_ids: 工单 id 列表
+    :param operator: 操作人 username
+    :param operator_display: 操作人显示名
+    :param note: 批次内说明
+    :return: ``{"batch", "added": [{"workflow_id", "seq", "name"}],
+              "skipped": [{"workflow_id", "reason"}]}``
+    """
+    ids = []
+    for raw in workflow_ids or []:
+        try:
+            wid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if wid > 0 and wid not in ids:
+            ids.append(wid)
+    ids.sort()
+
+    with transaction.atomic():
+        batch = _lock_batch(batch_id)
+        if batch.is_aborted:
+            raise BatchOperationError("批次「%s」已中止，不能再加入工单。" % batch.name)
+
+        members = _lock_members(batch_id)
+        next_seq = max([m.seq for m in members], default=0) + 1
+
+        added = []
+        skipped = []
+        for workflow_id in ids:
+            existing = (
+                ReleaseBatchItem.objects.select_for_update()
+                .filter(workflow_id=workflow_id)
+                .select_related("batch")
+                .first()
+            )
+            if existing:
+                skipped.append(
+                    {
+                        "workflow_id": workflow_id,
+                        "reason": "已属于上线批次「%s」（一个工单最多属于一个批次）。"
+                        % existing.batch.name,
+                    }
+                )
+                continue
+
+            workflow = SqlWorkflow.objects.filter(pk=workflow_id).first()
+            if workflow is None:
+                skipped.append(
+                    {"workflow_id": workflow_id, "reason": "工单 wf#%s 不存在。" % workflow_id}
+                )
+                continue
+
+            if workflow.status not in ADDABLE_STATUSES:
+                skipped.append(
+                    {
+                        "workflow_id": workflow_id,
+                        "reason": "状态是「%s」，只能加入「已审批通过、尚未执行」的工单。"
+                        % workflow.get_status_display(),
+                    }
+                )
+                continue
+
+            item = ReleaseBatchItem.objects.create(
+                batch=batch,
+                workflow=workflow,
+                seq=next_seq,
+                note=(note or "")[:255],
+            )
+            _write_log(
+                batch,
+                "add_item",
+                "把 wf#%s 加入批次（顺序 %s）" % (workflow_id, next_seq),
+                operator,
+                operator_display,
+                after_seq=next_seq,
+            )
+            added.append(
+                {
+                    "workflow_id": workflow_id,
+                    "seq": next_seq,
+                    "name": workflow.workflow_name,
+                }
+            )
+            next_seq += 1
+
+        return {"batch": batch, "added": added, "skipped": skipped}
+
+
 def add_member(batch_id, workflow_id, operator, operator_display="", note=""):
     """把工单加入批次（追加到队尾）。
 

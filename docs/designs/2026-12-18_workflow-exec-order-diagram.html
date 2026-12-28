@@ -70,7 +70,7 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 1 + Phase 2 + Phase 3 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b>）　·
+    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b>）　·
     本图最后更新：2026-12-28
   </p>
 </header>
@@ -442,7 +442,76 @@
   </table>
 </div>
 
-<h2>六、图与代码的对应关系</h2>
+<h2>六、工单列表页的勾选批量加入（Phase 5）</h2>
+<p class="hint">勾选状态存在<b>前端内存</b>里（跨页 / 跨筛选保留）；提交时只带工单号列表，服务端按<b>工单号升序</b>追加到队尾。写端点与批量加入逻辑都在 app 内，上游模板只做一次 try/except 取上下文 ⇒ 无 <code>change_releasebatch</code> 权限时整个控件不渲染</p>
+<div class="panel">
+<svg viewBox="0 0 720 270" role="img" aria-label="工单列表页勾选批量加入流程图">
+  <rect class="box" x="22" y="26" width="228" height="46" rx="8"></rect>
+  <text class="t1" x="136" y="42">工单列表页 /sqlworkflow/</text>
+  <text class="t2" x="136" y="58">勾选列 + 已选面板 + 目标批次下拉</text>
+
+  <rect class="box" x="270" y="26" width="180" height="46" rx="8"></rect>
+  <text class="t1" x="360" y="42">rbPicked（前端内存）</text>
+  <text class="t2" x="360" y="58">跨页 / 跨筛选保留勾选</text>
+
+  <rect class="box" x="470" y="26" width="228" height="46" rx="8"></rect>
+  <text class="t1" x="584" y="42">两个写端点（POST）</text>
+  <text class="t2" x="584" y="58">add_batch / create_with_items</text>
+
+  <path class="ln" d="M250 49 H270"></path>
+  <path class="ln" d="M450 49 H470"></path>
+
+  <path class="ln" d="M584 72 V96 H360 V118"></path>
+
+  <rect class="focal" x="182" y="118" width="356" height="48" rx="8"></rect>
+  <text class="t1" x="360" y="134">services/reorder.py::add_members_batch</text>
+  <text class="t2" x="360" y="152">一个事务 · 锁批次行 · 逐个校验 · 部分成功</text>
+
+  <path class="ln" d="M300 166 V188 H182 V210"></path>
+  <path class="ln" d="M420 166 V188 H530 V210"></path>
+
+  <rect class="ok" x="22" y="210" width="320" height="48" rx="8"></rect>
+  <text class="t1" x="182" y="226">ReleaseBatchItem</text>
+  <text class="t2" x="182" y="244">追加到队尾 · seq 递增 · 一个工单最多一个批次</text>
+
+  <rect class="ok" x="362" y="210" width="336" height="48" rx="8"></rect>
+  <text class="t1" x="530" y="226">ReleaseBatchLog</text>
+  <text class="t2" x="530" y="244">每个加入的工单一条 add_item 留痕</text>
+</svg>
+</div>
+
+<div class="card">
+  <h3>两个写端点</h3>
+  <table>
+    <thead>
+      <tr><th>端点</th><th>权限</th><th>用途</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>POST /release_batch/&lt;batch_id&gt;/member/add_batch/</code></td><td><code>change_releasebatch</code></td><td>把已选工单加入<b>已有</b>批次</td></tr>
+      <tr><td><code>POST /release_batch/create_with_items/</code></td><td><code>add_releasebatch</code> + <code>change_releasebatch</code></td><td>新建批次并把已选工单一次性加入（<b>一个事务</b>）</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3>批量加入的口径</h3>
+  <table>
+    <thead>
+      <tr><th>项</th><th>口径</th><th>理由</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>加入顺序</td><td><b>工单号升序</b>（= 提交先后）</td><td>列表是服务端分页，"用户勾选的先后"跨页无法可靠还原；id 升序稳定可预期</td></tr>
+      <tr><td>不合格的工单</td><td><b>跳过并记原因</b>，其余照常加入（部分成功）</td><td>一次加八个，为一个状态不对就全回滚 ⇒ 用户得反复试</td></tr>
+      <tr><td>无权查看的工单</td><td>跳过并记「无权查看 wf#x」</td><td>看不见的工单不该被批量带进批次</td></tr>
+      <tr><td>已在别的批次</td><td>跳过并说明所在批次</td><td>一个工单最多属于一个批次（Phase 2 起的硬约束）</td></tr>
+      <tr><td>工单行锁</td><td><b>不锁</b>（只锁批次行）</td><td>执行中的工单本就不满足加入条件；批量锁工单行会与执行链抢锁</td></tr>
+      <tr><td>通知</td><td><b>不发</b></td><td>加入本身不是"顺序被调整"（Phase 2 只有调序 / 被卡才发）</td></tr>
+      <tr><td>事务</td><td>整个批次<b>一个事务</b></td><td>中途出现真正的异常 ⇒ 整体回滚，不留半截</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>七、图与代码的对应关系</h2>
 <div class="card">
   <table>
     <thead>
@@ -468,11 +537,15 @@
       <tr><td>通知开关</td><td><code>sql/notify.py::release_batch_notify_enabled</code> + <code>common/templates/config.html</code></td><td>Phase 2 已落地：独立配置项 <code>release_batch_notify_enabled</code>，默认开</td></tr>
       <tr><td>列表页两列取数 + 批次筛选</td><td><code>sql/extensions/release_batch/services/listview.py</code></td><td>Phase 3 已落地：两列口径、批次筛选、可见范围判定；上游只做一次 try/except 调用</td></tr>
       <tr><td>列表接口的批次筛选与两列字段</td><td><code>sql/sql_workflow.py::_sql_workflow_list</code></td><td>Phase 3 已落地：入参 <code>release_batch_id</code>；返回行新增 <code>release_batch_id / _name / _seq / _total / _url</code></td></tr>
+      <tr><td>列表页勾选列 + 批量加入控件</td><td><code>sql/templates/sqlworkflow.html</code> + <code>sql/views.py::sqlworkflow</code></td><td>Phase 5 已落地：自绘勾选列 + 已选面板 + 目标批次下拉 + 两个按钮；无 <code>change_releasebatch</code> 时整个不渲染</td></tr>
+      <tr><td>批量加入（两个写端点）</td><td><code>sql/extensions/release_batch/views.py::add_members</code> / <code>create_with_items</code> + <code>urls.py</code></td><td>Phase 5 已落地：返回 <code>{ok, added, skipped, batch_url}</code>；逐条给跳过原因</td></tr>
+      <tr><td>批量加入的批量语义</td><td><code>services/reorder.py::add_members_batch</code></td><td>Phase 5 已落地：一个事务 · 锁批次行 · 工单号升序 · 部分成功 · 不锁工单行</td></tr>
+      <tr><td>列表页批量加入的无权查看过滤</td><td><code>views.py::_split_by_permission</code> + <code>services/board.py::can_view_workflow</code></td><td>Phase 5 已落地：看不见的工单跳过并记原因，不进批次</td></tr>
     </tbody>
   </table>
 </div>
 
-<h2>七、同步约定</h2>
+<h2>八、同步约定</h2>
 <div class="card">
   <h3>本图是架构的唯一权威来源</h3>
   <ul>

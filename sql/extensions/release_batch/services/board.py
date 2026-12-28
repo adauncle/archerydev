@@ -28,6 +28,7 @@ __all__ = [
     "batch_status_text",
     "visible_batches",
     "can_view_workflow",
+    "user_group_choices",
     "workflow_detail_url",
     "is_http_url",
     "member_view",
@@ -123,6 +124,22 @@ def is_http_url(value):
     """
     v = (value or "").strip().lower()
     return v.startswith("http://") or v.startswith("https://")
+
+
+def user_group_choices(user):
+    """用户所在资源组（新建批次时的「主组」下拉）。
+
+    批次主组决定这个批次谁可见（设计稿 §7），所以只能给用户自己执行权限所在的组。
+    """
+    try:
+        from sql.utils.resource_group import user_groups
+
+        return [
+            {"group_id": g.group_id, "group_name": g.group_name}
+            for g in user_groups(user)
+        ]
+    except Exception:  # pragma: no cover —— 资源组读失败不该让页面 500
+        return []
 
 
 def member_view(item, user):

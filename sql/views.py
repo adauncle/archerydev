@@ -169,15 +169,23 @@ def sqlworkflow(request):
     ## 总开关关 ⇒ 不出现下拉、表格也不出现两列 ⇒ 行为与改动前完全一致。
     release_batches = []
     release_batch_enabled = False
+    release_batch_can_change = False
+    release_batch_groups = []
     try:
         from sql.extensions.release_batch.services.listview import (
             feature_enabled,
             visible_batch_choices,
         )
+        from sql.extensions.release_batch.services.board import user_group_choices
 
         release_batch_enabled = feature_enabled()
-        if release_batch_enabled and request.user.has_perm("sql.view_releasebatch"):
-            release_batches = visible_batch_choices(request.user)
+        if release_batch_enabled:
+            release_batch_can_change = request.user.has_perm("sql.change_releasebatch")
+            # 有权查看批次的人才拿得到"目标批次"下拉；有调序权限的人也要能往批次里加工单
+            if request.user.has_perm("sql.view_releasebatch") or release_batch_can_change:
+                release_batches = visible_batch_choices(request.user)
+            if release_batch_can_change:
+                release_batch_groups = user_group_choices(request.user)
     except Exception:  # pragma: no cover —— app 未启用时零侵入
         logger.error("上线批次列表页上下文异常: %s", traceback.format_exc())
 
@@ -190,6 +198,8 @@ def sqlworkflow(request):
             "resource_group": resource_group,
             "release_batches": release_batches,
             "release_batch_enabled": release_batch_enabled,
+            "release_batch_can_change": release_batch_can_change,
+            "release_batch_groups": release_batch_groups,
         },
     )
 
