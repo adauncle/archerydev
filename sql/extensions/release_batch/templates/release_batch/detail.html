@@ -78,6 +78,10 @@
       <div class="rb-meta">
         状态：<span class="rb-badge {{ status }}">{{ status_text }}</span>
         &nbsp;·&nbsp; 进度 {{ progress }} 已完成
+        {% if void_count %}
+        {% comment %}CUSTOM-MODIFIED: 2026-12-29 作废成员不计入进度 @ mavis — docs/changelogs/2026-12-29_release-batch-void-member.md §3.3{% endcomment %}
+        &nbsp;·&nbsp; <span class="rb-muted">另有 {{ void_count }} 个已终止</span>
+        {% endif %}
         &nbsp;·&nbsp; 卡点强度 {{ policy_text }}
         &nbsp;·&nbsp; 主组 {{ batch.group_id }}
         &nbsp;·&nbsp; 创建人 {{ batch.created_by_display|default:batch.created_by }}
@@ -113,6 +117,14 @@
 {% if bypass_count %}
 <div class="rb-alert rb-alert-warn">
   本批次有 {{ bypass_count }} 个插队工单（已豁免顺序约束，可先行执行）。
+</div>
+{% endif %}
+
+{% if void_count %}
+{% comment %}CUSTOM-MODIFIED: 2026-12-29 作废成员提示 @ mavis — docs/changelogs/2026-12-29_release-batch-void-member.md §3{% endcomment %}
+<div class="rb-alert rb-alert-warn">
+  本批次有 {{ void_count }} 个工单已<b>人工终止</b>（作废，通常是填错了之后重提了新的）。
+  它们不再参与上线顺序与卡点，也不计入进度；但仍占着顺序位 —— 建议把它们移出批次。
 </div>
 {% endif %}
 
@@ -250,6 +262,9 @@
               {% elif row.waiting_review %}
               {% comment %}CUSTOM-MODIFIED: 2026-12-29 审批中的成员不给「去执行」 @ mavis — docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3{% endcomment %}
               <span class="rb-muted">审批中</span>
+              {% elif row.void %}
+              {% comment %}CUSTOM-MODIFIED: 2026-12-29 作废成员显示「已终止」 @ mavis — docs/changelogs/2026-12-29_release-batch-void-member.md §3{% endcomment %}
+              <span class="rb-muted">已终止</span>
               {% elif row.locked %}
               <span class="rb-muted">已执行</span>
               {% else %}
@@ -285,7 +300,10 @@
                 <span class="rb-muted">顺序已锁定</span>
                 {% endif %}
 
-                {% if row.bypass %}
+                {% if row.void %}
+                {% comment %}CUSTOM-MODIFIED: 2026-12-29 作废成员不给插队控件 @ mavis — docs/changelogs/2026-12-29_release-batch-void-member.md §3{% endcomment %}
+                <span class="rb-muted">已终止 · 不可插队</span>
+                {% elif row.bypass %}
                 <form method="post" action="{% url 'release_batch:bypass' batch.id %}">
                   {% csrf_token %}
                   <input type="hidden" name="item_id" value="{{ row.item_id }}">

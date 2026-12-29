@@ -48,6 +48,14 @@ NOT_STARTED_STATUSES = (
     WORKFLOW_STATUS_MANREVIEWING,
 )
 
+#: **可以移出批次**的工单状态 —— 尚未开始的，加上「已人工终止」的。
+#:
+#: ## CUSTOM-MODIFIED: 2026-12-29 加人工终止 @ mavis
+#: ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+#: 作废（人工终止）的工单仍占着顺序位，必须能把它移走 ——
+#: 否则它会永远卡在批次里，并把后面的工单挡在卡点外面。
+REMOVABLE_STATUSES = NOT_STARTED_STATUSES + (WORKFLOW_STATUS_ABORT,)
+
 #: **已经开始**的工单状态 —— 这些成员的顺序锁定，只读
 STARTED_STATUSES = (
     WORKFLOW_STATUS_QUEUING,
@@ -102,6 +110,52 @@ def is_movable(item):
     if not item.workflow_id:
         return False
     return item.workflow.status in NOT_STARTED_STATUSES
+
+
+def is_removable(item):
+    """该成员能否**移出批次**。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 新增 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+    与 :func:`is_movable`（能否调序）**故意分开**：
+
+    * 作废（人工终止）的工单不需要位置 —— 不可调序；
+    * 但它占着顺序位 —— **必须能移走**，否则永远卡在批次里。
+    """
+    if not item.workflow_id:
+        return False
+    return item.workflow.status in REMOVABLE_STATUSES
+
+
+def locked_refuse_message(item, action="移出批次"):
+    """成员被锁定、不能做这个动作的原因 —— **按状态说准**。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 新增 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3.2
+    原来只有一句"wf#x 已经开始执行，顺序已锁定，不能移出批次。"——
+    对一张**从未执行**、只是被人工终止的工单，这句话是错的。
+    """
+    status = item.workflow.status if item.workflow_id else ""
+    wid = item.workflow_id
+    if status in (
+        WORKFLOW_STATUS_QUEUING,
+        WORKFLOW_STATUS_TIMINGTASK,
+        WORKFLOW_STATUS_EXECUTING,
+    ):
+        return "wf#%s 正在执行中，顺序已锁定，不能%s。" % (wid, action)
+    if status == WORKFLOW_STATUS_FINISH:
+        return "wf#%s 已执行完成，顺序已锁定，不能%s。" % (wid, action)
+    if status == WORKFLOW_STATUS_EXCEPTION:
+        return (
+            "wf#%s 执行异常，顺序已锁定，不能%s；请先处理异常，或中止整个批次。"
+            % (wid, action)
+        )
+    return "wf#%s 当前状态不允许%s（顺序已锁定）。" % (wid, action)
+
+
+def remove_refuse_message(item):
+    """移除被拒的原因（:func:`locked_refuse_message` 的「移出批次」说法）。"""
+    return locked_refuse_message(item, "移出批次")
 
 
 def movable_bounds(members):
@@ -382,7 +436,11 @@ def add_member(batch_id, workflow_id, operator, operator_display="", note=""):
 def remove_member(batch_id, item_id, operator, operator_display="", reason=""):
     """把工单移出批次（**不删工单本身**），并整段重排。
 
+    ## CUSTOM-MODIFIED: 2026-12-29 放开「人工终止」的成员 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
     已开始的成员不允许移除 —— 它的顺序是别人等待的依据。
+    **例外**：作废（人工终止）的成员允许移除 —— 它已经被重提过，
+    留着只会占着顺序位、把后面的工单挡在卡点外面。
     """
     with transaction.atomic():
         batch = _lock_batch(batch_id)
@@ -390,10 +448,8 @@ def remove_member(batch_id, item_id, operator, operator_display="", reason=""):
         item = next((m for m in members if m.id == item_id), None)
         if item is None:
             raise BatchOperationError("该工单不在此批次中。")
-        if not is_movable(item):
-            raise BatchOperationError(
-                "wf#%s 已经开始执行，顺序已锁定，不能移出批次。" % item.workflow_id
-            )
+        if not is_removable(item):
+            raise BatchOperationError(remove_refuse_message(item))
 
         workflow_id = item.workflow_id
         before_seq = item.seq
@@ -449,9 +505,7 @@ def reorder(batch_id, item_id, target_seq, operator, operator_display="", reason
             raise BatchOperationError("该工单不在此批次中。")
 
         if not is_movable(item):
-            raise BatchOperationError(
-                "wf#%s 已经开始执行，顺序已锁定，不能调整。" % item.workflow_id
-            )
+            raise BatchOperationError(locked_refuse_message(item, "调整"))
 
         segment, start_seq, end_seq = movable_segment(members, item)
         if not segment:

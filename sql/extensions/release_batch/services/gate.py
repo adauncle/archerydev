@@ -32,8 +32,10 @@ warn            只提示不拦截
 ``seq`` 是全序时，前置集合恒为 ``seq`` 更小者 ⇒ **数学上不可能出现互相等待**。
 真正会把人卡死的现实场景有三个，本模块都做了检测并给出对应话术：
 
-1. **前置工单已失败 / 已中止**（``workflow_exception`` / ``workflow_abort``）
+1. **前置工单已失败**（``workflow_exception``）
    —— strict 下后续工单被**永久**拦住，批次再也推不动；
+   （``workflow_abort`` 人工终止 = **作废**，已被重提 ⇒ **不挡**后面的工单，
+   见 ``docs/changelogs/2026-12-29_release-batch-void-member.md`` §2）；
 2. **批次内顺序号重复** —— 并发调序（未加锁的旧代码）可能写出重复 ``seq``，顺序不再全序；
 3. **真正的环** —— 防御性检测：在"成员 → 其未完成前置成员"的有向图上做 DFS。
    数据正常时恒为空；一旦有人直接改库把顺序改乱，这一项会真的报出来。
@@ -220,12 +222,15 @@ def detect_cycle(members):
     :return: 构成环的成员 id 列表（正常为空）
     """
     # 边：member -> 未完成的前置成员
+    # （作废成员不算 —— 它不会被"等"，changelog: 2026-12-29_release-batch-void-member.md §3）
     edges = {}
     for m in members:
         edges[m.id] = [
             p.id
             for p in members
-            if p.seq < m.seq and p.workflow.status != WORKFLOW_STATUS_FINISH
+            if p.seq < m.seq
+            and p.workflow.status != WORKFLOW_STATUS_FINISH
+            and not p.is_void()
         ]
 
     WHITE, GREY, BLACK = 0, 1, 2
@@ -257,11 +262,16 @@ def detect_cycle(members):
 
 
 def detect_failed_predecessors(members):
-    """挑出"已失败 / 已中止"的前置成员 —— strict 下它们会永久拦住后续工单。"""
+    """挑出"已失败 / 已中止"的前置成员 —— strict 下它们会永久拦住后续工单。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 作废成员排除 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+    人工终止的成员是**作废**（已被重提），不再属于"卡住后续"的那一类。
+    """
     return [
         m
         for m in members
-        if m.workflow.status in _FAILED_STATUSES
+        if m.workflow.status in _FAILED_STATUSES and not m.is_void()
     ]
 
 
@@ -331,7 +341,15 @@ def check_gate(workflow):
     )
     total = len(members)
     predecessors = [m for m in members if m.seq < item.seq]
-    unfinished = [m for m in predecessors if m.workflow.status != WORKFLOW_STATUS_FINISH]
+    # ★ **作废成员（人工终止）不算前置** ——
+    #   它已经被重提过了，等它"完成"没有意义；
+    #   若把它算进来，strict 下它会**永久**挡住后面的工单。
+    #   关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+    unfinished = [
+        m
+        for m in predecessors
+        if m.workflow.status != WORKFLOW_STATUS_FINISH and not m.is_void()
+    ]
 
     policy = batch.policy
     if policy == POLICY_WARN:

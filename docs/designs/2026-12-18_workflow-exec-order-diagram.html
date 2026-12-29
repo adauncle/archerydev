@@ -70,7 +70,7 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b> + <b>成员资格放宽到「审批中」</b> + <b>删除批次</b>）　·
+    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b> + <b>成员资格放宽到「审批中」</b> + <b>删除批次</b> + <b>作废成员（人工终止）语义修正</b>）　·
     本图最后更新：2026-12-29
   </p>
 </header>
@@ -158,9 +158,9 @@
 </div>
 
 <h2>二、卡点判定流程</h2>
-<p class="hint">先开关、再权限与时间窗、最后顺序卡点 —— 权限不通过时不泄露批次信息；线下手工执行（manual）同样受约束</p>
+<p class="hint">先开关、再权限与时间窗、最后顺序卡点 —— 权限不通过时不泄露批次信息；线下手工执行（manual）同样受约束。<b>人工终止的工单算作废，不参与前置判定</b>（重提后的新单不该被旧单挡住）</p>
 <div class="panel">
-<svg viewBox="0 0 720 596" role="img" aria-label="check_gate 卡点判定流程图">
+<svg viewBox="0 0 720 612" role="img" aria-label="check_gate 卡点判定流程图">
   <defs>
     <marker id="rbArrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" style="fill:var(--ink3)"></path>
@@ -210,37 +210,38 @@
   <text class="t1" x="564" y="302">PASS_NOTE：放行</text>
   <text class="t2" x="564" y="318">bypass 插队 · 标注「已插队」</text>
 
-  <rect class="box" x="130" y="364" width="240" height="76" rx="8"></rect>
+  <rect class="box" x="130" y="364" width="240" height="92" rx="8"></rect>
   <text class="t1" x="250" y="380">按批次策略：前置满足？</text>
   <text class="t2" x="250" y="397">strict：前置全部 finish</text>
   <text class="t2" x="250" y="412">permissive：前置不在执行中</text>
   <text class="t2" x="250" y="427">warn：只提示不拦截</text>
+  <text class="t2" x="250" y="442">人工终止的工单不算前置</text>
   <path class="ln" d="M370 402 H424" marker-end="url(#rbArrow2)"></path>
   <text class="bnd" x="378" y="390">是</text>
-  <path class="ln" d="M250 440 V458" marker-end="url(#rbArrow2)"></path>
-  <text class="bnd" x="258" y="454">否</text>
+  <path class="ln" d="M250 456 V474" marker-end="url(#rbArrow2)"></path>
+  <text class="bnd" x="258" y="470">否</text>
 
   <rect class="ok" x="428" y="380" width="272" height="44" rx="8"></rect>
   <text class="t1" x="564" y="396">PASS：放行执行</text>
   <text class="t2" x="564" y="412">→ execute_workflow 真正执行</text>
 
-  <rect class="focal" x="130" y="462" width="240" height="44" rx="8"></rect>
-  <text class="t1" x="250" y="478">BLOCK：拦截</text>
-  <text class="t2" x="250" y="494">报「该先执行 wf#xxx」</text>
+  <rect class="focal" x="130" y="478" width="240" height="44" rx="8"></rect>
+  <text class="t1" x="250" y="494">BLOCK：拦截</text>
+  <text class="t2" x="250" y="510">报「该先执行 wf#xxx」</text>
 
-  <path class="ln" d="M250 506 V516"></path>
-  <path class="ln" d="M250 516 H165 V524" marker-end="url(#rbArrow2)"></path>
-  <path class="ln" d="M250 516 H555 V524" marker-end="url(#rbArrow2)"></path>
+  <path class="ln" d="M250 522 V532"></path>
+  <path class="ln" d="M250 532 H165 V540" marker-end="url(#rbArrow2)"></path>
+  <path class="ln" d="M250 532 H555 V540" marker-end="url(#rbArrow2)"></path>
 
-  <rect class="box" x="20" y="528" width="290" height="58" rx="8"></rect>
-  <text class="t1" x="165" y="544">人工路径：状态不变</text>
-  <text class="t2" x="165" y="560">调完顺序直接再点「立即执行」</text>
-  <text class="t2" x="165" y="574">manual 同样被拦 · 不置 finish</text>
+  <rect class="box" x="20" y="544" width="290" height="58" rx="8"></rect>
+  <text class="t1" x="165" y="560">人工路径：状态不变</text>
+  <text class="t2" x="165" y="576">调完顺序直接再点「立即执行」</text>
+  <text class="t2" x="165" y="590">manual 同样被拦 · 不置 finish</text>
 
-  <rect class="box" x="410" y="528" width="290" height="58" rx="8"></rect>
-  <text class="t1" x="555" y="544">定时路径：不执行</text>
-  <text class="t2" x="555" y="560">标 workflow_exception + 写明应先执行谁</text>
-  <text class="t2" x="555" y="574">写 Audit；不 raise（否则状态卡住）</text>
+  <rect class="box" x="410" y="544" width="290" height="58" rx="8"></rect>
+  <text class="t1" x="555" y="560">定时路径：不执行</text>
+  <text class="t2" x="555" y="576">标 workflow_exception + 写明应先执行谁</text>
+  <text class="t2" x="555" y="590">写 Audit；不 raise（否则状态卡住）</text>
 </svg>
 </div>
 
@@ -617,6 +618,7 @@
       <tr><td>批量加入的批量语义</td><td><code>services/reorder.py::add_members_batch</code></td><td>Phase 5 已落地：一个事务 · 锁批次行 · 工单号升序 · 部分成功 · 不锁工单行</td></tr>
       <tr><td>列表页批量加入的无权查看过滤</td><td><code>views.py::_split_by_permission</code> + <code>services/board.py::can_view_workflow</code></td><td>Phase 5 已落地：看不见的工单跳过并记原因，不进批次</td></tr>
       <tr><td>成员资格（可加状态）</td><td><code>services/reorder.py::ADDABLE_STATUSES</code></td><td>Phase 6 已落地：<code>workflow_review_pass</code>（已审批通过）+ <code>workflow_manreviewing</code>（<b>审批中</b>）；排队 / 执行中 / 已完成 / 已异常 / 已终止仍拒</td></tr>
+      <tr><td>作废成员（人工终止）不参与判定</td><td><code>models.py::ReleaseBatchItem.is_void</code> + <code>services/gate.py</code> + <code>services/reorder.py::is_removable</code></td><td>2026-12-29 已落地：<code>workflow_abort</code> 的成员是<b>作废</b>（已被重提）⇒ <b>不挡</b>后面的卡点、<b>不进</b>进度分母、<b>不影响</b>批次状态、<b>不会</b>被推成「下一个该执行」；但<b>可移出批次</b>（它占着顺序位）</td></tr>
       <tr><td>卡点话术的审批中分支</td><td><code>services/gate.py::_waiting_review_text</code> + <code>_status_text</code></td><td>Phase 6 已落地：<b>卡点语义不变</b>（strict 下审批中的前置成员照样挡住后面的）；话术补「还在审批中，要等它审批通过并执行完成后才轮到它」</td></tr>
       <tr><td>看板 / 列表页的审批中提示</td><td><code>services/board.py::member_view</code> + <code>views.py</code> + 2 个模板</td><td>Phase 6 已落地：审批中的成员标 <code>waiting_review</code>，显示「审批中」且<b>不给「去执行」按钮</b>；「当前应执行」写明它还在审批中</td></tr>
       <tr><td>删除批次（写端点）</td><td><code>sql/extensions/release_batch/views.py::delete</code> + <code>urls.py</code></td><td>Phase 7 已落地：<code>POST /release_batch/&lt;batch_id&gt;/delete/</code>，权限 <code>sql.delete_releasebatch</code>；原因必填</td></tr>

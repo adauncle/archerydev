@@ -145,7 +145,10 @@ def list_view(request):
                 "status_text": board_service.batch_status_text(derived),
                 "finished": counts["finished"],
                 "total": counts["total"],
-                "progress": "%s/%s" % (counts["finished"], counts["total"]),
+                # CUSTOM-MODIFIED: 2026-12-29 进度分母不含作废成员 @ mavis
+                # 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3.3
+                "progress": "%s/%s" % (counts["finished"], counts["effective"]),
+                "void_count": counts["void"],
                 "next_workflow_id": next_item.workflow_id if next_item else None,
                 "next_seq": next_item.seq if next_item else None,
                 # CUSTOM-MODIFIED: 2026-12-29 下一个成员的审批状态 @ mavis
@@ -217,7 +220,10 @@ def detail_view(request, batch_id):
             "policy_choices": POLICY_CHOICES,
             "finished": counts["finished"],
             "total": counts["total"],
-            "progress": "%s/%s" % (counts["finished"], counts["total"]),
+            # CUSTOM-MODIFIED: 2026-12-29 进度分母不含作废成员 @ mavis
+            # 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3.3
+            "progress": "%s/%s" % (counts["finished"], counts["effective"]),
+            "void_count": counts["void"],
             "next_workflow_id": next_item.workflow_id if next_item else None,
             "next_seq": next_item.seq if next_item else None,
             # CUSTOM-MODIFIED: 2026-12-29 下一个成员的审批状态 @ mavis

@@ -101,10 +101,18 @@ class ReleaseBatch(models.Model):
     def item_status_counts(self):
         """成员工单按工单状态分组计数（派生，不落库）。
 
-        :return: dict(total/pending/queuing/executing/timingtask/finished/exception)
+        ## CUSTOM-MODIFIED: 2026-12-29 拆出「作废」口径 @ mavis
+        ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+        ``workflow_abort``（人工终止）的成员是**作废**的 —— 它不计入异常、
+        也不计入进度分母（``effective``）。``total`` 仍是全部成员数
+        （顺序位置、删除确认里的成员数要用它）。
+
+        :return: dict(total/effective/void/pending/queuing/executing/timingtask/finished/exception)
         """
         counts = {
             "total": 0,
+            "effective": 0,
+            "void": 0,
             "pending": 0,
             "queuing": 0,
             "executing": 0,
@@ -123,21 +131,30 @@ class ReleaseBatch(models.Model):
                 counts["timingtask"] += 1
             elif status == WORKFLOW_STATUS_FINISH:
                 counts["finished"] += 1
-            elif status in (WORKFLOW_STATUS_EXCEPTION, WORKFLOW_STATUS_ABORT):
+            elif status == WORKFLOW_STATUS_ABORT:
+                # 作废（人工终止）—— 不是异常，不计入进度
+                counts["void"] += 1
+            elif status == WORKFLOW_STATUS_EXCEPTION:
                 counts["exception"] += 1
             else:
                 counts["pending"] += 1
+        counts["effective"] = counts["total"] - counts["void"]
         return counts
 
     def derive_status(self):
         """批次状态（派生，不落库）。
 
         优先级：aborted → executing → exception → finished → pending。
+
+        ## CUSTOM-MODIFIED: 2026-12-29 作废成员不影响批次状态 @ mavis
+        ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+        分母用**有效成员数**（不含人工终止的作废成员）——
+        作废的工单已被重提，不该让批次显示「有异常」。
         """
         if self.is_aborted:
             return "aborted"
         counts = self.item_status_counts()
-        total = counts["total"]
+        total = counts["effective"]
         if total == 0:
             return "pending"
         if counts["executing"] or counts["queuing"]:
@@ -149,19 +166,30 @@ class ReleaseBatch(models.Model):
         return "pending"
 
     def progress(self):
-        """进度（已完成数 / 总数），列表页显示 "3/8 已完成"。"""
+        """进度（已完成数 / 有效成员数），列表页显示 "3/8 已完成"。
+
+        ## CUSTOM-MODIFIED: 2026-12-29 分母不含作废成员 @ mavis
+        ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3.3
+        """
         counts = self.item_status_counts()
-        return counts["finished"], counts["total"]
+        return counts["finished"], counts["effective"]
 
     def next_item(self):
         """下一个该执行的成员（设计稿 §2）。
 
         = 批次内第一个「未完成且未插队豁免」的工单。
+
+        ## CUSTOM-MODIFIED: 2026-12-29 跳过作废成员 @ mavis
+        ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+        作废（人工终止）的工单不会被推成「下一个该执行」——
+        否则 DBA 会被引导去执行一张已经作废的单。
         """
         for item in self.items.select_related("workflow").order_by("seq", "id"):
             if item.bypass:
                 continue
             if item.is_finished():
+                continue
+            if item.is_void():
                 continue
             return item
         return None
@@ -216,6 +244,20 @@ class ReleaseBatchItem(models.Model):
         super().save(*args, **kwargs)
 
     # ---------------------------------------------------------------- 判定助手
+
+    def is_void(self):
+        """该成员对应的工单是否已被**人工终止**（作废）。
+
+        作废的工单在批次里等于"不在批次里"：不挡后面的卡点、不计进度、
+        不影响批次状态、不会被推成「下一个该执行」——
+        但仍允许手动移出批次（它占着顺序位）。
+
+        ## CUSTOM-MODIFIED: 2026-12-29 新增 @ mavis
+        ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+        """
+        if not self.workflow_id:
+            return False
+        return self.workflow.status == WORKFLOW_STATUS_ABORT
 
     def is_finished(self):
         """该成员对应的工单是否已完成（workflow_finish）。"""

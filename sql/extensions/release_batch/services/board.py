@@ -164,6 +164,10 @@ def member_view(item, user):
         "engineer": "",
         "locked": item.is_locked(),
         "finished": item.is_finished(),
+        ## CUSTOM-MODIFIED: 2026-12-29 带出「作废」标记 @ mavis
+        ## 关联: docs/changelogs/2026-12-29_release-batch-void-member.md §3
+        ## 作废（人工终止）的成员：执行列显示「已终止」、不给插队控件。
+        "void": item.is_void(),
         ## CUSTOM-MODIFIED: 2026-12-29 补「审批中」标记 @ mavis
         ## 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3
         ## 审批中的工单现在也能进批次了 —— 它还没到能执行的时候，

@@ -225,6 +225,10 @@
         <li><span class="pill p-info">warn</span> 只提示不拦，允许强行执行</li>
       </ul>
       <p class="note">默认 <b>strict</b>：顺序不对就执行不了，拦截时给出"该先执行 wf#xxx"。</p>
+      <p class="note"><b>人工终止 = 作废（2026-12-29 修正）</b>：<code>workflow_abort</code> 的成员是<b>被重提掉的旧单</b>，
+      在任何强度下都<b>不算前置</b>（不挡后面的工单），也<b>不进进度分母</b>、<b>不影响批次状态</b>；
+      但它仍占着顺序位 —— 看板给「移除」按钮（不给插队）。<code>workflow_exception</code>（执行异常）待遇相反：
+      <b>挡</b>后面的工单，并让批次显示「有异常」。</p>
     </div>
   </div>
 </div>
@@ -250,6 +254,7 @@
         <tr class="cur"><td><b>3</b></td><td><b>152</b></td><td><b>回填历史数据</b></td><td>app_db / …</td><td>DML</td><td><span class="pill p-warn">待执行</span></td><td><span class="btn p">立即执行</span><span class="btn">上移</span><span class="btn">下移</span></td></tr>
         <tr><td>4</td><td>153</td><td>建索引</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
         <tr><td>5</td><td>155</td><td>切换发版开关</td><td>app_cfg / …</td><td>DML</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
+        <tr><td>2b</td><td>151b</td><td>加字段（旧单 · 已终止）</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-dan">已终止</span></td><td><span class="btn d">已终止 · 不可插队</span><span class="btn d">移除</span></td></tr>
       </tbody>
     </table>
   </div>

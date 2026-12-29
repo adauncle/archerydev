@@ -142,7 +142,7 @@
           <span class="rb-muted">—</span>
           {% endif %}
         </td>
-        <td>{{ row.progress }} 已完成</td>
+        <td>{{ row.progress }} 已完成{% if row.void_count %}<br/><span class="rb-muted">另有 {{ row.void_count }} 个已终止</span>{% endif %}</td>
         <td><span class="rb-badge {{ row.status }}">{{ row.status_text }}</span></td>
         <td>
           {% if row.next_workflow_id %}
