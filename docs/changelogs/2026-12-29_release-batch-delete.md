@@ -9,6 +9,8 @@
 > **影响范围**：主改 `sql/extensions/release_batch/`（本项目自有 app）；
 > `sql/models.py` 增一个权限码、`sql/templates/sqlworkflow.html` **不动**。
 > **生产环境**：**零改动** —— 本轮只在 134 dev 验收，生产发布未授权。
+> **附**：浏览器实拍环节发生过一次**误删真实批次**的事故，已按 binlog 原始行镜像精确还原 ——
+> 过程、根因与验证见 **§6**。
 
 ---
 
@@ -179,9 +181,119 @@
 | Z4 用户的 3 个批次仍在（id=42 / 26 `20261229`、id=13 `阿萨大大`） | PASS |
 | Z5 用户的 `wf#10306` 仍在 | PASS |
 
-## 6. 踩坑记录
+> ⚠️ Z4 / Z5 这两条断言的**时间点**是自动化 E2E 结束的那一刻。
+> 之后的浏览器实拍环节又点掉了其中 2 个批次 —— 详见 **§6**；已按 binlog 原始行镜像精确还原，
+> 还原后的最终状态见 **§6.5**。
 
-### 6.1 Django 的 `AddField` 会**顺手把 DB 默认值删掉** ⇒ 迁移必须显式补回
+## 6. 浏览器实拍事故与精确还原
+
+### 6.1 事故经过
+
+时间线（134 dev，2026-12-29）：
+
+| 时刻 | 事件 |
+|---|---|
+| 13:43:54 | 实拍批次「rb_p7_browser 批次 A」（id=63，含 1 个成员 `wf#10367`）被删除 —— **本次是预期的**（留痕 id=105，原因「测试哦」） |
+| 13:44:04 | **误删**真实批次 id=13「阿萨大大」（留痕 id=106，原因「测试」） |
+| 13:44:08 | **误删**真实批次 id=42「20261229」（留痕 id=107，原因「测试」） |
+
+过程：Phase 7 需要"人点一次按钮"的实拍证据。内置浏览器与用户自己的 Chrome 不互通，
+于是请用户在**自己已登录 dev 的 Chrome** 里点行内「删除」。
+
+问题在于：**实拍是在用户的真实批次列表页上进行的**，页面上同时陈列着用户自己的 3 个真实批次。
+用户连续点了三次同一列的「删除」按钮 —— 第一次点中实拍批次（正确），后两次点中了真实批次。
+
+### 6.2 根因（三层）
+
+| 层级 | 问题 |
+|---|---|
+| **执行环节** | 真跑验证**不该在用户真实数据所在的位置上做破坏性操作**。正确做法是先用独立筛选条件 / 专用测试账号把列表收敛到只有测试数据，再点按钮。 |
+| **产品缺口** | 删除**不可逆，且没有任何恢复路径**。留痕活下来了（这是 §2.3 的设计价值），但**批次本身真没了** —— 唯一的救法是手工从 binlog 还原（本次即如此）。 |
+| **交互缺口** | ① 确认弹窗（`window.prompt`）只说了"会清除顺序记录、工单不受影响"，**没有明说"不可撤销"**；② 删除成功后列表按创建时间倒序重排、其余行上移，而删除按钮在每行同一列同一位置 —— 连续点击时"第几次点击"与"第几行批次"很容易对不上。 |
+
+### 6.3 还原方法：从 binlog 取原始行镜像，逐列写回
+
+数据源：dev 的 MySQL binlog（`log_bin=ON`，`binlog_format=ROW`）⇒ DELETE 事件里带**被删前的完整行镜像**。
+
+```bash
+# binlog 文件在 /dbdata/mysql/binlog/（不是 datadir）
+mysqlbinlog --base64-output=DECODE-ROWS --verbose \
+  --start-datetime="2026-12-29 13:40:00" \
+  --stop-datetime="2026-12-29 13:46:00" \
+  /dbdata/mysql/binlog/mysql-bin.000017 > /tmp/_rb_p7_bl.txt
+```
+
+解码结果里，`### DELETE FROM \`archery_prod\`.\`release_batch\`` 之后的 `###   @N=value`
+就是该行的逐列值；`@1` 是主键。本次命中 3 条 DELETE（id=63 / 13 / 42），
+取回 id=13、id=42 的完整镜像。
+
+还原时**走原生 SQL 而不是 ORM**：
+
+> `ReleaseBatch.create_time` 是 `auto_now_add=True` ⇒ ORM 一律把时间戳覆盖成"现在"，
+> 原始微秒精度会丢 ⇒ 用 `INSERT INTO release_batch (...) VALUES (...)` 原样写回。
+
+还原前先落一份可回滚快照（三张表全量 JSON）⇒ **还原这个动作本身也可回滚**。
+
+还原内容：
+
+| 动作 | 说明 |
+|---|---|
+| `INSERT release_batch` × 2 | 按 binlog 镜像逐列写回 id=13 / id=42 |
+| `UPDATE release_batch_log` × 3 | 留痕 id=35 / 36 挂回批次 13、id=74 挂回批次 42，并把 `batch_name` 补上 |
+
+> 留痕的 `batch_id` 之所以是 NULL，是 §2.3 的 `SET_NULL` 在批次被删时把 FK 置空了 ——
+> 批次回来后，把这 3 条孤儿留痕**挂回原批次**，历史才是连着的。
+
+### 6.4 还原后的验证（真实 HTTP 打运行中的 gunicorn:9003）
+
+| 断言 | 结果 |
+|---|---|
+| 列表页 `/release_batch/list/` 里的批次 id 集合 | `[13, 26, 42]` —— **PASS** |
+| id=13 行：名字「阿萨大大」/ 需求链接「阿三大苏打」/ 创建时间 2026-12-28 10:59 / 状态「已中止」 | **PASS** |
+| id=26 行：需求链接「智能风控系统逾期报表二期需求…」/ 创建时间 2026-12-28 13:48 / 状态「待执行」 | **PASS** |
+| id=42 行：创建时间 2026-12-29 10:32 / 状态「待执行」 | **PASS** |
+| 已删的测试批次名不出现在列表页 | **PASS** |
+| 看板 `/release_batch/detail/13/` 含中止原因「阿松大」+ 「中止批次」「新建上线批次」两条留痕 | **PASS** |
+
+DB 层核对（还原脚本输出）：
+
+```
+id=13 name='阿萨大大' demand='阿三大苏打' group=9 policy=strict by='archery'/'Archery Admin (Prod)'
+     create=2026-12-28 10:59:36.638758 finish=None aborted=True abort_reason='阿松大'
+     abort_time=2026-12-28 10:59:45.758701
+id=42 name='20261229' demand='' group=9 policy=strict by='archery'/'Archery Admin (Prod)'
+     create=2026-12-29 10:32:27.956206 finish=None aborted=False
+```
+
+⇒ 与 binlog 镜像**逐列一致**（含微秒）。
+
+### 6.5 还原后的最终状态
+
+| 对象 | 状态 |
+|---|---|
+| `release_batch` | 3 行：id=13 / 26 / 42（用户的原始批次，全部还原） |
+| `release_batch_item` | 0 行 —— 被误删的 2 个批次本来就没有成员（留痕原文即"成员 0 个：（空批次）"） |
+| `release_batch_log` | **8 行**：id=35 / 36（→批次 13）、43（→批次 26）、74（→批次 42）为正常历史；id=104 / 105 是实拍测试批次的痕迹；**id=106 / 107 是本次事故的两条删除留痕 —— 故意保留**（见 §6.6） |
+| `wf#10306` / `wf#10367` | `wf#10306`（用户的）不受影响；`wf#10367`（实拍造的）已随残留清理删除 —— 删除批次不删工单，工单是单独清的 |
+| 实拍测试对象 | 归零：测试工单 `wf#10367`（含级联 2 行）、测试实例 `rb_p7_browser_mysql`（含级联 42 行）已删；测试账号 `rb_p7_browser` 已**停用 + 改随机密码**（不硬删，避免会话等 FK 断裂）。注：按 `session_data LIKE '%rb_p7_browser%'` 清会话命中 0 行 —— 会话内容是 base64 编码，LIKE 匹配不到；账号已停用，其残留会话本就不能再登录 |
+
+### 6.6 事故留痕**故意不删**
+
+id=106 / 107 是"谁在何时以什么原因删了这个批次"的真实记录 —— **删掉它们等于把事故抹掉**。
+按本项目"留痕是审计事实、不是可清理的噪声"的约定，这两条保持原样。
+
+### 6.7 后续改进建议（**本轮未实施**，需单独决策）
+
+| # | 建议 | 说明 |
+|---|---|---|
+| A | 确认弹窗加「**此操作不可撤销**」 | 现在 `window.prompt` 的文案没把这层意思写死 |
+| B | 删除成功后提示里写明被删批次名 | 现在提示里已经有批次名（`已删除批次「X」`），可再加粗 / 加"刚删除的是" |
+| C | **软删除 + 「已删除批次」回收页** | 唯一能根治"不可逆"的做法；工作量最大，价值也最高 |
+| D | 真跑验证纪律：破坏性操作只在**专用测试账号 + 独立筛选条件**下做 | 流程侧闭环，成本最低 —— 本次事故的直接成因 |
+
+## 7. 踩坑记录
+
+### 7.1 Django 的 `AddField` 会**顺手把 DB 默认值删掉** ⇒ 迁移必须显式补回
 
 **现象**：迁移 0003 应用后，代码回滚到旧版本，旧代码每写一条留痕就炸：
 
@@ -211,7 +323,7 @@ migrations.RunSQL(
 ⇒ 旧代码 INSERT 时 MySQL 用 `DEFAULT ''` 兜底，新代码仍显式写值。
 **迁移可回滚、代码可回退** —— 这条对 110 prod 发布尤其重要（发布要回退时不会整片炸）。
 
-### 6.2 迁移回滚**半途失败**会留下"迁移记录说已应用、列却没了"的半截状态
+### 7.2 迁移回滚**半途失败**会留下"迁移记录说已应用、列却没了"的半截状态
 
 **现象**：`migrate release_batch 0002` 在 `MODIFY batch_id bigint NOT NULL` 这一步失败
 （表里还有 `batch_id IS NULL` 的行 ⇒ 1138）。此时：
@@ -234,7 +346,7 @@ python manage.py migrate release_batch
 > MySQL 的 DDL 不在事务里 ⇒ 迁移失败**不会**自动回滚已执行的 DDL ⇒ 回滚前必须先清干净
 > `batch_id IS NULL` 的行，否则 `MODIFY ... NOT NULL` 必炸。
 
-### 6.3 端到端清理漏了"批次名快照为空串"的留痕
+### 7.3 端到端清理漏了"批次名快照为空串"的留痕
 
 **现象**：清理脚本断言"演练留痕残留 = 0"通过，但库里实际还躺着 4 行。
 
@@ -245,7 +357,46 @@ python manage.py migrate release_batch
 **修法**：清理条件补一条 `operation_info__startswith="E2E"`，且 E2E 建留痕时显式传
 `batch_name`（旧模型没有这个字段 ⇒ 条件带上，保证同一套脚本能跑改前 / 改后两侧）。
 
-## 7. 关联文件
+### 7.4 Archery 的登录 POST 端点是 `/authenticate/`，**不是** `/login/`
+
+**现象**：脚本 `POST /login/` 返回 200（拿到的是**登录页 HTML**，不是登录成功），
+后续打业务页拿回来的 HTML 里一条数据都没有 —— 看着像"数据全没了"，实际是**根本没登录上**。
+
+**根因**：`/login/` 只是 GET 表单页 + 下发 `csrftoken` cookie；
+真正的登录接口是 `sql/urls.py:84` 的 **`/authenticate/`**（`common/auth.py:authenticate_entry`），
+返回 JSON `{"status": 0, "msg": "ok", "data": null}`。少带 csrf token 则直接 403。
+
+**修法**（脚本里的固定三步）：
+
+```python
+s.get(BASE + "/login/")                       # ① 拿 csrftoken cookie
+s.post(BASE + "/authenticate/",                # ② POST 到真正的端点
+       data={"username": u, "password": p, "csrfmiddlewaretoken": csrf},
+       headers={"X-CSRFToken": csrf, "Referer": BASE + "/login/"})
+assert '"status": 0' in r.text                 # ③ 先断言登录成功，再打业务页
+```
+
+> 断言登录那一步不能省 —— 否则"没登录上"会被误判成"数据没了"。
+
+### 7.5 误删数据的精确还原：MySQL binlog 的 ROW 行镜像
+
+**要点**（本次全部踩过）：
+
+1. **binlog 文件在 `/dbdata/mysql/binlog/`**，不在 `datadir`（`SHOW VARIABLES LIKE 'datadir'` 指向的是数据目录）。
+2. `mysqlbinlog --base64-output=DECODE-ROWS --verbose --start-datetime=… --stop-datetime=…`
+   解码出的 `###   @N=value` 就是**被删前的完整行镜像**，`@1` 是主键。
+3. **不要用 awk 过滤 `###` 行**：DELETE 事件里还有 `### WHERE` 一行，会把计数吃掉，容易漏掉真正的列值。
+   解码结果**落文件、用 Python 解析**最稳。
+4. **还原必须走原生 SQL**：模型里的 `create_time` 是 `auto_now_add=True`，
+   ORM 一律覆盖成"现在" ⇒ 原始微秒时间戳丢失 ⇒ 还原失真。
+5. **还原前先落全量快照**（三张表 JSON）⇒ 还原这个动作本身也可回滚。
+
+### 7.6 事故留痕不能"清理干净"
+
+误删产生的 `delete` 留痕（id=106 / 107）是审计事实 —— 清掉它等于把事故抹掉。
+自动化 E2E 的留痕可以清（可重建、已在上文 §7.3 固化清理条件），**人操作留下的留痕不清**。
+
+## 8. 关联文件
 
 - `sql/extensions/release_batch/{models,views,urls,admin}.py`
 - `sql/extensions/release_batch/services/{reorder,notify}.py`
@@ -255,3 +406,5 @@ python manage.py migrate release_batch
 - `docs/designs/2026-12-18_workflow-exec-order-{design.md,design.html,diagram.html,dev-plan.md}`
 - `docs/manuals/2026-12-28_release-batch-usage.html`
 - `scripts/_e2e_rb_p7.py`、`scripts/_ab_rb_p7.py`、`scripts/_rb_p7_head_gen.py`（不入库）
+- 事故还原相关（不入库）：`scripts/_recover_rb_p7_binlog3.sh`、`scripts/_parse_rb_p7_binlog.py`、
+  `scripts/_restore_rb_p7_batches.py`、`scripts/_http_recheck_rb_p7_restore.py`
