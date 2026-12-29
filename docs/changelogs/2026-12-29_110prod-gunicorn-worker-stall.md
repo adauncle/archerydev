@@ -627,3 +627,68 @@ try5 login=000 time=8.002   ← 又超时
 
 ⇒ 以后判断"是不是又假死了"，不要只看 worker 的 wchan，
 **必须同时看 `ss -tn state established '( sport = :9123 )'` 的 Recv-Q 列 + 实打一次请求的响应时间**。
+
+---
+
+## 13. 治本上线：110 prod 切 gthread（2026-12-29 18:00，已授权执行）
+
+### 13.1 为什么必须切、不能只重启
+
+只重启的实测边界（17:50 那一轮）：
+
+| 时刻 | worker 状态 | 到 9123 的并发连接 | 探测 |
+|---|---|---|---|
+| 17:48（故障中） | 4 个全 `sk_wait_data` | 17 条，Recv-Q 堆 4.6~5.4KB | 5 次里 2 次超时 |
+| 17:54（重启后 3.5 分钟） | 4 个全 `sk_wait_data` | **0 条** | 8 次全 200（0.014s） |
+| **17:58（重启后 7 分钟）** | **4 个全 `sk_wait_data`** | **23 条，堆到 7.2KB** | **8 次全超时** |
+
+⇒ **单纯重启只能撑约 7 分钟**：它清空了积压，但 **sync worker 的并发槽位仍然是 4**，
+而常态并发连接是 17~23 条 ⇒ 必然重新堆满。要真正止血只能把槽位从 4 提到 32。
+
+### 13.2 变更内容（只有一行）
+
+```diff
+- ExecStart=.../gunicorn archery.wsgi:application -w 4 -b 0.0.0.0:9123 --access-logfile - --error-logfile - --timeout 120
++ ExecStart=.../gunicorn archery.wsgi:application -w 4 --worker-class gthread --threads 8 -b 0.0.0.0:9123 --access-logfile - --error-logfile - --timeout 120
+```
+
+`-w 4` / `--timeout 120` / 端口 / 日志参数 **一律不动**。
+
+**安全措施**：
+
+- unit 已备份到 `/etc/systemd/system/archery-v114-gunicorn.service.bak.202612291800`
+  （改前 md5 `0a5227ece680fdac4da172377ff6b0a1`）
+- `sed` 前校验目标模式**恰好命中 1 次**，否则中止且不做任何修改
+- **60 秒内不就绪自动回滚**（恢复备份 + daemon-reload + restart）
+- **qcluster 未动**、代码未改、数据库未碰
+- 回滚命令：
+
+```bash
+cp -a /etc/systemd/system/archery-v114-gunicorn.service.bak.202612291800 \
+      /etc/systemd/system/archery-v114-gunicorn.service
+systemctl daemon-reload && systemctl restart archery-v114-gunicorn
+```
+
+### 13.3 切换结果
+
+| 项 | 切换前 | 切换后 |
+|---|---|---|
+| `ExecStart` | `-w 4 -b ...`（无 worker-class） | `-w 4 --worker-class gthread --threads 8 -b ...` |
+| master | 128720 | **58541**（18:01:18 启动） |
+| **worker 主线程 wchan** | `poll_schedule_timeout`（sync） | **`ep_poll`**（gthread）⇒ 机制已切换 |
+| worker 线程数 | 9 | 11 ~ 17（gthread 线程池按需增长） |
+| `/login/` 探测 | 8 次全超时 | **10 次全 200**，0.014 ~ 0.063s |
+| 到 9123 的连接 | 23 条，Recv-Q 堆到 7.2KB | **3 条，Recv-Q 全 0** |
+| 切换后 `WORKER TIMEOUT` / `no URI read` / `SIGKILL` | 近 30 分钟 6 次 WORKER TIMEOUT | **0 / 0 / 0** |
+| MySQL | Threads_connected 22 | **27**（在 32 个槽位内）/ Max_used 56 / max_connections 2000 ⇒ 吃得下 |
+| 内存 available / swap used | 1573 MB / 6867 MB | **1567 MB / 6442 MB** ⇒ **gthread 没多吃内存** |
+| restart 耗时 | 53 秒 | 32 秒 |
+| 就绪 | — | 第 4 次探测返回 200 |
+
+### 13.4 gthread 之后仍然成立的边界
+
+- **卡住的线程不会被回收**：gthread 的 `--timeout` 变成 worker 心跳语义，
+  单条卡连接只占一个线程，不再拖垮整个 worker，但**那条线程会一直占着**。
+  ⇒ 客户端侧的「限并发」（§11.4）依然该做。
+- **DB 持久连接上限约 32 条**（`CONN_MAX_AGE=50` ⇒ 每线程至多 1 条），
+  prod `max_connections=2000`、实测 Threads_connected 27 ⇒ 余量充足。
