@@ -1,6 +1,6 @@
 # 上线工单顺序（上线批次）· 开发规划
 
-> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **列表页勾选批量加入** / **成员资格放宽到「审批中」**）—— **Phase 4 待开工（110 prod 发布）**
+> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **列表页勾选批量加入** / **成员资格放宽到「审批中」** / **删除批次**）—— **Phase 4 待开工（110 prod 发布）**
 > **置顶位置**：本文是「开发规划」的**唯一权威来源**；设计稿（§0）、速览页、架构图页都只链接它
 > 关联设计：`docs/designs/2026-12-18_workflow-exec-order-design.md`
 > 架构图：`docs/designs/2026-12-18_workflow-exec-order-diagram.html`
@@ -33,7 +33,8 @@
 | Phase 3 | 工单列表页两列 + 批次筛选 + 权限（菜单已在 Phase 1） | `sql/templates/sqlworkflow.html` | dev UI 验证 | Phase 1 | ✅ **已完成 2026-12-28** |
 | Phase 5 | 工单列表页**勾选批量加入**（部分成功 + 逐条原因） | `services/reorder.py` + `views.py` + `sqlworkflow.html` | dev 端到端 + pytest | Phase 2 | ✅ **已完成 2026-12-28** |
 | Phase 6 | **成员资格放宽到「审批中」**（先把上线顺序排好，等过审再执行） | `services/reorder.py` + `services/gate.py` + 看板/列表页 | dev 端到端 + pytest | Phase 5 | ✅ **已完成 2026-12-29** |
-| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 | 待开工 |
+| Phase 7 | **删除批次**（列表页 + 看板入口；原因必填；独立权限码；留痕存活） | `services/reorder.py` + `views.py` + 2 个模板 + 2 个 migration | dev 端到端 + pytest | Phase 6 | ✅ **已完成 2026-12-29** |
+| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 | 待开工 |
 
 > **状态只在本文件维护**（本文件是开发规划的唯一权威来源），设计稿 §0 与速览页不重复记进度。
 
@@ -307,12 +308,33 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 - 已有批次的成员**零影响**（不追溯改任何已有成员）；
 - **无 migration**（只改判定逻辑，不改数据模型）。
 
+### 6.5.3 Phase 7 —— 删除批次（2026-12-29 已完成）
+
+| # | 任务 | 落位 | 说明 |
+|---|------|------|------|
+| 1 | 服务层 `delete_batch` | `services/reorder.py` | 单事务 + 锁批次行；**在跑的成员一律拒绝删**；原因必填；先留痕后删批次 |
+| 2 | 留痕存活 | `models.py` + `migrations/0003` | `ReleaseBatchLog.batch` 改 `SET_NULL` + 新增 `batch_name` 快照 ⇒ 批次删了留痕还在 |
+| 3 | 视图 / 路由 / admin | `views.py` + `urls.py` + `admin.py` | 写端点 `POST /release_batch/<id>/delete/`；留痕 admin 加批次名 |
+| 4 | 权限码 | `sql/models.py` + `migrations/0004` | 新增 `delete_releasebatch`（**独立**于 `change_releasebatch`） |
+| 5 | 前端 | `templates/release_batch/{list,detail}.html` | 列表页行内 + 看板工具栏；`window.prompt` 收原因 |
+| 6 | 通知 | `services/notify.py::notify_deleted` | 复用既有批次事件通道；组装在删除之前做 |
+| 7 | 端到端 | 134 dev | 真实 HTTP + A/B 对照 + 落库核对 + 残留清零 |
+
+→ 详见 `docs/changelogs/2026-12-29_release-batch-delete.md`。
+
+**Phase 7 的两个坑点**：
+
+- **工单本身不能删** —— `ReleaseBatchItem.workflow` 是 `OneToOneField(on_delete=CASCADE)`，
+  删**批次**级联删的是**成员行**，`SqlWorkflow` 不受影响（反过来删工单才会带走成员行）；
+- **留痕要活下来** —— `ReleaseBatchLog.batch` 若还是 `CASCADE`，批次一删留痕全没了 ⇒
+  必须改 `SET_NULL`（这会出 migration，落在 `release_batch` app，不碰 `sql` app 的迁移序列）。
+
 ## 7. 验证手段矩阵
 
 | 手段 | 覆盖 | 何时用 |
 |------|------|--------|
 | pytest | 模型、不变式、gate 判定、重排原子性 | 每个 Phase 的代码提交前 |
-| 134 dev 端到端（真跑） | 错序被拦 → 调序 → 放行；定时到点被卡；列表页两列与批次筛选；勾选批量加入；审批中的工单进批次 | Phase 1 / Phase 2 / Phase 3 / Phase 5 / Phase 6 |
+| 134 dev 端到端（真跑） | 错序被拦 → 调序 → 放行；定时到点被卡；列表页两列与批次筛选；勾选批量加入；审批中的工单进批次；删除批次 | Phase 1 / Phase 2 / Phase 3 / Phase 5 / Phase 6 / Phase 7 |
 | 浏览器 E2E | 页面渲染、交互、角色可见范围 | Phase 3（本次以 **HTTP 级**端到端覆盖两列与筛选，浏览器点击级验证留作可选补充） |
 | 110 prod 只读预检 | 环境适配点核对 | Phase 4 前 |
 | 110 prod 冒烟 | 部署后功能可用性 | Phase 4 后 |

@@ -1238,6 +1238,11 @@ class Permission(models.Model):
             ("view_releasebatch", "查看上线批次"),
             ("add_releasebatch", "新建上线批次"),
             ("change_releasebatch", "调整上线批次"),
+            ## CUSTOM-MODIFIED: 2026-12-29 新增第 5 个权限码（删除批次） @ mavis
+            ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.4
+            ## sql.delete_releasebatch —— 删除上线批次（独立于 change_releasebatch：
+            ## 删除不可逆、且会抹掉批次历史，不与「调整顺序」混用一个权限）
+            ("delete_releasebatch", "删除上线批次"),
         )
 
 

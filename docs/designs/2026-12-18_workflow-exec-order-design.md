@@ -397,6 +397,33 @@ check_gate(workflow):
 
 > 批次创建本身：批次列表页「新建批次」（名称 / 需求链接 / 主组 / 卡点强度），权限 `add_releasebatch`。
 
+### 5.6 删除批次（2026-12-29）
+
+批次是 DBA 排上线顺序的工具，**不能只建不删** —— 批次名写错、批次空了、
+一次上线结束后历史堆在列表页，都需要清理。
+
+| 项 | 规则 |
+|---|---|
+| 删什么 | 删 `ReleaseBatch` → 级联删 `ReleaseBatchItem`（成员）；**`SqlWorkflow`（工单本身）不删** —— 工单及其执行历史原样保留 |
+| 删不掉的情况 | 批次里有成员处于 `workflow_queuing` / `workflow_timingtask` / `workflow_executing`（正在排队 / 定时执行 / 执行中）⇒ **拒绝**，理由：这些工单正在跑，删批次会让它们失去上线顺序依据 |
+| 删除原因 | **必填**（与「中止批次」「插队豁免」一致） |
+| 权限 | `delete_releasebatch`（**独立权限码**，与 `change_releasebatch` 分开）—— 删除不可逆、且会抹掉批次历史，不与「调整顺序」混用一个权限 |
+| 入口 | 批次列表页行内「删除」按钮 + 批次看板工具栏「删除批次」按钮 |
+
+**留痕怎么活下来**：`ReleaseBatchLog.batch` 原本 `on_delete=CASCADE` ⇒ 批次一删，留痕也没了。
+改成 `SET_NULL + null=True`，并新增 `batch_name`（批次名快照）⇒
+批次删掉后，「谁在何时以什么原因删了哪个批次（含哪几个工单）」这条留痕**仍在库里**，
+在 admin 的「上线批次操作留痕」里可查。删除时先写 `delete` 留痕，再删批次。
+
+> ★ **新增列必须留 DB 层默认值**：Django 的 `AddField` 会先加 `DEFAULT ''` 再
+> **`DROP DEFAULT`** ⇒ 列最终没有默认值 ⇒ 迁移已应用但代码回滚时，
+> 旧代码 INSERT 不带这一列 ⇒ MySQL 报 `1364 Field ... doesn't have a default value`
+> ⇒ 每写一条留痕都炸。迁移里补一条 `RunSQL` 把默认值留在列上（见
+> `docs/changelogs/2026-12-29_release-batch-delete.md` §6.1）。
+
+**通知**：批次删掉 ⇒ 里面的工单不再受上线顺序约束 ⇒ 通知成员工单提交人 + 批次创建人
+（复用既有的批次事件通道，不新建通道；组装在删除之前做，发送失败不影响删除）。
+
 ## 6. 页面设计
 
 ### 6.1 上线批次列表 `/release_batch/list/`
@@ -409,6 +436,7 @@ check_gate(workflow):
 | 状态 | pending / executing / finished / exception / aborted（派生） |
 | **下一个该执行** | wf#152（顺序 3/8）← 最有用的一列 |
 | 所属组 / 创建人 / 创建时间 | |
+| **操作** | 「删除」按钮（权限 `delete_releasebatch`；点开先填删除原因，见 §5.6） |
 
 筛选：状态、组、时间范围、名称搜索。
 
@@ -424,7 +452,7 @@ check_gate(workflow):
 │  ✗ 提示条: 检测到批次内顺序互相等待，请调整顺序或用插队豁免解开      │
 │                                                                  │
 │  ▶ 当前应执行: wf#152 risk_hit_vehicle (顺序 3/8)   [去执行]     │
-│  [加入工单: 工单号] [卡点强度: strict ▾] [中止批次: 原因]         │
+│  [加入工单: 工单号] [卡点强度: strict ▾] [中止批次: 原因] [删除批次] │
 ├──────────────────────────────────────────────────────────────────┤
 │ 序 │ 工单 │ 名称         │ 实例/库    │ 状态     │ 执行 │ 批次操作 │
 │  1 │ 150  │ bankwithhold │ hly_acc/.. │ ✅ 完成  │ 已执行│ 顺序锁定 │
@@ -525,6 +553,7 @@ check_gate(workflow):
 | 看批次里**别的组**的成员工单 | 仍按**该工单自己的权限**判定：无权查看的成员在看板上只显示工单号与状态，名称 / 实例 / 库名打码 |
 | 建批次 | `add_releasebatch`（新 perm）或复用 `sql.sql_submit` |
 | 调整顺序 / 插队 / 加成员 / 移除成员 / 中止批次 | `change_releasebatch`（Django model 默认 perm） |
+| **删除批次** | `delete_releasebatch`（**独立权限码**）—— 删除不可逆、且会抹掉批次历史，与「调整顺序」分开授权（§5.6） |
 | 列表页**批量加入**工单 | `change_releasebatch` |
 | 列表页**新建批次并加入** | `add_releasebatch` + `change_releasebatch` |
 | 执行工单 | **不变**：`sql.sql_execute` / `sql.sql_execute_for_resource_group` + `can_execute` |

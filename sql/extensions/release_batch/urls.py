@@ -25,6 +25,7 @@
     POST /release_batch/<batch_id>/bypass/       插队豁免 / 撤销插队
     POST /release_batch/<batch_id>/abort/        中止批次
     POST /release_batch/<batch_id>/policy/       变更卡点强度
+    POST /release_batch/<batch_id>/delete/       删除批次（Phase 7）
 """
 
 from django.urls import path
@@ -57,4 +58,7 @@ urlpatterns = [
     path("<int:batch_id>/bypass/", views.bypass, name="bypass"),
     path("<int:batch_id>/abort/", views.abort, name="abort"),
     path("<int:batch_id>/policy/", views.policy, name="policy"),
+    ## CUSTOM-MODIFIED: 2026-12-29 Phase 7 删除批次 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §3
+    path("<int:batch_id>/delete/", views.delete, name="delete"),
 ]

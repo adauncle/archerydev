@@ -36,7 +36,18 @@
   .rb-empty { text-align: center; color: #909399; padding: 40px 0; font-size: 13px; }
   .rb-next { color: #409EFF; font-weight: 600; }
   .rb-muted { color: #909399; }
+
+  .rb-alert { border-radius: 6px; padding: 10px 16px; margin-bottom: 16px; font-size: 13px; }
+  .rb-alert-ok { background: #f0f9eb; border: 1px solid #e1f3d8; color: #529b2e; }
+  .rb-alert-err { background: #fef0f0; border: 1px solid #fde2e2; color: #c45656; }
 </style>
+
+{% if flash_msg %}
+<div class="rb-alert rb-alert-ok">{{ flash_msg }}</div>
+{% endif %}
+{% if flash_err %}
+<div class="rb-alert rb-alert-err">{{ flash_err }}</div>
+{% endif %}
 
 <div class="rb-card">
   <form class="rb-filters" method="get" action="">
@@ -111,6 +122,9 @@
         <th>所属组</th>
         <th>创建人</th>
         <th>创建时间</th>
+        {% if can_delete %}
+        <th>操作</th>
+        {% endif %}
       </tr>
     </thead>
     <tbody>
@@ -145,11 +159,48 @@
         <td>{{ row.group_id }}</td>
         <td>{{ row.created_by }}</td>
         <td>{{ row.create_time }}</td>
+        {% if can_delete %}
+        <td>
+          {% comment %}CUSTOM-MODIFIED: 2026-12-29 行内删除批次 @ mavis — docs/changelogs/2026-12-29_release-batch-delete.md §2.6{% endcomment %}
+          <form method="post" action="{% url 'release_batch:delete' row.id %}"
+                onsubmit="return rbDeleteBatch(this, {{ row.id }}, '{{ row.name|escapejs }}', {{ row.total }});">
+            {% csrf_token %}
+            <input type="hidden" name="reason" id="rb-del-reason-{{ row.id }}">
+            <button type="submit" class="btn btn-danger btn-xs">删除</button>
+          </form>
+        </td>
+        {% endif %}
       </tr>
       {% empty %}
-      <tr><td colspan="9" class="rb-empty">暂无上线批次</td></tr>
+      <tr><td colspan="{% if can_delete %}10{% else %}9{% endif %}" class="rb-empty">暂无上线批次</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+
+{% comment %}CUSTOM-MODIFIED: 2026-12-29 删除批次的确认 + 收原因 @ mavis — docs/changelogs/2026-12-29_release-batch-delete.md §2.6{% endcomment %}
+{% if can_delete %}
+<script>
+// 删除批次：弹窗一次完成「提示 + 收删除原因」。取消或留空都不删。
+// 后端还会再校验一次原因（前端校验只是便利，不作为防线）。
+function rbDeleteBatch(form, batchId, name, memberCount) {
+  var tip = '删除上线批次「' + name + '」';
+  if (memberCount > 0) {
+    tip = tip + '（含 ' + memberCount + ' 个工单）';
+  }
+  tip = tip + '\n删除后该批次的上线顺序记录会一并清除，工单本身不受影响。';
+  var reason = window.prompt(tip + '\n\n请输入删除原因（必填）：');
+  if (reason === null) {
+    return false;
+  }
+  reason = reason.replace(/^\s+|\s+$/g, '');
+  if (!reason) {
+    window.alert('删除原因必填。');
+    return false;
+  }
+  document.getElementById('rb-del-reason-' + batchId).value = reason;
+  return true;
+}
+</script>
+{% endif %}
 {% endblock content %}

@@ -112,7 +112,8 @@
       <tr><td>Phase 3</td><td>工单列表页两列 + 批次筛选 + 菜单 + 权限</td><td>dev UI 验证</td><td>Phase 1</td></tr>
       <tr><td>Phase 5</td><td>工单列表页勾选批量加入批次</td><td>dev UI 验证</td><td>Phase 3</td></tr>
       <tr><td>Phase 6</td><td>成员资格放宽到「审批中」的工单（卡点语义不变）</td><td>dev 端到端 + pytest</td><td>Phase 5</td></tr>
-      <tr><td>Phase 4</td><td>110 prod 发布</td><td>只读预检 → 授权 → 发布 → 冒烟</td><td>Phase 2 + 3 + 5 + 6</td></tr>
+      <tr><td>Phase 7</td><td>删除批次（原因必填 / 独立权限码 / 留痕存活）</td><td>dev 端到端 + pytest</td><td>Phase 6</td></tr>
+      <tr><td>Phase 4</td><td>110 prod 发布</td><td>只读预检 → 授权 → 发布 → 冒烟</td><td>Phase 2 + 3 + 5 + 6 + 7</td></tr>
     </tbody>
   </table>
 </div>
@@ -237,7 +238,7 @@
     </div>
     <div class="banner b-next">
       <span>▶</span>
-      <span><b>当前应执行：wf#152 risk_hit_vehicle（顺序 3/8）</b> &nbsp;[去执行] &nbsp;&nbsp; [调整顺序] [插队执行] [中止批次]</span>
+      <span><b>当前应执行：wf#152 risk_hit_vehicle（顺序 3/8）</b> &nbsp;[去执行] &nbsp;&nbsp; [调整顺序] [插队执行] [中止批次] [删除批次]</span>
     </div>
     <table>
       <thead>
@@ -295,6 +296,16 @@
       <code>workflow_finish</code> ⇒ <b>卡点判定天然成立，无需特殊处理</b>。
     </p>
   </div>
+  <div class="card">
+    <h3>删除批次</h3>
+    <ul class="tight">
+      <li>删批次 ⇒ 级联删成员；<b>工单本身不删</b>，执行历史原样保留</li>
+      <li><b>原因必填</b>；有成员正在排队 / 定时 / 执行中 ⇒ <b>拒绝删除</b></li>
+      <li>权限单列 <code>delete_releasebatch</code>，与「调整顺序」分开授权</li>
+      <li>操作留痕随 FK 改 <code>SET_NULL</code> 存活下来，批次名走快照字段</li>
+      <li>批次没了 ⇒ 里面的工单不再受上线顺序约束 ⇒ 通知工单提交人</li>
+    </ul>
+  </div>
 </div>
 
 <h2>六、分期落地</h2>
@@ -305,7 +316,8 @@
   <div class="step"><div class="n">3</div><div class="h">列表页 + 权限</div><div class="d">工单列表加两列与筛选、菜单、两个新 perm</div></div>
   <div class="step"><div class="n">5</div><div class="h">列表页勾选批量加入</div><div class="d">勾选一批工单一次加入批次；不合格的跳过并逐条给原因</div></div>
   <div class="step"><div class="n">6</div><div class="h">成员资格放宽</div><div class="d">「审批中」的工单也能进批次 —— 先排好上线顺序，等过审再按序执行；卡点语义不变</div></div>
-  <div class="step"><div class="n">4</div><div class="h">110 prod 发布</div><div class="d">只读预检 + 授权后发布（含 Phase 5 / 6）</div></div>
+  <div class="step"><div class="n">7</div><div class="h">删除批次</div><div class="d">列表页与看板加删除入口；原因必填；独立权限码；留痕存活</div></div>
+  <div class="step"><div class="n">4</div><div class="h">110 prod 发布</div><div class="d">只读预检 + 授权后发布（含 Phase 5 / 6 / 7）</div></div>
 </div>
 <p class="note">每阶段开工前先确认；批次<b>可选</b>——不建批次则行为与现在完全一致，零侵入。</p>
 

@@ -36,8 +36,11 @@ class ReleaseBatchItemAdmin(admin.ModelAdmin):
 
 @admin.register(ReleaseBatchLog)
 class ReleaseBatchLogAdmin(admin.ModelAdmin):
+    ## CUSTOM-MODIFIED: 2026-12-29 加 batch_name（批次删后留痕靠它认出批次） @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.3
     list_display = (
         "id",
+        "batch_name",
         "batch",
         "operation_type",
         "before_seq",
@@ -46,5 +49,5 @@ class ReleaseBatchLogAdmin(admin.ModelAdmin):
         "create_time",
     )
     list_filter = ("operation_type", "batch")
-    search_fields = ("operation_info", "operator_display")
+    search_fields = ("operation_info", "operator_display", "batch_name")
     ordering = ("-create_time",)

@@ -56,6 +56,9 @@ OPERATION_TYPES = (
     ("unbatch", "撤销插队"),
     ("abort", "中止批次"),
     ("policy_change", "变更卡点强度"),
+    ## CUSTOM-MODIFIED: 2026-12-29 新增「删除批次」操作类型 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md
+    ("delete", "删除批次"),
 )
 
 
@@ -261,14 +264,26 @@ class ReleaseBatchLog(models.Model):
     """上线批次操作留痕。
 
     顺序调整属于生产变更动作，**必须**留痕（谁、何时、从哪到哪、为什么）。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 留痕要在「删除批次」之后活下来 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.3
+
+    ``batch`` 原本是 ``on_delete=CASCADE`` ⇒ 批次一删，留痕跟着全没了，
+    「谁在何时以什么原因删了这个批次」就查不到了。
+    ⇒ 改成 ``SET_NULL + null=True``：批次删掉后留痕行还在，只是 ``batch_id`` 置空；
+    批次名靠 :attr:`batch_name` 快照字段保留 ⇒ admin 里仍看得出是哪个批次。
     """
 
     batch = models.ForeignKey(
         "release_batch.ReleaseBatch",
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="logs",
         verbose_name="上线批次",
     )
+    ## 批次名快照 —— 批次被删后，靠它认出留痕属于哪个批次
+    batch_name = models.CharField("批次名（删除后留痕用）", max_length=100, blank=True, default="")
     operation_type = models.CharField("操作类型", max_length=30, choices=OPERATION_TYPES)
     operation_info = models.CharField("操作说明", max_length=500, blank=True, default="")
     before_seq = models.IntegerField("调整前顺序号", null=True, blank=True)
@@ -284,4 +299,6 @@ class ReleaseBatchLog(models.Model):
         ordering = ("-create_time",)
 
     def __str__(self):
-        return "batch=%s %s %s" % (self.batch_id, self.operation_type, self.operation_info)
+        # 批次被删后 batch_id 为空 ⇒ 用批次名快照兜底，别显示成 "None"
+        name = self.batch.name if self.batch_id else (self.batch_name or "-")
+        return "batch=%s %s %s" % (name, self.operation_type, self.operation_info)

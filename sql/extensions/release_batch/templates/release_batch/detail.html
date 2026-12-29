@@ -135,8 +135,9 @@
 <div class="tab-content">
   <div id="rb-order" role="tabpanel" class="tab-pane fade in active">
     <div class="rb-card">
-      {% if can_change %}
+      {% if can_change or can_delete %}
       <div class="rb-toolbar">
+        {% if can_change %}
         <form method="post" action="{% url 'release_batch:member_add' batch.id %}"
               class="form-inline">
           {% csrf_token %}
@@ -180,6 +181,21 @@
             <button type="submit" class="btn btn-danger btn-sm">中止批次</button>
           </div>
         </form>
+        {% endif %}
+
+        {% if can_delete %}
+        {% comment %}CUSTOM-MODIFIED: 2026-12-29 删除批次 @ mavis — docs/changelogs/2026-12-29_release-batch-delete.md §2.6{% endcomment %}
+        <form method="post" action="{% url 'release_batch:delete' batch.id %}"
+              class="form-inline"
+              onsubmit="return rbDeleteBatch(this, {{ batch.id }}, '{{ batch.name|escapejs }}', {{ total }});">
+          {% csrf_token %}
+          <input type="hidden" name="reason" id="rb-del-reason-{{ batch.id }}">
+          <div class="form-group">
+            <label>删除批次（原因必填）</label>
+            <button type="submit" class="btn btn-danger btn-sm">删除批次</button>
+          </div>
+        </form>
+        {% endif %}
       </div>
       {% endif %}
 
@@ -346,4 +362,30 @@
     </div>
   </div>
 </div>
+
+{% comment %}CUSTOM-MODIFIED: 2026-12-29 删除批次的确认 + 收原因 @ mavis — docs/changelogs/2026-12-29_release-batch-delete.md §2.6{% endcomment %}
+{% if can_delete %}
+<script>
+// 删除批次：弹窗一次完成「提示 + 收删除原因」。取消或留空都不删。
+// 后端还会再校验一次原因（前端校验只是便利，不作为防线）。
+function rbDeleteBatch(form, batchId, name, memberCount) {
+  var tip = '删除上线批次「' + name + '」';
+  if (memberCount > 0) {
+    tip = tip + '（含 ' + memberCount + ' 个工单）';
+  }
+  tip = tip + '\n删除后该批次的上线顺序记录会一并清除，工单本身不受影响。';
+  var reason = window.prompt(tip + '\n\n请输入删除原因（必填）：');
+  if (reason === null) {
+    return false;
+  }
+  reason = reason.replace(/^\s+|\s+$/g, '');
+  if (!reason) {
+    window.alert('删除原因必填。');
+    return false;
+  }
+  document.getElementById('rb-del-reason-' + batchId).value = reason;
+  return true;
+}
+</script>
+{% endif %}
 {% endblock content %}

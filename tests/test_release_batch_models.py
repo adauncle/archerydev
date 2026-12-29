@@ -22,7 +22,7 @@
 import pytest
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 
 from sql.extensions.release_batch.models import (
     ReleaseBatch,
@@ -254,12 +254,26 @@ def test_gate_switch_registered_and_default_on():
 
 
 def test_log_operation_types_cover_design(env):
-    """留痕的操作类型覆盖设计稿 §3.2 列出的 8 种。"""
+    """留痕的操作类型覆盖设计稿 §3.2 列出的 8 种 + Phase 7 的「删除批次」。"""
     types = {c[0] for c in ReleaseBatchLog._meta.get_field("operation_type").choices}
     assert types == {
         "create", "add_item", "remove_item", "reorder",
         "bypass", "unbatch", "abort", "policy_change",
+        # CUSTOM-MODIFIED: 2026-12-29 Phase 7 新增 @ mavis
+        # 关联: docs/changelogs/2026-12-29_release-batch-delete.md
+        "delete",
     }
+
+
+def test_log_batch_is_nullable_and_has_name_snapshot(env):
+    """★ 留痕要在「删除批次」之后活下来 ⇒ FK 改 SET_NULL + 批次名快照字段。
+
+    关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.3
+    """
+    field = ReleaseBatchLog._meta.get_field("batch")
+    assert field.null is True
+    assert field.remote_field.on_delete is models.SET_NULL
+    assert ReleaseBatchLog._meta.get_field("batch_name").max_length == 100
 
 
 def test_policy_choices(env):

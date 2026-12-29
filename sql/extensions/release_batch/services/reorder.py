@@ -58,6 +58,18 @@ STARTED_STATUSES = (
     WORKFLOW_STATUS_ABORT,
 )
 
+#: **正在跑**的工单状态（已开始，但还没结束）
+#:
+#: ## CUSTOM-MODIFIED: 2026-12-29 新增，删除批次的护栏用 @ mavis
+#: ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.2
+#: 批次里有这些状态的成员时**不许删批次** —— 它们正在执行，删掉批次会让它们
+#: 失去上线顺序的依据。已结束（完成 / 异常 / 终止）的成员不挡删除。
+RUNNING_STATUSES = (
+    WORKFLOW_STATUS_QUEUING,
+    WORKFLOW_STATUS_TIMINGTASK,
+    WORKFLOW_STATUS_EXECUTING,
+)
+
 #: 可以加入批次的工单状态（设计稿 §5.5）
 #:
 #: - ``workflow_review_pass``  ：已审批通过、尚未执行
@@ -167,9 +179,15 @@ def _resequence(members):
 
 def _write_log(batch, operation_type, operation_info, operator, operator_display,
                before_seq=None, after_seq=None):
-    """写一条操作留痕。"""
+    """写一条操作留痕。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 留痕带批次名快照 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.3
+    批次被删后留痕要活下来 ⇒ 批次名不能只存在 FK 里，得单独存一份快照。
+    """
     return ReleaseBatchLog.objects.create(
         batch=batch,
+        batch_name=(batch.name if batch else "")[:100],
         operation_type=operation_type,
         operation_info=operation_info[:500],
         before_seq=before_seq,
@@ -603,3 +621,73 @@ def change_policy(batch_id, policy, operator, operator_display=""):
             operator_display,
         )
         return {"batch": batch, "before": before, "after": policy, "changed": True}
+
+
+# ==============================================================================
+# 删除批次
+# ==============================================================================
+
+
+def delete_batch(batch_id, reason, operator, operator_display=""):
+    """删除上线批次（**工单本身不删**）。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 新增 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2
+
+    规则：
+
+    1. **原因必填** —— 删除不可逆，得说清为什么；
+    2. 批次里有成员**正在跑**（排队 / 定时执行 / 执行中）⇒ **拒绝**，
+       它们正在执行，删批次会让它们失去上线顺序依据；
+    3. 删的是**批次 + 成员记录**（级联），``SqlWorkflow`` **不动** ——
+       工单及其执行历史原样保留；
+    4. **先留痕再删批次**：留痕表的 FK 是 ``SET_NULL``，批次删了留痕还在，
+       批次名靠快照字段保留。
+
+    :param batch_id: 批次 id
+    :param reason: 删除原因（必填）
+    :param operator: 操作人 username
+    :param operator_display: 操作人显示名
+    :return: ``{"batch_name", "member_count", "workflow_ids", "reason"}``
+    """
+    with transaction.atomic():
+        batch = _lock_batch(batch_id)
+        members = _lock_members(batch_id)
+
+        reason = (reason or "").strip()
+        if not reason:
+            raise BatchOperationError("删除批次必须填写原因。")
+
+        running = [
+            m for m in members if m.workflow and m.workflow.status in RUNNING_STATUSES
+        ]
+        if running:
+            detail = "、".join("wf#%s" % m.workflow_id for m in running)
+            raise BatchOperationError(
+                "批次里有 %s 个工单正在执行 / 排队（%s），"
+                "删掉批次会让它们失去上线顺序的依据，不能删；等它们执行完再删。"
+                % (len(running), detail)
+            )
+
+        workflow_ids = [m.workflow_id for m in members]
+        member_desc = (
+            "、".join("wf#%s" % wid for wid in workflow_ids) if workflow_ids else "（空批次）"
+        )
+        _write_log(
+            batch,
+            "delete",
+            "删除批次「%s」（成员 %s 个：%s）（原因：%s）"
+            % (batch.name, len(workflow_ids), member_desc, reason),
+            operator,
+            operator_display,
+        )
+        # ★ 留痕已写好，现在才删批次 —— ReleaseBatchLog.batch 是 SET_NULL，
+        #   留痕行会留下来（batch_id 置空，batch_name 快照保留批次名）。
+        batch_name = batch.name
+        batch.delete()
+        return {
+            "batch_name": batch_name,
+            "member_count": len(workflow_ids),
+            "workflow_ids": workflow_ids,
+            "reason": reason,
+        }

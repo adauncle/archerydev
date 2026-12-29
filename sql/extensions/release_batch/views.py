@@ -101,6 +101,14 @@ def _redirect_err(batch_id, message):
     return HttpResponseRedirect(url)
 
 
+def _redirect_list_msg(message):
+    """回批次列表页并带一条提示（批次被删后看板已经不存在了）。"""
+    url = reverse("release_batch:list")
+    if message:
+        url = "%s?msg=%s" % (url, quote(message))
+    return HttpResponseRedirect(url)
+
+
 # ==============================================================================
 # 只读页面
 # ==============================================================================
@@ -168,7 +176,15 @@ def list_view(request):
             "keyword": keyword,
             "status_filters": STATUS_FILTERS,
             "can_create": request.user.has_perm("sql.add_releasebatch"),
+            # CUSTOM-MODIFIED: 2026-12-29 删除批次的权限位 @ mavis
+            # 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.4
+            "can_delete": request.user.has_perm("sql.delete_releasebatch"),
             "group_choices": board_service.user_group_choices(request.user),
+            # CUSTOM-MODIFIED: 2026-12-29 列表页也显示提示条 @ mavis
+            # 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.6
+            # 删除批次成功后要跳回列表页 ⇒ 提示得在列表页看得见
+            "flash_msg": (request.GET.get("msg") or "").strip(),
+            "flash_err": (request.GET.get("err") or "").strip(),
         },
     )
 
@@ -213,6 +229,9 @@ def detail_view(request, batch_id):
                 next_item and next_item.workflow.status == WORKFLOW_STATUS_MANREVIEWING
             ),
             "can_change": can_change,
+            # CUSTOM-MODIFIED: 2026-12-29 删除批次的权限位 @ mavis
+            # 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.4
+            "can_delete": request.user.has_perm("sql.delete_releasebatch"),
             "bypass_count": bypass_count,
             "has_cycle": bool(cycle),
             # 只有 http/https 才当链接渲染（changelog: 2026-12-28_workflow-exec-order-link-404.md）
@@ -425,6 +444,50 @@ def policy(request, batch_id):
         batch_id,
         "卡点强度已从 %s 改为 %s。"
         % (result["before"], result["after"]),
+    )
+
+
+# ==============================================================================
+# Phase 7 删除批次
+# ==============================================================================
+
+
+@permission_required("sql.delete_releasebatch", raise_exception=True)
+@require_POST
+def delete(request, batch_id):
+    """删除上线批次（**工单本身不删**）。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 新增 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2
+
+    - 权限：``sql.delete_releasebatch``（独立于 ``change_releasebatch``）；
+    - 原因必填；
+    - 批次删掉后看板不存在了 ⇒ 成功跳**列表页**，失败跳回看板（批次还在）。
+    """
+    batch = _get_batch(request, batch_id)
+    reason = (request.POST.get("reason") or "").strip()
+    operator, display = _operator_fields(request.user)
+
+    # ★ 收件人必须在**删之前**取 —— 批次删了就拿不到成员提交人了
+    recipients, cc = notify_service.member_recipients(batch)
+
+    try:
+        result = reorder_service.delete_batch(batch_id, reason, operator, display)
+    except reorder_service.BatchOperationError as exc:
+        return _redirect_err(batch_id, str(exc))
+
+    notify_service.notify_deleted(
+        result["batch_name"],
+        result["workflow_ids"],
+        reason,
+        recipients,
+        cc,
+        operator,
+        display,
+    )
+    return _redirect_list_msg(
+        "已删除批次「%s」（%s 个工单）。批次内的工单不再受上线顺序约束。"
+        % (result["batch_name"], result["member_count"])
     )
 
 

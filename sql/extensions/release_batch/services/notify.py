@@ -11,7 +11,7 @@
 通知**通道**在 ``sql/notify.py``（上游文件，不动它的既有通道逻辑），
 而**收件人怎么算、消息怎么写**是本功能的业务规则 ⇒ 放 app 里，随功能一起下线。
 
-## 三个事件（设计稿 §5.4 原表）
+## 四个事件（设计稿 §5.4 原表 + Phase 7 追加）
 
 ===========================  ==========================================  ==============================
 事件                          通知内容                                      收件人
@@ -19,7 +19,12 @@
 顺序被调整                     批次 X 的执行顺序已调整：wf#153 从第 4 位移到第 3 位（原因）  成员工单提交人 + 批次创建人
 工单被卡                      批次 X 的 wf#152 未执行：顺序未满足，应先执行 wf#150            该工单提交人 + 批次创建人
 定时执行到点被卡                批次 X 的 wf#152 定时执行未执行：顺序未满足…                  同上
+批次被删除                     批次 X 已被删除：里面的工单不再受上线顺序约束（原因）              同上
 ===========================  ==========================================  ==============================
+
+## CUSTOM-MODIFIED: 2026-12-29 追加「批次被删除」事件 @ mavis
+## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.5
+## 删批次时**收件人要在删之前取**（批次删了就拿不到成员了）⇒ 见 ``member_recipients``。
 
 ## 通知失败绝不影响业务动作
 
@@ -205,3 +210,80 @@ def notify_blocked(gate_result, timing=False):
 def _has_submitter(workflow):
     """工单对象是否存在且有提交人（提交人是「工单被卡」通知的主送）。"""
     return bool(workflow and getattr(workflow, "engineer", ""))
+
+
+# ==============================================================================
+# 事件四：批次被删除
+# ==============================================================================
+
+
+## CUSTOM-MODIFIED: 2026-12-29 新增「批次被删除」事件 @ mavis
+## 关联: docs/changelogs/2026-12-29_release-batch-delete.md §2.5
+def member_recipients(batch):
+    """批次通知的收件人（成员工单提交人 + 批次创建人）。
+
+    删批次这类操作，批次删掉之后就拿不到成员了 ⇒ 收件人必须在**删之前**取。
+
+    :return: ``(主送列表, 抄送列表)``
+    """
+    recipients = _member_submitters(batch)
+    creator_username, _ = _creator_of(batch)
+    cc = [
+        user
+        for user in _users_by_username([creator_username])
+        if user not in recipients
+    ]
+    return recipients, cc
+
+
+def notify_deleted(batch_name, workflow_ids, reason="", recipients=None,
+                   cc_recipients=None, operator="", operator_display=""):
+    """批次被删除 —— 里面的工单**不再受上线顺序约束** ⇒ 通知工单提交人。
+
+    批次没了 ⇒ 不能再给批次看板链接（会 404），改成给批次列表页。
+    """
+    try:
+        ids = list(workflow_ids or [])
+        if ids:
+            member_desc = "、".join("wf#%s" % wid for wid in ids)
+            member_line = "批次里的工单（%s）" % member_desc
+        else:
+            member_line = "批次里没有工单"
+        content = (
+            "上线批次「%s」已被删除。\n"
+            "%s不再受上线顺序约束，可以自行执行。\n"
+            "删除原因：%s\n"
+            "批次列表：%s"
+            % (
+                batch_name,
+                member_line,
+                reason,
+                _batch_list_url(),
+            )
+        )
+        event = ReleaseBatchEvent(
+            event="deleted",
+            title="[Archery 通知]上线批次已删除",
+            content=content,
+            group_id=0,
+            batch_id=0,
+            batch_name=batch_name,
+            workflow_id=0,
+            operator=operator or "",
+            operator_display=operator_display or "",
+            recipients=recipients or [],
+            cc_recipients=cc_recipients or [],
+        )
+        _send(event)
+    except Exception:
+        logger.error("上线批次「批次被删除」通知构造失败", exc_info=True)
+
+
+def _batch_list_url():
+    """批次列表页 URL（批次已删，看板链接会 404）。"""
+    try:
+        from django.urls import reverse
+
+        return reverse("release_batch:list")
+    except Exception:  # pragma: no cover —— 路由未就位时的兜底
+        return "/release_batch/list/"

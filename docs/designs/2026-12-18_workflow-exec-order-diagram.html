@@ -70,7 +70,7 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b> + <b>成员资格放宽到「审批中」</b>）　·
+    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b> + <b>成员资格放宽到「审批中」</b> + <b>删除批次</b>）　·
     本图最后更新：2026-12-29
   </p>
 </header>
@@ -307,7 +307,7 @@
 
   <rect class="ok" x="190" y="464" width="340" height="42" rx="8"></rect>
   <text class="t1" x="360" y="480">提交事务 + 通知「顺序被调整」</text>
-  <text class="t2" x="360" y="496">→ 既有通知通道（见第五节）</text>
+  <text class="t2" x="360" y="496">→ 既有通知通道（见第四节）</text>
 </svg>
 </div>
 
@@ -511,7 +511,82 @@
   </table>
 </div>
 
-<h2>七、图与代码的对应关系</h2>
+<h2>七、删除批次（Phase 7）</h2>
+<p class="hint">批次<b>可以删</b>：删批次 ⇒ 级联删成员，<b>工单本身不删</b>（执行历史原样保留）。删除<b>不可逆</b>、且会抹掉批次的全部历史 ⇒ 权限单列 <code>delete_releasebatch</code>，与「调整顺序」分开授权。删之前先写一条 <code>delete</code> 留痕，并把留痕表的 FK 改成 <code>SET_NULL</code> ⇒ 批次没了留痕还在</p>
+<div class="panel">
+<svg viewBox="0 0 720 530" role="img" aria-label="上线批次删除流程图">
+  <rect class="box" x="190" y="8" width="340" height="38" rx="8"></rect>
+  <text class="t1" x="360" y="22">列表页行内 / 看板工具栏 点「删除批次」</text>
+  <text class="t2" x="360" y="37">仅 delete_releasebatch 权限的用户看得到按钮</text>
+  <path class="ln" d="M360 46 V56"></path>
+
+  <rect class="box" x="190" y="58" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="74">prompt 弹窗收「删除原因」（必填）</text>
+  <text class="t2" x="360" y="90">取消 ⇒ 什么都不做；空原因 ⇒ 前端拦下，后端再校验一次</text>
+  <path class="ln" d="M360 100 V110"></path>
+
+  <rect class="box" x="190" y="112" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="128">POST /release_batch/&lt;id&gt;/delete/</text>
+  <text class="t2" x="360" y="144">权限 sql.delete_releasebatch</text>
+  <path class="ln" d="M360 154 V164"></path>
+
+  <rect class="focal" x="190" y="166" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="182">事务开始：锁批次行 + 读全部成员</text>
+  <text class="t2" x="360" y="198">沿用 Phase 2 的锁顺序 批次 → 成员</text>
+  <path class="ln" d="M360 208 V218"></path>
+
+  <path class="box" d="M360 220 L470 248 L360 276 L250 248 Z"></path>
+  <text class="t1" x="360" y="248">有成员正在</text>
+  <text class="t1" x="360" y="264">排队 / 定时 / 执行中？</text>
+  <path class="ln" d="M470 248 H554"></path>
+  <text class="bnd" x="478" y="238">是</text>
+  <rect class="box" x="560" y="228" width="140" height="40" rx="8"></rect>
+  <text class="t1" x="630" y="243">拒绝删除</text>
+  <text class="t2" x="630" y="258">等它们执行完再删</text>
+  <path class="ln" d="M360 276 V286"></path>
+  <text class="bnd" x="368" y="284">否</text>
+
+  <rect class="box" x="190" y="288" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="304">先写留痕（delete），再删批次</text>
+  <text class="t2" x="360" y="320">留痕含批次名快照 + 成员工单号 + 原因 + 操作人</text>
+  <path class="ln" d="M360 330 V340"></path>
+
+  <rect class="box" x="190" y="342" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="358">删批次 ⇒ 级联删成员</text>
+  <text class="t2" x="360" y="374">SqlWorkflow 不动 · 留痕因 SET_NULL 存活（batch_id 置空）</text>
+  <path class="ln" d="M360 384 V394"></path>
+
+  <rect class="box" x="190" y="396" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="412">提交事务 + 通知「批次被删除」</text>
+  <text class="t2" x="360" y="428">→ 成员工单提交人 + 批次创建人（既有通知通道）</text>
+  <path class="ln" d="M360 438 V448"></path>
+
+  <rect class="ok" x="190" y="450" width="340" height="42" rx="8"></rect>
+  <text class="t1" x="360" y="466">跳回批次列表页 + 成功提示</text>
+  <text class="t2" x="360" y="482">批次内的工单不再受上线顺序约束</text>
+</svg>
+</div>
+
+<div class="card">
+  <h3>删除的口径</h3>
+  <table>
+    <thead>
+      <tr><th>项</th><th>口径</th><th>理由</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>删什么</td><td><code>ReleaseBatch</code> → 级联删 <code>ReleaseBatchItem</code></td><td>批次只是「这几张单一起上线」的编排，删编排不影响单本身</td></tr>
+      <tr><td>不删什么</td><td><b><code>SqlWorkflow</code>（工单本身）不删</b></td><td>工单的执行历史、审计记录原样保留</td></tr>
+      <tr><td>删不掉的情况</td><td>成员处于 <code>workflow_queuing</code> / <code>workflow_timingtask</code> / <code>workflow_executing</code></td><td>这些工单正在跑，删批次会让它们失去上线顺序依据</td></tr>
+      <tr><td>删除原因</td><td><b>必填</b></td><td>与「中止批次」「插队豁免」一致；删除不可逆，得说清为什么</td></tr>
+      <tr><td>权限</td><td><code>delete_releasebatch</code>（<b>独立权限码</b>）</td><td>能改顺序 ≠ 能抹掉批次历史 ⇒ 分开授权</td></tr>
+      <tr><td>留痕</td><td>FK 改 <code>SET_NULL</code> + 新增批次名快照字段</td><td>批次删了，「谁在何时以什么原因删了它」仍查得到</td></tr>
+      <tr><td>通知</td><td>发「批次被删除」</td><td>批次没了 ⇒ 里面的工单不再受顺序约束，提交人该知道</td></tr>
+      <tr><td>入口</td><td>批次列表页行内 + 批次看板工具栏</td><td>两处都能删，不用绕</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>八、图与代码的对应关系</h2>
 <div class="card">
   <table>
     <thead>
@@ -544,11 +619,17 @@
       <tr><td>成员资格（可加状态）</td><td><code>services/reorder.py::ADDABLE_STATUSES</code></td><td>Phase 6 已落地：<code>workflow_review_pass</code>（已审批通过）+ <code>workflow_manreviewing</code>（<b>审批中</b>）；排队 / 执行中 / 已完成 / 已异常 / 已终止仍拒</td></tr>
       <tr><td>卡点话术的审批中分支</td><td><code>services/gate.py::_waiting_review_text</code> + <code>_status_text</code></td><td>Phase 6 已落地：<b>卡点语义不变</b>（strict 下审批中的前置成员照样挡住后面的）；话术补「还在审批中，要等它审批通过并执行完成后才轮到它」</td></tr>
       <tr><td>看板 / 列表页的审批中提示</td><td><code>services/board.py::member_view</code> + <code>views.py</code> + 2 个模板</td><td>Phase 6 已落地：审批中的成员标 <code>waiting_review</code>，显示「审批中」且<b>不给「去执行」按钮</b>；「当前应执行」写明它还在审批中</td></tr>
+      <tr><td>删除批次（写端点）</td><td><code>sql/extensions/release_batch/views.py::delete</code> + <code>urls.py</code></td><td>Phase 7 已落地：<code>POST /release_batch/&lt;batch_id&gt;/delete/</code>，权限 <code>sql.delete_releasebatch</code>；原因必填</td></tr>
+      <tr><td>删除批次的业务规则</td><td><code>services/reorder.py::delete_batch</code></td><td>Phase 7 已落地：单事务 · 锁批次行 · <b>在跑的成员一律拒绝删</b> · 先留痕后删批次</td></tr>
+      <tr><td>留痕存活</td><td><code>models.py::ReleaseBatchLog</code> + <code>migrations/0003</code></td><td>Phase 7 已落地：<code>batch</code> FK 改 <code>SET_NULL</code> + 新增 <code>batch_name</code> 快照 ⇒ 批次删了留痕还在</td></tr>
+      <tr><td>删除权限码</td><td><code>sql/models.py::Permission</code> + <code>release_batch/migrations/0004</code></td><td>Phase 7 已落地：<code>delete_releasebatch</code>（<b>独立</b>于 change_releasebatch）；上线 prod 后需在 admin 给 DBA 组勾上</td></tr>
+      <tr><td>删除按钮</td><td><code>templates/release_batch/list.html</code> + <code>detail.html</code></td><td>Phase 7 已落地：列表页行内 + 看板工具栏；<code>window.prompt</code> 一次完成提示与收原因</td></tr>
+      <tr><td>删除通知</td><td><code>services/notify.py::notify_deleted</code></td><td>Phase 7 已落地：复用既有批次事件通道（不新建）；组装在删除之前做</td></tr>
     </tbody>
   </table>
 </div>
 
-<h2>八、同步约定</h2>
+<h2>九、同步约定</h2>
 <div class="card">
   <h3>本图是架构的唯一权威来源</h3>
   <ul>
