@@ -3,7 +3,9 @@
 > **日期**：2026-12-29
 > **事件**：钉钉告警「DBA·数据库审核平台 · 服务异常 · timeout of 16000ms exceeded」，
 > 监控地址 `http://prodarchery.ahggwl.com:9123/`，告警时间 2026-12-29 17:11:00
-> **处置**：**110 prod 零改动**（只读排查 + 方案留档，等排期）
+> **处置**：**110 prod 零改动**（只读排查 + 方案留档 + 上线前只读预检，等排期）
+> **补充**：17:27 追加一轮上线前只读预检（§7）—— 确认故障**仍在持续复发**、
+>           worker class 仍是 `sync`、方案与复现结论**无需修正**
 > **134 dev**：**已切 gthread 并验证通过**（本轮唯一的变更，dev 非 prod）
 > **关联**：无（本条不涉及本项目代码变更）
 
@@ -210,7 +212,9 @@ journalctl -u archery-v114-gunicorn --since "-10 min" | grep -cE "WORKER TIMEOUT
    写了一半就放弃的脚本）。
 2. **客户端侧（零成本缓解）**：让那几台机器上的 SQL 查询工具
    （50.10.1.7 / 50.10.1.35 / 50.10.1.45 / 50.10.1.18，今天请求量分别 2459 / 438 / 1839 / 3489）
-   关掉多余的 keep-alive 或降低并发，可显著减少半开连接。
+   **降低并发**（串行化查询），可显著减少同时占住 worker 的连接数。
+   具体方向见 §8.4 —— 采样显示这些客户端**并没有复用 keep-alive**，
+   所以「关掉多余的 keep-alive」对它们无效，方向应该是**限并发**。
 3. **prod 内存余量偏紧**：available 仅 1773MB、**swap 已用 6867MB**。
    这是独立于本次故障的隐患，建议单独排一次内存体检（当前 vmstat 显示 si/so=0，暂时没在换页）。
 4. **监控口径**：Uptime-Kuma 探的是 `/` 与 `/login/`，16s 超时偏紧（gunicorn 新 worker 冷启动就要 ~5s）。
@@ -225,3 +229,174 @@ journalctl -u archery-v114-gunicorn --since "-10 min" | grep -cE "WORKER TIMEOUT
   一并清零。
 - 134 dev 的验证夹具（`rb_lbl_bot` / `rb_lbl_viewer` / `rb_lbl_other` / `rb_lbl_测试批次` / 4 张工单）
   已删除，账号停用 + 改随机口令，残留核对为 0。
+
+---
+
+## 7. 上线前只读预检（2026-12-29 17:27）
+
+在正式动手前又跑了一轮**纯只读**的预检（本地辅助脚本 `scripts/_prod_gthread_precheck.sh`，
+通过 stdin 送到远端 `bash -s` 执行，**不在 prod 落任何文件**，不构成状态变更）。
+
+### 7.1 基线快照
+
+| 项 | 实测值 | 判断 |
+|---|---|---|
+| `archery-v114-gunicorn` / `qcluster` | active / active；master 自 2026-12-25 10:47 起**未重启** | 与 §2.1 一致 |
+| `ExecStart` | `-w 4 -b 0.0.0.0:9123 ... --timeout 120`（**无 `--worker-class`**） | **仍是 sync，零改动属实** |
+| unit 文件指纹 | `md5 = 0a5227ece680fdac4da172377ff6b0a1` | 回滚参照物 |
+| `/etc/systemd/system` 可写 | `WRITABLE=yes` | 备份能落盘 |
+| 内存 | 7802 总 / 5646 已用 / **1768 available** / swap 已用 **6867 MB** | 与 §2.1 基本持平，余量偏紧 |
+| 磁盘 | `/dbdata` 27%、`/` 16% | 正常 |
+| MySQL | `max_connections=2000`、`Threads_connected=22`、`Threads_cached=34`、`Max_used_connections=56`、`thread_cache_size=256`、`Aborted_connects=1697` | **吃得下 gthread 的 ~32 条持久连接** |
+| 到 9123 的连接 | ESTABLISHED=0、CLOSE_WAIT=0 | 采样瞬间没有半开连接 |
+| `/login/` | 200，0.013 ~ 0.018s | 正常 |
+| 版本 | Python 3.9.10 / gunicorn 22.0.0 | 与 dev 同 gunicorn 版本 |
+
+### 7.2 ★ 故障仍在持续（这条最重要）
+
+预检时刻（17:27）的计数：
+
+| 窗口 | WORKER TIMEOUT | no URI read | SIGKILL |
+|---|---|---|---|
+| 近 1 小时 | **10** | **7** | **9** |
+| 近 24 小时 | **23** | — | — |
+
+⇒ 17:13 之后**故障仍在复发**，prod 此刻仍处于「随时会假死」的状态。
+§2.4 里「今天 14 次」只是截至 17:13 的快照，实际到 17:27 已达 **10 次/小时**。
+**这不是已经过去的事故，是一条还在流水的慢性故障线。**
+
+### 7.3 worker class 取证（排除「prod 其实早就在跑 gthread」）
+
+预检时发现每个 worker 有 **9 个线程**（纯 sync 应该是 1），一度怀疑 prod 早已通过配置文件跑 gthread。
+**三条独立证据否定**：
+
+1. unit 全文里**没有 `--worker-class`**；
+2. `/etc/gunicorn.conf.py`、`/etc/gunicorn/gunicorn.conf.py`、工作目录 `./gunicorn.conf.py`、
+   `conf/gunicorn.conf.py` **全部不存在** —— 其中**工作目录下的 `gunicorn.conf.py` 最容易漏**
+   （gunicorn 会自动读 cwd 里的它，而 unit 的 `WorkingDirectory` 决定了 cwd）；
+3. 进程环境变量里**没有 `GUNICORN_CMD_ARGS`**。
+
+⇒ gunicorn 默认 worker class 只能是 `sync`。
+
+线程构成（`/proc/<pid>/task/*/wchan` 直读，不是 `ps -T` 的猜测）：
+
+| 线程 | 数量 | wchan | 判读 |
+|---|---|---|---|
+| 主线程 | 1 | `poll_schedule_timeout` | sync 的 accept 轮询 |
+| 附加 | 7 | `futex_wait_queue_me` | **应用层启动池**，空闲等活，与请求处理无关 |
+| `jemalloc_bg_thd` | 1 | `futex_wait_queue_me` | 内存分配器后台线程 |
+
+### 7.4 与 134 dev 的交叉验证（证明 dev 的验证结论可平移 prod）
+
+134 dev 跑的是**同一套 Archery 代码**，但已切 `--worker-class gthread --threads 8`：
+
+| | prod（sync） | dev（gthread --threads 8） |
+|---|---|---|
+| worker 主线程 wchan | `poll_schedule_timeout` | **`ep_poll`**（gthread 换成了 epoll 调度） |
+| 启动即建的线程 | 7 | **15 = 7 + 8**（多出的 8 个就是 `--threads 8` 的线程池） |
+| 运行时增长的应用线程 | 0（采样时 worker 才起 9~14 分钟） | 7~10（TID 分散，运行中陆续创建） |
+| jemalloc 后台线程 | 1 | 1 |
+
+⇒ 那 7 个线程属于**应用层、与 worker class 无关**；prod 从未跑过 gthread；
+dev 切 gthread 后确实换了请求调度机制 ⇒ **§3 的复现结论与 §4 的方案在 prod 上成立，无需修正**。
+
+### 7.5 一处自我更正：不能用 PID 大小判断进程亲缘
+
+预检时看到 4 个 worker 的 PID（30767 / 30768 / 42705 / 64773）**全都小于** master 的 PID（109660），
+据此判断它们是「上一代 master 遗留的孤儿进程」，并担心这些孤儿会绕过 gthread 方案。
+
+**这个判断是错的。** `/proc/<pid>/status` 显示它们的 **PPID 都是 109660**，就是当前 master 的子进程。
+PID 之所以小，是因为**内核 PID 空间会回绕**（`pid_max` 达到上限后回绕并重新随机化起点）。
+
+worker 的真实生命周期（`ps -o lstart`）：
+
+```
+109660  Dec 25 10:47:01  master（自 12-25 起未重启）
+30767   Dec 29 17:13:04  worker
+30768   Dec 29 17:13:04  worker
+42705   Dec 29 17:15:07  worker
+64773   Dec 29 17:18:55  worker
+```
+
+⇒ 这 4 个 worker 是被 `WORKER TIMEOUT → SIGKILL` 打死后由 arbiter 补上的，
+**全部是当前 master 的子进程** ⇒ `systemctl restart` 会连同它们一起收掉，
+**不存在"孤儿绕过方案"的风险**。
+
+### 7.6 预检带来的两点操作调整
+
+1. **切换时机的判据要变**：故障是**阵发性**的（§7.1 采样瞬间 `wchan` 全是 `poll_schedule_timeout`、
+   ESTABLISHED=0，说明那一刻没有 worker 被钉住）。⇒ 切换窗口内一旦看到
+   `WORKER TIMEOUT` 计数上涨，要先判断是"切换引起"还是"本来就在复发"——
+   建议**切之前先记下计数基线**（本轮基线：近 1 小时 10 次），切后按同一口径对比。
+2. **建议切换前跑一次半开连接来源采样**（`scripts/_prod_halfopen_sampler.sh`，同样走 stdin 不落文件）：
+   定位到底是哪些来源 IP 在"连上不发数据"，把 §5 第 2 条「客户端侧缓解」从泛泛提醒变成可点名的对象。
+
+---
+
+## 8. 半开连接来源采样（2026-12-29 17:30~17:36，生产现场实时取证）
+
+脚本 `scripts/_prod_halfopen_sampler.sh`（同样走 stdin，远端不落文件、不留残留），采样间隔 2 秒。
+实际跑了 **381 秒 / 约 190 个采样点**（17:30:18 ~ 17:36:39）—— 之后 ssh 传输被断开，
+脚本的收尾汇总段没跑到，但逐点数据完整，不影响结论。
+
+### 8.1 ★ 直接抓到 worker 阻塞在 socket 读上
+
+```
+17:36:14 EST 0  0  172.20.2.110:9123   50.10.1.35:61851
+17:36:14 WORKER pid=30767 wchan=sk_wait_data threads=9
+17:36:16 WORKER pid=30767 wchan=poll_schedule_timeout threads=9
+```
+
+`sk_wait_data` = 阻塞在 `sock.recv()`（内核等待对端数据）⇒ **生产现场的阻塞点被直接抓到**，
+且与连接建立发生在**同一秒**，下一次采样即恢复。
+这补上了此前只能靠 journal 栈回溯推断的最后一环。
+
+### 8.2 采样窗口内 worker 没有重启
+
+4 个 worker 的 PID（30767 / 30768 / 42705 / 64773）与 master（109660）**全程 185 个采样点未变**
+⇒ 这 6 分钟内没有发生 `WORKER TIMEOUT → SIGKILL`。
+与 §7.2 的「仍在复发」并不矛盾：故障是**阵发性**的（攒够一批就打满 4 个 worker，然后缓一阵）。
+
+### 8.3 ★ 流量形态：每个请求独占一个 worker，常态已占掉一半
+
+窗口内各来源的请求数：
+
+| 来源 IP | 请求数 | 说明 |
+|---|---|---|
+| 172.20.2.5 | 90 | Uptime-Kuma 探活（每分钟探 `/` 与 `/login/`） |
+| 50.10.1.35 | 88 | SQL 查询工具 |
+| 50.10.1.7 | 41 | SQL 查询工具 |
+
+合计 **219 次 / 370 秒 ≈ 0.6 请求/秒**。
+
+连接形态（同一 IP 的不同源端口）：
+
+| 连接 | 存活区间 | 持续采样点 |
+|---|---|---|
+| 50.10.1.7:62415 | 17:30:20 → 17:30:24 | 3 |
+| 50.10.1.7:50259 | 17:30:28 → 17:30:33 | 3 |
+| 50.10.1.7:64465 | 17:30:39 → 17:30:41 | 2 |
+| 50.10.1.7:54252 | 17:30:45 → 17:30:51 | 4 |
+| 50.10.1.35:61851 | 17:36:14 | 1 |
+
+⇒ **50.10.1.7 在 31 秒内新建了 4 条连接**（4 个不同源端口），每条只活 2~6 秒。
+
+**换算成 worker 占用**：sync worker 从 accept 到响应完成，**全程独占一个 worker**。
+按每条连接占用 2~6 秒估算，219 个请求 × ~4 秒 ≈ 876 worker-秒 / 370 秒 ≈
+**平均 2.4 / 4 个 worker 常驻被占（≈60%）**。常态已经贴着天花板，
+任何一次突发（几个客户端同时发查询）就能打满 4/4 ⇒ 站点对所有请求假死。
+
+这比「恶意半开连接」更朴素、也更有解释力：
+**根因是 sync worker 的并发度只有 4，而每个请求都要独占一个 worker 长达数秒。**
+§2.3 描述的「连上不发字节」是这个机制的**极端形态**（把占用时间拉满到 120 秒上限），
+而**常态形态是慢查询本身**（`POST /api/v1/sqlquery/execute/` 执行数秒）。
+
+### 8.4 §5 第 2 条的客户端侧建议要改方向
+
+原建议是「让那几台机器上的 SQL 查询工具关掉多余的 keep-alive」——
+采样显示 **50.10.1.7 压根没有复用连接**（31 秒内 4 条全新连接），
+所以「关 keep-alive」对它无效。方向改成：
+
+1. **限制并发查询数**（客户端侧串行化），而不是关 keep-alive；
+2. 慢查询尽量走 Archery 的**异步执行**路径，别让同步 HTTP 请求长时间占住 worker；
+3. 真正的兜底仍是 §4 的 gthread —— **32 个并发槽位 vs 现在的 4 个**。
