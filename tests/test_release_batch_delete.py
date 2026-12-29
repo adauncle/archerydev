@@ -401,6 +401,9 @@ def test_list_page_shows_delete_button_with_permission(client, env):
     assert "可删批次" in content
     assert "/release_batch/%s/delete/" % batch.id in content
     assert "rbDeleteBatch" in content
+    # CUSTOM-MODIFIED: 2026-12-29 确认弹窗必须写明「不可撤销」@ mavis
+    # 关联: docs/changelogs/2026-12-29_release-batch-delete-hardening.md §2.1
+    assert "此操作不可撤销。" in content
 
 
 def test_list_page_hides_delete_button_without_permission(client, env):
@@ -419,6 +422,8 @@ def test_list_page_hides_delete_button_without_permission(client, env):
     assert "rb-del-reason-%s" % batch.id not in content
     # 无权限时**连 JS 都不渲染**（同 Phase 5 的约定）
     assert "rbDeleteBatch" not in content
+    # 无权限 ⇒ 页面里也不该出现删除提示文案
+    assert "不可撤销" not in content
 
 
 def test_board_page_shows_delete_button_with_permission(client, env):
@@ -435,6 +440,9 @@ def test_board_page_shows_delete_button_with_permission(client, env):
     assert resp.status_code == 200
     assert "删除批次" in content
     assert "/release_batch/%s/delete/" % batch.id in content
+    # CUSTOM-MODIFIED: 2026-12-29 确认弹窗必须写明「不可撤销」@ mavis
+    # 关联: docs/changelogs/2026-12-29_release-batch-delete-hardening.md §2.1
+    assert "此操作不可撤销。" in content
 
 
 def test_board_page_hides_delete_button_without_permission(client, env):
@@ -454,6 +462,65 @@ def test_board_page_hides_delete_button_without_permission(client, env):
     assert "rb-del-reason-%s" % batch.id not in content
     # 无权限时**连 JS 都不渲染**（同 Phase 5 的约定）
     assert "rbDeleteBatch" not in content
+    # 无权限 ⇒ 页面里也不该出现删除提示文案
+    assert "不可撤销" not in content
+
+
+# ==============================================================================
+# 删除确认加固（不可撤销提示）
+# ==============================================================================
+
+
+def _rb_prompt_js(html):
+    """从页面 HTML 里取出 ``rbDeleteBatch`` 函数的 JS 源码。
+
+    列表页与看板各有一份**同样的**函数 ⇒ 用它比对两处文案是否漂移。
+    """
+    start = html.find("function rbDeleteBatch(")
+    assert start != -1, "页面里没有 rbDeleteBatch"
+    end = html.find("</script>", start)
+    assert end != -1, "rbDeleteBatch 没有正常闭合"
+    return html[start:end]
+
+
+def test_delete_prompt_identical_on_both_entries(client, env):
+    """★ 两个入口的确认弹窗文案必须**逐字一致**（防两处漂移）。"""
+    user = _mk_plain_user(env, "rb_p7_viewer5")
+    user = _grant(user, "view_releasebatch")
+    user = _grant(user, "delete_releasebatch")
+    client.force_login(user)
+    batch = _mk_batch(env, created_by=user.username)
+
+    list_html = client.get("/release_batch/list/", HTTP_HOST="127.0.0.1").content.decode("utf-8")
+    board_html = client.get(
+        "/release_batch/detail/%s/" % batch.id, HTTP_HOST="127.0.0.1"
+    ).content.decode("utf-8")
+
+    list_js = _rb_prompt_js(list_html)
+    board_js = _rb_prompt_js(board_html)
+    assert list_js == board_js, "列表页与看板的删除弹窗文案不一致"
+    assert "此操作不可撤销。" in list_js
+
+
+def test_delete_success_message_says_irreversible(client, env):
+    """★ 删除后的提示要说清：删了哪个批次、几个工单、撤不回来了。"""
+    from urllib.parse import unquote
+
+    user = _grant(env["su"], "delete_releasebatch")
+    client.force_login(user)
+    batch = _mk_batch(env, name="待删批次")
+
+    resp = client.post(
+        "/release_batch/%s/delete/" % batch.id,
+        {"reason": "建错了"},
+        HTTP_HOST="127.0.0.1",
+    )
+
+    assert resp.status_code == 302
+    assert "msg=" in resp["Location"]
+    msg = unquote(resp["Location"].split("msg=", 1)[1])
+    assert "待删批次" in msg
+    assert "删除不可撤销" in msg
 
 
 # ==============================================================================

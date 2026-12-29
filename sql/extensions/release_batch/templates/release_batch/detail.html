@@ -368,11 +368,13 @@
 <script>
 // 删除批次：弹窗一次完成「提示 + 收删除原因」。取消或留空都不删。
 // 后端还会再校验一次原因（前端校验只是便利，不作为防线）。
+// CUSTOM-MODIFIED: 2026-12-29 提示写明「不可撤销」@ mavis — docs/changelogs/2026-12-29_release-batch-delete-hardening.md §2.1
 function rbDeleteBatch(form, batchId, name, memberCount) {
   var tip = '删除上线批次「' + name + '」';
   if (memberCount > 0) {
     tip = tip + '（含 ' + memberCount + ' 个工单）';
   }
+  tip = tip + '\n此操作不可撤销。';
   tip = tip + '\n删除后该批次的上线顺序记录会一并清除，工单本身不受影响。';
   var reason = window.prompt(tip + '\n\n请输入删除原因（必填）：');
   if (reason === null) {

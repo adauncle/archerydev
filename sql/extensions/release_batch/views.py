@@ -485,8 +485,9 @@ def delete(request, batch_id):
         operator,
         display,
     )
+    # 删除提示写明「不可撤销」：docs/changelogs/2026-12-29_release-batch-delete-hardening.md §2.2
     return _redirect_list_msg(
-        "已删除批次「%s」（%s 个工单）。批次内的工单不再受上线顺序约束。"
+        "已删除批次「%s」（%s 个工单）。删除不可撤销；批次内的工单不再受上线顺序约束。"
         % (result["batch_name"], result["member_count"])
     )
 
