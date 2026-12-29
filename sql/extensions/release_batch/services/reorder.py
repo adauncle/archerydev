@@ -58,8 +58,17 @@ STARTED_STATUSES = (
     WORKFLOW_STATUS_ABORT,
 )
 
-#: 可以加入批次的工单状态（设计稿 §5.5：已审批通过、且尚未执行）
-ADDABLE_STATUSES = (WORKFLOW_STATUS_REVIEW_PASS,)
+#: 可以加入批次的工单状态（设计稿 §5.5）
+#:
+#: - ``workflow_review_pass``  ：已审批通过、尚未执行
+#: - ``workflow_manreviewing`` ：审批中 —— 2026-12-29 放宽：先把上线顺序排好，
+#:   等它审批通过再执行（批次语义是「这一批变更一起上线」，审批往往晚于建批次）
+#:
+#: 仍然拒绝的：排队中 / 定时执行中 / 执行中 / 已完成 / 已异常 / 已终止
+#: —— 这些工单的顺序已经定死，加进批次没有意义。
+## CUSTOM-MODIFIED: 2026-12-29 放宽成员资格（加审核中） @ mavis
+## 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.1
+ADDABLE_STATUSES = (WORKFLOW_STATUS_REVIEW_PASS, WORKFLOW_STATUS_MANREVIEWING)
 
 
 class BatchOperationError(Exception):
@@ -253,7 +262,7 @@ def add_members_batch(batch_id, workflow_ids, operator, operator_display="", not
                 skipped.append(
                     {
                         "workflow_id": workflow_id,
-                        "reason": "状态是「%s」，只能加入「已审批通过、尚未执行」的工单。"
+                        "reason": "状态是「%s」，只能加入「审批中」或「已审批通过、尚未执行」的工单。"
                         % workflow.get_status_display(),
                     }
                 )
@@ -288,10 +297,10 @@ def add_members_batch(batch_id, workflow_ids, operator, operator_display="", not
 def add_member(batch_id, workflow_id, operator, operator_display="", note=""):
     """把工单加入批次（追加到队尾）。
 
-    规则（设计稿 §5.5）：
+    规则（设计稿 §5.5，2026-12-29 放宽成员资格）：
 
     1. 一个工单最多属于一个批次 → 已在别处则拒绝并说明所在批次；
-    2. 只加「已审批通过、且尚未执行」的工单；
+    2. 只加「审批中」或「已审批通过、尚未执行」的工单；
     3. 批次已中止则拒绝。
     """
     with transaction.atomic():
@@ -318,7 +327,8 @@ def add_member(batch_id, workflow_id, operator, operator_display="", note=""):
 
         if workflow.status not in ADDABLE_STATUSES:
             raise BatchOperationError(
-                "只能加入「已审批通过、尚未执行」的工单；当前 wf#%s 的状态是 %s。"
+                "只能加入「审批中」或「已审批通过、尚未执行」的工单；"
+                "当前 wf#%s 的状态是 %s。"
                 % (workflow_id, workflow.get_status_display())
             )
 

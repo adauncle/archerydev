@@ -111,7 +111,8 @@
       <tr><td>Phase 2</td><td>顺序调整 + 插队豁免 + 留痕 + 通知</td><td>dev 端到端 + pytest</td><td>Phase 1</td></tr>
       <tr><td>Phase 3</td><td>工单列表页两列 + 批次筛选 + 菜单 + 权限</td><td>dev UI 验证</td><td>Phase 1</td></tr>
       <tr><td>Phase 5</td><td>工单列表页勾选批量加入批次</td><td>dev UI 验证</td><td>Phase 3</td></tr>
-      <tr><td>Phase 4</td><td>110 prod 发布</td><td>只读预检 → 授权 → 发布 → 冒烟</td><td>Phase 2 + 3 + 5</td></tr>
+      <tr><td>Phase 6</td><td>成员资格放宽到「审批中」的工单（卡点语义不变）</td><td>dev 端到端 + pytest</td><td>Phase 5</td></tr>
+      <tr><td>Phase 4</td><td>110 prod 发布</td><td>只读预检 → 授权 → 发布 → 冒烟</td><td>Phase 2 + 3 + 5 + 6</td></tr>
     </tbody>
   </table>
 </div>
@@ -303,7 +304,8 @@
   <div class="step"><div class="n">2</div><div class="h">调整 + 插队 + 留痕</div><div class="d">重排、豁免、操作记录页签、顺序调整通知</div></div>
   <div class="step"><div class="n">3</div><div class="h">列表页 + 权限</div><div class="d">工单列表加两列与筛选、菜单、两个新 perm</div></div>
   <div class="step"><div class="n">5</div><div class="h">列表页勾选批量加入</div><div class="d">勾选一批工单一次加入批次；不合格的跳过并逐条给原因</div></div>
-  <div class="step"><div class="n">4</div><div class="h">110 prod 发布</div><div class="d">只读预检 + 授权后发布（含 Phase 5）</div></div>
+  <div class="step"><div class="n">6</div><div class="h">成员资格放宽</div><div class="d">「审批中」的工单也能进批次 —— 先排好上线顺序，等过审再按序执行；卡点语义不变</div></div>
+  <div class="step"><div class="n">4</div><div class="h">110 prod 发布</div><div class="d">只读预检 + 授权后发布（含 Phase 5 / 6）</div></div>
 </div>
 <p class="note">每阶段开工前先确认；批次<b>可选</b>——不建批次则行为与现在完全一致，零侵入。</p>
 

@@ -49,6 +49,7 @@ from ..models import (
     WORKFLOW_STATUS_EXCEPTION,
     WORKFLOW_STATUS_EXECUTING,
     WORKFLOW_STATUS_FINISH,
+    WORKFLOW_STATUS_MANREVIEWING,
     WORKFLOW_STATUS_QUEUING,
     WORKFLOW_STATUS_TIMINGTASK,
     ReleaseBatchItem,
@@ -164,6 +165,9 @@ def _describe(members):
 
 def _status_text(status):
     """工单状态的中文说法（话术用）。"""
+    ## CUSTOM-MODIFIED: 2026-12-29 补审批中 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3
+    ## 放宽成员资格后「审批中」的工单也会成为批次成员 ⇒ 话术里要认得这个状态。
     return {
         WORKFLOW_STATUS_FINISH: "已完成",
         WORKFLOW_STATUS_EXECUTING: "执行中",
@@ -171,7 +175,23 @@ def _status_text(status):
         WORKFLOW_STATUS_TIMINGTASK: "定时执行中",
         WORKFLOW_STATUS_EXCEPTION: "已异常终止",
         WORKFLOW_STATUS_ABORT: "已终止",
+        WORKFLOW_STATUS_MANREVIEWING: "审批中",
     }.get(status, status or "未知")
+
+
+def _waiting_review_text(members):
+    """前置成员里「还在审批中」的那些 —— 拼成一句用户看得懂的解释。
+
+    strict 卡点下，审批中的前置成员照样挡住后面的工单（顺序语义不变）。
+    但「请先完成它们」对审批中的工单不成立 —— 它得先过审。
+    ⇒ 这里补一句，把"等审批"这层意思说出来。
+    """
+    waiting = [m for m in members if m.workflow.status == WORKFLOW_STATUS_MANREVIEWING]
+    if not waiting:
+        return ""
+    return "其中 %s 还在审批中，要等它审批通过并执行完成后才轮到它。" % "、".join(
+        "wf#%s" % m.workflow_id for m in waiting
+    )
 
 
 # ==============================================================================
@@ -328,6 +348,9 @@ def check_gate(workflow):
                     _describe(unfinished),
                 )
             )
+            waiting_text = _waiting_review_text(unfinished)
+            if waiting_text:
+                reason = reason + waiting_text
         else:
             reason = "该工单属于上线批次「%s」，当前顺序 %s/%s。" % (
                 batch_name,
@@ -368,6 +391,12 @@ def check_gate(workflow):
 
     # ---- 6. 被拦：拼话术 ----
     hints = []
+    # CUSTOM-MODIFIED: 2026-12-29 审批中提示 @ mavis
+    # 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.2 / §3.3
+    # strict 下审批中的前置成员照样挡住后面的（顺序语义不变），但要说清"得先等审批"。
+    waiting_text = _waiting_review_text(blocking)
+    if waiting_text:
+        hints.append(waiting_text)
     failed = detect_failed_predecessors(blocking)
     if failed:
         hints.append(

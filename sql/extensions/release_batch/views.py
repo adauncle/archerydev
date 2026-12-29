@@ -42,7 +42,13 @@ from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from .models import POLICY_CHOICES, POLICY_STRICT, ReleaseBatch, ReleaseBatchLog
+from .models import (
+    POLICY_CHOICES,
+    POLICY_STRICT,
+    WORKFLOW_STATUS_MANREVIEWING,
+    ReleaseBatch,
+    ReleaseBatchLog,
+)
 from .services import board as board_service
 from .services import notify as notify_service
 from .services import reorder as reorder_service
@@ -134,6 +140,15 @@ def list_view(request):
                 "progress": "%s/%s" % (counts["finished"], counts["total"]),
                 "next_workflow_id": next_item.workflow_id if next_item else None,
                 "next_seq": next_item.seq if next_item else None,
+                # CUSTOM-MODIFIED: 2026-12-29 下一个成员的审批状态 @ mavis
+                # 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3
+                "next_status_text": board_service.status_text(next_item.workflow.status)
+                if next_item
+                else "",
+                "next_waiting_review": bool(
+                    next_item
+                    and next_item.workflow.status == WORKFLOW_STATUS_MANREVIEWING
+                ),
                 "detail_url": board_url(batch.id),
             }
         )
@@ -189,6 +204,14 @@ def detail_view(request, batch_id):
             "progress": "%s/%s" % (counts["finished"], counts["total"]),
             "next_workflow_id": next_item.workflow_id if next_item else None,
             "next_seq": next_item.seq if next_item else None,
+            # CUSTOM-MODIFIED: 2026-12-29 下一个成员的审批状态 @ mavis
+            # 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3
+            "next_status_text": board_service.status_text(next_item.workflow.status)
+            if next_item
+            else "",
+            "next_waiting_review": bool(
+                next_item and next_item.workflow.status == WORKFLOW_STATUS_MANREVIEWING
+            ),
             "can_change": can_change,
             "bypass_count": bypass_count,
             "has_cycle": bool(cycle),

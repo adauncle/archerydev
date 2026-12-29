@@ -70,8 +70,8 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b>）　·
-    本图最后更新：2026-12-28
+    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b> + <b>成员资格放宽到「审批中」</b>）　·
+    本图最后更新：2026-12-29
   </p>
 </header>
 
@@ -541,6 +541,9 @@
       <tr><td>批量加入（两个写端点）</td><td><code>sql/extensions/release_batch/views.py::add_members</code> / <code>create_with_items</code> + <code>urls.py</code></td><td>Phase 5 已落地：返回 <code>{ok, added, skipped, batch_url}</code>；逐条给跳过原因</td></tr>
       <tr><td>批量加入的批量语义</td><td><code>services/reorder.py::add_members_batch</code></td><td>Phase 5 已落地：一个事务 · 锁批次行 · 工单号升序 · 部分成功 · 不锁工单行</td></tr>
       <tr><td>列表页批量加入的无权查看过滤</td><td><code>views.py::_split_by_permission</code> + <code>services/board.py::can_view_workflow</code></td><td>Phase 5 已落地：看不见的工单跳过并记原因，不进批次</td></tr>
+      <tr><td>成员资格（可加状态）</td><td><code>services/reorder.py::ADDABLE_STATUSES</code></td><td>Phase 6 已落地：<code>workflow_review_pass</code>（已审批通过）+ <code>workflow_manreviewing</code>（<b>审批中</b>）；排队 / 执行中 / 已完成 / 已异常 / 已终止仍拒</td></tr>
+      <tr><td>卡点话术的审批中分支</td><td><code>services/gate.py::_waiting_review_text</code> + <code>_status_text</code></td><td>Phase 6 已落地：<b>卡点语义不变</b>（strict 下审批中的前置成员照样挡住后面的）；话术补「还在审批中，要等它审批通过并执行完成后才轮到它」</td></tr>
+      <tr><td>看板 / 列表页的审批中提示</td><td><code>services/board.py::member_view</code> + <code>views.py</code> + 2 个模板</td><td>Phase 6 已落地：审批中的成员标 <code>waiting_review</code>，显示「审批中」且<b>不给「去执行」按钮</b>；「当前应执行」写明它还在审批中</td></tr>
     </tbody>
   </table>
 </div>

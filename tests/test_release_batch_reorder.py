@@ -160,7 +160,7 @@ def test_add_member_rejects_duplicate_batch(env):
 
 
 def test_add_member_rejects_bad_status(env):
-    """只加「已审批通过、尚未执行」的工单。"""
+    """只加「审批中」或「已审批通过、尚未执行」的工单（2026-12-29 放宽，见 Phase 6）。"""
     batch = _mk_batch(env)
     wf = _mk_wf(env, "wf1", status="workflow_executing")
 

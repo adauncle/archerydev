@@ -17,7 +17,7 @@
 只显示工单号与状态，名称 / 实例 / 库名打码。
 """
 
-from ..models import ReleaseBatch, ReleaseBatchItem
+from ..models import WORKFLOW_STATUS_MANREVIEWING, ReleaseBatch, ReleaseBatchItem
 from .gate import board_url, check_gate, detect_cycle
 from .reorder import is_movable, movable_bounds
 
@@ -164,6 +164,12 @@ def member_view(item, user):
         "engineer": "",
         "locked": item.is_locked(),
         "finished": item.is_finished(),
+        ## CUSTOM-MODIFIED: 2026-12-29 补「审批中」标记 @ mavis
+        ## 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3
+        ## 审批中的工单现在也能进批次了 —— 它还没到能执行的时候，
+        ## 所以看板不给它「去执行」按钮，改为显示「审批中」。
+        "waiting_review": bool(workflow)
+        and workflow.status == WORKFLOW_STATUS_MANREVIEWING,
     }
     if can_view_workflow(user, item.workflow_id):
         row["name"] = workflow.workflow_name if workflow else ""
