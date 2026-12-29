@@ -472,3 +472,56 @@ try5 login=000 time=8.002   ← 又超时
 
 > ⚠️ **重启属于对 110 prod 的状态变更，必须先获明确授权才能执行。**
 > 另：重启不会清掉客户端侧的慢查询来源（§8.4 的限并发），不治本的同时仍会再次触发。
+
+---
+
+## 10. 止血：重启 gunicorn（2026-12-29 17:50，已授权执行）
+
+### 10.1 授权与范围
+
+用户当轮明确回复「重启止血」⇒ 只执行**一条**动作：`systemctl restart archery-v114-gunicorn`。
+
+**未改 unit 文件、未改代码、未动 qcluster、未装任何东西、未碰数据库。**
+重启前后 unit 指纹一致（`0a5227ece680fdac4da172377ff6b0a1`）⇒ 这一点有据可查。
+
+### 10.2 执行前后对比
+
+| 项 | 重启前 | 重启后 |
+|---|---|---|
+| master | 109660（自 12-25 10:47） | **128720**（17:50:53 启动） |
+| worker | 30767 / 42705 / 105970 / 105976，**全部 `sk_wait_data`** | **128733 / 128736 / 128738 / 128739**，全新 |
+| `/login/` 探测 | **000，8.002s 超时** | **连续 6 次 200，0.012 ~ 0.031s** |
+| 到 9123 的连接 | 17 条，Recv-Q 堆着 4.6~5.4KB 未读数据 | **空**（堆积随旧 worker 一并消失） |
+| 内存 available / swap used | 1768 MB / 6867 MB | 1573 MB / 6443 MB |
+
+- `restart rc=0`，耗时 **53 秒**
+  （被钉死的 worker graceful stop 要等超时，systemd `TimeoutStopUSec=1min30s` 兜底）
+- 就绪探测在第 4 次尝试（≈4s）返回 200
+- **qcluster 未重启**（前后 `systemctl is-active` 均 active）
+
+### 10.3 journal 上 marker 之后那 2 次 WORKER TIMEOUT 是旧实例的收尾
+
+```
+17:50:14  WORKER TIMEOUT (pid:105970) / (pid:105976)      ← 旧 master 109660
+17:50:14  Error handling request (no URI read) ×2
+17:50:15  Worker (pid:105970 / 105976) was sent SIGKILL!
+17:50:15  Booting worker with pid: 124953 / 124955        ← 旧 master 补的，随即被 stop
+17:50:24  systemd: Stopping Archery v1.14.0 Gunicorn
+17:50:54  systemd: Started ...
+17:50:54  Starting gunicorn 22.0.0 / Booting worker ×4    ← 新实例
+```
+
+⇒ 那 2 次 WORKER TIMEOUT / 2 次 no URI read **全部发生在旧实例停止之前**，
+**新实例（17:50:54 起）零超时**。
+
+### 10.4 ⚠️ 这是治标，不是治本
+
+重启只是把被钉死的 4 个 worker 换成新的，**根因一样没动**：
+
+- unit 仍是 `-w 4 ... --timeout 120`（**sync**）⇒ 并发槽位仍然只有 **4**；
+- 客户端侧的慢查询来源（50.10.1.45 / 50.10.1.35 / 50.10.1.7）也**没变**。
+
+⇒ **同样的流量下还会复发**，重启只是把计时器清零。
+
+治本仍然是 §4 的 `--worker-class gthread --threads 8`（并发槽位 4 → 32）。
+另外 §8.4 的客户端侧「限并发」**不依赖 prod 变更，可以先在客户端侧推进**。
