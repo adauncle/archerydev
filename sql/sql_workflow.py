@@ -399,7 +399,11 @@ def execute(request):
     except Exception:  # pragma: no cover —— app 未启用时保持零侵入
         gate_result = None
     else:
-        gate_result = check_gate(SqlWorkflow.objects.get(id=workflow_id))
+        ## CUSTOM-MODIFIED: 2026-12-29 传 request.user（卡点话术点名工单时要按权限打码）@ mavis
+        ## 关联变更: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.7
+        gate_result = check_gate(
+            SqlWorkflow.objects.get(id=workflow_id), user=request.user
+        )
     if gate_result is not None and gate_result.is_block:
         ## CUSTOM-MODIFIED: 上线批次被卡通知（Phase 2） @ 2026-12-28 @ mavis
         ## 关联设计: docs/designs/2026-12-18_workflow-exec-order-design.md §5.4

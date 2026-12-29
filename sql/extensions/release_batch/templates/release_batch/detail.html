@@ -130,7 +130,8 @@
 
 {% if next_workflow_id %}
 <div class="rb-next-box">
-  <div class="rb-next-title">当前应执行：wf#{{ next_workflow_id }}（顺序 {{ next_seq }}/{{ total }}）</div>
+  {% comment %}CUSTOM-MODIFIED: 2026-12-29 当前应执行改用工单名称 @ mavis — docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.6{% endcomment %}
+  <div class="rb-next-title">当前应执行：{{ next_label }}（顺序 {{ next_seq }}/{{ total }}）</div>
   <div class="rb-muted">批次按顺序由人工推进；系统只守住顺序并提示下一个该执行谁，不会自动执行任何工单。</div>
   {% if next_waiting_review %}
   {% comment %}CUSTOM-MODIFIED: 2026-12-29 下一个成员还在审批中的提示 @ mavis — docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3{% endcomment %}
@@ -215,8 +216,8 @@
         <thead>
           <tr>
             <th>顺序</th>
+            {% comment %}CUSTOM-MODIFIED: 2026-12-29 「工单」+「名称」两列合并成一列 @ mavis — docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.6{% endcomment %}
             <th>工单</th>
-            <th>名称</th>
             <th>实例 / 库</th>
             <th>状态</th>
             <th>提交人</th>
@@ -230,12 +231,11 @@
           {% for row in rows %}
           <tr {% if row.seq == 1 %}class="rb-current"{% endif %}>
             <td class="rb-seq">{{ row.seq }}</td>
-            <td>wf#{{ row.workflow_id }}</td>
-            <td>
+            {% comment %}CUSTOM-MODIFIED: 2026-12-29 工单标识改用工单名称 @ mavis — docs/changelogs/2026-12-29_release-batch-workflow-label.md §2{% endcomment %}
+            <td title="{{ row.name }}">
+              {{ row.label }}
               {% if row.masked %}
               <span class="rb-badge masked">无权限查看</span>
-              {% else %}
-              {{ row.name }}
               {% endif %}
               {% if row.bypass %}
               <span class="rb-badge executing">已插队</span>
@@ -333,7 +333,8 @@
           </tr>
           {% empty %}
           <tr>
-            <td colspan="{% if can_change %}8{% else %}7{% endif %}" class="rb-empty">
+            {% comment %}CUSTOM-MODIFIED: 2026-12-29 合并列后 colspan 8→7 / 7→6 @ mavis — docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.6{% endcomment %}
+            <td colspan="{% if can_change %}7{% else %}6{% endif %}" class="rb-empty">
               该批次还没有工单 —— 用上面的「加入工单」把审批中或已审批通过的工单加进来。
             </td>
           </tr>

@@ -242,25 +242,27 @@
     </div>
     <div class="banner b-next">
       <span>▶</span>
-      <span><b>当前应执行：wf#152 risk_hit_vehicle（顺序 3/8）</b> &nbsp;[去执行] &nbsp;&nbsp; [调整顺序] [插队执行] [中止批次] [删除批次]</span>
+      <span><b>当前应执行：回填历史数据（wf#152）（顺序 3/8）</b> &nbsp;[去执行] &nbsp;&nbsp; [调整顺序] [插队执行] [中止批次] [删除批次]</span>
     </div>
     <table>
       <thead>
-        <tr><th style="width:44px">序</th><th style="width:62px">工单</th><th>名称</th><th>实例 / 库</th><th style="width:58px">类型</th><th style="width:82px">状态</th><th>操作</th></tr>
+        <tr><th style="width:44px">序</th><th>工单</th><th>实例 / 库</th><th style="width:58px">类型</th><th style="width:82px">状态</th><th>操作</th></tr>
       </thead>
       <tbody>
-        <tr><td>1</td><td>150</td><td>建主表</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-ok">已完成</span></td><td><span class="btn d">顺序锁定</span></td></tr>
-        <tr><td>2</td><td>151</td><td>加字段</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-ok">已完成</span></td><td><span class="btn d">顺序锁定</span></td></tr>
-        <tr class="cur"><td><b>3</b></td><td><b>152</b></td><td><b>回填历史数据</b></td><td>app_db / …</td><td>DML</td><td><span class="pill p-warn">待执行</span></td><td><span class="btn p">立即执行</span><span class="btn">上移</span><span class="btn">下移</span></td></tr>
-        <tr><td>4</td><td>153</td><td>建索引</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
-        <tr><td>5</td><td>155</td><td>切换发版开关</td><td>app_cfg / …</td><td>DML</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
-        <tr><td>2b</td><td>151b</td><td>加字段（旧单 · 已终止）</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-dan">已终止</span></td><td><span class="btn d">已终止 · 不可插队</span><span class="btn d">移除</span></td></tr>
+        <tr><td>1</td><td>建主表（wf#150）</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-ok">已完成</span></td><td><span class="btn d">顺序锁定</span></td></tr>
+        <tr><td>2</td><td>加字段（wf#151）</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-ok">已完成</span></td><td><span class="btn d">顺序锁定</span></td></tr>
+        <tr class="cur"><td><b>3</b></td><td><b>回填历史数据（wf#152）</b></td><td>app_db / …</td><td>DML</td><td><span class="pill p-warn">待执行</span></td><td><span class="btn p">立即执行</span><span class="btn">上移</span><span class="btn">下移</span></td></tr>
+        <tr><td>4</td><td>建索引（wf#153）</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
+        <tr><td>5</td><td>切换发版开关（wf#155）</td><td>app_cfg / …</td><td>DML</td><td><span class="pill p-info">待执行</span></td><td><span class="btn o">插队执行</span></td></tr>
+        <tr><td>2b</td><td>加字段（旧单）（wf#151b）</td><td>app_db / …</td><td>DDL</td><td><span class="pill p-dan">已终止</span></td><td><span class="btn d">已终止 · 不可插队</span><span class="btn d">移除</span></td></tr>
       </tbody>
     </table>
   </div>
   <p class="note">
     看板<b>不直接执行</b>工单，点了跳工单详情页（复用现有「立即执行」入口，详情页会显示卡点提示）。
-    工单详情页另加一个区块：所属批次、我的顺序、上一个/下一个、回到看板。
+    工单详情页另加一个区块：所属批次、我的顺序、上一个/下一个、回到看板。<br>
+    <b>工单标识 = 名称（wf#编号）</b>（2026-12-29 起）—— 编号必须保留（同名工单存在）；
+    <b>无权查看的成员只给编号</b>，名称不露；名称超过 30 字截断。规则见设计稿 §6.6。
   </p>
 </div>
 

@@ -78,6 +78,17 @@ def _operator_fields(user):
     )
 
 
+def _label_of(request, workflow_id, name=""):
+    """工单在界面上的标识：**名称（wf#编号）**。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 工单标识改用工单名称 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §2 / §3.5
+    无权查看这个工单 ⇒ 只给 ``wf#编号``（名称不能露 —— 批次允许跨组收工单）。
+    """
+    masked = not board_service.can_view_workflow(request.user, workflow_id)
+    return board_service.workflow_label(workflow_id, name, masked=masked)
+
+
 def _get_batch(request, batch_id):
     """按可见范围取批次（看不见就是 404，不泄露"存在但无权"）。"""
     return get_object_or_404(
@@ -129,6 +140,7 @@ def list_view(request):
         derived = batch.derive_status()
         counts = batch.item_status_counts()
         next_item = batch.next_item()
+        next_workflow = next_item.workflow if next_item else None
         rows.append(
             {
                 "id": batch.id,
@@ -151,6 +163,15 @@ def list_view(request):
                 "void_count": counts["void"],
                 "next_workflow_id": next_item.workflow_id if next_item else None,
                 "next_seq": next_item.seq if next_item else None,
+                # CUSTOM-MODIFIED: 2026-12-29 下一个成员的标识带工单名称 @ mavis
+                # 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.5
+                "next_label": _label_of(
+                    request,
+                    next_item.workflow_id,
+                    next_workflow.workflow_name if next_workflow else "",
+                )
+                if next_item
+                else "",
                 # CUSTOM-MODIFIED: 2026-12-29 下一个成员的审批状态 @ mavis
                 # 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3
                 "next_status_text": board_service.status_text(next_item.workflow.status)
@@ -226,6 +247,15 @@ def detail_view(request, batch_id):
             "void_count": counts["void"],
             "next_workflow_id": next_item.workflow_id if next_item else None,
             "next_seq": next_item.seq if next_item else None,
+            # CUSTOM-MODIFIED: 2026-12-29 下一个成员的标识带工单名称 @ mavis
+            # 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.5
+            "next_label": _label_of(
+                request,
+                next_item.workflow_id,
+                next_item.workflow.workflow_name if next_item and next_item.workflow else "",
+            )
+            if next_item
+            else "",
             # CUSTOM-MODIFIED: 2026-12-29 下一个成员的审批状态 @ mavis
             # 关联: docs/changelogs/2026-12-29_workflow-exec-order-phase6.md §3.3
             "next_status_text": board_service.status_text(next_item.workflow.status)
@@ -318,8 +348,12 @@ def add_member(request, batch_id):
         )
     except reorder_service.BatchOperationError as exc:
         return _redirect_err(batch_id, str(exc))
+    ## CUSTOM-MODIFIED: 2026-12-29 提示里用工单名称 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.5
     return _redirect_msg(
-        batch_id, "已把 wf#%s 加入批次（顺序 %s）。" % (workflow_id, result["seq"])
+        batch_id,
+        "已把 %s 加入批次（顺序 %s）。"
+        % (_label_of(request, workflow_id, result.get("name") or ""), result["seq"]),
     )
 
 
@@ -340,8 +374,12 @@ def remove_member(request, batch_id):
         )
     except reorder_service.BatchOperationError as exc:
         return _redirect_err(batch_id, str(exc))
+    ## CUSTOM-MODIFIED: 2026-12-29 提示里用工单名称 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.5
     return _redirect_msg(
-        batch_id, "已把 wf#%s 移出批次，剩余成员顺序已重排。" % result["workflow_id"]
+        batch_id,
+        "已把 %s 移出批次，剩余成员顺序已重排。"
+        % _label_of(request, result["workflow_id"], result.get("name") or ""),
     )
 
 
@@ -385,8 +423,16 @@ def reorder(request, batch_id):
     )
     return _redirect_msg(
         batch_id,
-        "已把 wf#%s 从第 %s 位移到第 %s 位。"
-        % (item.workflow_id, result["before_seq"], result["after_seq"]),
+        "已把 %s 从第 %s 位移到第 %s 位。"
+        % (
+            _label_of(
+                request,
+                item.workflow_id,
+                item.workflow.workflow_name if item.workflow else "",
+            ),
+            result["before_seq"],
+            result["after_seq"],
+        ),
     )
 
 
@@ -410,11 +456,18 @@ def bypass(request, batch_id):
     except reorder_service.BatchOperationError as exc:
         return _redirect_err(batch_id, str(exc))
     item = result["item"]
+    ## CUSTOM-MODIFIED: 2026-12-29 提示里用工单名称 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.5
+    label = _label_of(
+        request,
+        item.workflow_id,
+        item.workflow.workflow_name if item.workflow else "",
+    )
     if enabled:
         return _redirect_msg(
-            batch_id, "已给 wf#%s 开插队豁免（原因：%s）。" % (item.workflow_id, reason)
+            batch_id, "已给 %s 开插队豁免（原因：%s）。" % (label, reason)
         )
-    return _redirect_msg(batch_id, "已撤销 wf#%s 的插队豁免。" % item.workflow_id)
+    return _redirect_msg(batch_id, "已撤销 %s 的插队豁免。" % label)
 
 
 @permission_required("sql.change_releasebatch", raise_exception=True)

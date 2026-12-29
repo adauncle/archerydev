@@ -17,7 +17,7 @@ from sql.offlinedownload import OffLineDownLoad
 logger = logging.getLogger("default")
 
 
-def _check_release_batch_gate(workflow_detail):
+def _check_release_batch_gate(workflow_detail, user=None):
     """上线批次顺序卡点判定（app 未启用 / 判定自身出错时返回 None ⇒ 完全零侵入）。
 
     ★ **失败即放行（fail-open）**：卡点判定出错时**不拦**正常工单，只记 ERROR 日志。
@@ -25,13 +25,17 @@ def _check_release_batch_gate(workflow_detail):
       每次判定都 OperationalError。此时若"失败即拦"，**全平台所有工单都执行不了**；
       失败即放行则行为与改动前完全一致，且日志里有明确痕迹。
       生产上的救火通道另有 ``CUSTOM_RELEASE_BATCH_GATE_ENABLED=false`` 一键旁路。
+
+    ## CUSTOM-MODIFIED: 2026-12-29 带 user（话术点名工单时要按权限打码）@ mavis
+    ## 关联变更: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.7
+    异步 / 定时任务路径拿不到用户上下文 ⇒ user=None ⇒ 话术里只给工单号（不泄露名称）。
     """
     try:
         from sql.extensions.release_batch.services.gate import check_gate
     except Exception:  # pragma: no cover —— app 未启用
         return None
     try:
-        return check_gate(workflow_detail)
+        return check_gate(workflow_detail, user)
     except Exception:  # pragma: no cover —— 卡点自身出错不挡工单
         logger.error(
             "上线批次卡点判定异常（已放行）: workflow_id=%s %s",
@@ -123,7 +127,7 @@ def execute(workflow_id, user=None):
         ## 插入点: select_for_update() + 状态校验**之后**、置 workflow_executing **之前**
         ##   ⇒ 与既有事务边界一致, 状态回写也在同一事务里
         ##   ⇒ 兜住"绕过 HTTP 直调"的路径
-        gate_result = _check_release_batch_gate(workflow_detail)
+        gate_result = _check_release_batch_gate(workflow_detail, user)
         if gate_result is not None and gate_result.is_block:
             # 不执行 + 标异常 + 写执行结果 + 写 Audit, **不 raise**
             _finish_blocked_by_gate(workflow_detail, gate_result)

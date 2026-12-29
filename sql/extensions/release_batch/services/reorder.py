@@ -425,6 +425,9 @@ def add_member(batch_id, workflow_id, operator, operator_display="", note=""):
             "item": item,
             "workflow": workflow,
             "seq": next_seq,
+            ## CUSTOM-MODIFIED: 2026-12-29 带上工单名称 @ mavis
+            ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.4
+            "name": workflow.workflow_name,
         }
 
 
@@ -453,6 +456,9 @@ def remove_member(batch_id, item_id, operator, operator_display="", reason=""):
 
         workflow_id = item.workflow_id
         before_seq = item.seq
+        ## CUSTOM-MODIFIED: 2026-12-29 返回工单名称（视图拼提示要用）@ mavis
+        ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.4
+        workflow_name = item.workflow.workflow_name if item.workflow else ""
         # ★ **先算"剩下的成员"，再删**。
         #   Django 的 Model.delete() 会把被删实例的 pk 置 None ⇒ 删完再按 id 过滤，
         #   已删成员的 id 变成 None，而 ``None != deleted_id`` 成立 ⇒ 它**不会被过滤掉**，
@@ -475,6 +481,7 @@ def remove_member(batch_id, item_id, operator, operator_display="", reason=""):
         return {
             "batch": batch,
             "workflow_id": workflow_id,
+            "name": workflow_name,
             "before_seq": before_seq,
         }
 

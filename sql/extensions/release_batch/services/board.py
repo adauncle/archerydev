@@ -15,10 +15,21 @@
 
 跨组收进来的成员工单，仍按**该工单自己的权限**判定：无权查看的成员在看板上
 只显示工单号与状态，名称 / 实例 / 库名打码。
+
+## 工单标识（2026-12-29）
+
+成员在界面上的标识是 **「名称（wf#编号）」**（编号必须保留 —— 同名工单存在）。
+无权查看的成员只给 ``wf#编号``，名称不露。规则见 :mod:`.labels`。
 """
 
 from ..models import WORKFLOW_STATUS_MANREVIEWING, ReleaseBatch, ReleaseBatchItem
 from .gate import board_url, check_gate, detect_cycle
+from .labels import (
+    NAME_MAX_LEN,
+    can_view_workflow,
+    truncate_name,
+    workflow_label,
+)
 from .reorder import is_movable, movable_bounds
 
 __all__ = [
@@ -28,6 +39,9 @@ __all__ = [
     "batch_status_text",
     "visible_batches",
     "can_view_workflow",
+    "workflow_label",
+    "truncate_name",
+    "NAME_MAX_LEN",
     "user_group_choices",
     "workflow_detail_url",
     "is_http_url",
@@ -84,22 +98,6 @@ def visible_batches(user):
         group_ids = [g.group_id for g in user_groups(user)]
         return ReleaseBatch.objects.filter(group_id__in=group_ids)
     return ReleaseBatch.objects.filter(created_by=user.username)
-
-
-def can_view_workflow(user, workflow_id):
-    """该用户能不能查看某个工单（用于跨组成员的打码判定）。
-
-    复用平台既有的 ``sql.utils.sql_review.can_view``：
-    超管全量；有审核 / 组粒度执行权限的看本组；其他人只看自己提交的。
-    """
-    if not workflow_id:
-        return False
-    try:
-        from sql.utils.sql_review import can_view
-
-        return bool(can_view(user, workflow_id))
-    except Exception:
-        return False
 
 
 def workflow_detail_url(workflow_id):
@@ -188,6 +186,12 @@ def member_view(item, user):
     else:
         row["masked"] = True
         row["detail_url"] = ""
+    ## CUSTOM-MODIFIED: 2026-12-29 工单标识改用工单名称 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §2 / §3.2
+    ## 「名称（wf#编号）」；无权查看的成员只给编号（名称不能露）。
+    row["label"] = workflow_label(
+        item.workflow_id, row["name"], masked=row["masked"]
+    )
     return row
 
 
@@ -220,11 +224,17 @@ def batch_rows(batch, user):
     return rows
 
 
-def build_workflow_context(workflow):
+def build_workflow_context(workflow, user=None):
     """工单详情页「上线批次」区块需要的上下文。
 
     :param workflow: ``SqlWorkflow`` 实例
+    :param user: 当前用户（用于按权限打码；``None`` ⇒ 保守只给工单号）
     :return: dict（不在批次时 ``in_batch`` 为 False，其余字段为空）
+
+    ## CUSTOM-MODIFIED: 2026-12-29 加 user 参数 + 标识改用工单名称 @ mavis
+    ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.2
+    「上一个 / 下一个 / 下一个该执行」都要按**该工单自己的查看权限**决定露不露名称
+    ⇒ 需要 user 上下文；``user=None`` 时一律只给 ``wf#编号``。
     """
     ctx = {
         "in_batch": False,
@@ -261,10 +271,15 @@ def build_workflow_context(workflow):
     def _brief(m):
         if m is None:
             return None
+        name = m.workflow.workflow_name if m.workflow else ""
+        masked = True if user is None else not can_view_workflow(user, m.workflow_id)
         return {
             "workflow_id": m.workflow_id,
             "seq": m.seq,
-            "name": m.workflow.workflow_name if m.workflow else "",
+            "name": "" if masked else name,
+            ## CUSTOM-MODIFIED: 2026-12-29 标识改用工单名称 @ mavis
+            ## 关联: docs/changelogs/2026-12-29_release-batch-workflow-label.md §2
+            "label": workflow_label(m.workflow_id, name, masked=masked),
             "status": m.workflow.status if m.workflow else "",
             "status_text": status_text(m.workflow.status if m.workflow else ""),
         }
@@ -277,7 +292,7 @@ def build_workflow_context(workflow):
         elif m.seq > item.seq and next_member is None:
             next_member = m
 
-    result = check_gate(workflow)
+    result = check_gate(workflow, user)
 
     ctx.update(
         {

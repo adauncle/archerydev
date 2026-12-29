@@ -250,7 +250,8 @@
                         <td style="width:90px;color:#909399;">上一个</td>
                         <td>
                             {% if release_batch_ctx.prev %}
-                            wf#{{ release_batch_ctx.prev.workflow_id }}（{{ release_batch_ctx.prev.status_text }}）
+                            {% comment %}CUSTOM-MODIFIED: 2026-12-29 工单标识改用工单名称 @ mavis — docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.6{% endcomment %}
+                            {{ release_batch_ctx.prev.label }}（{{ release_batch_ctx.prev.status_text }}）
                             {% else %}
                             <span style="color:#909399;">—</span>
                             {% endif %}
@@ -260,7 +261,7 @@
                         <td style="color:#909399;">下一个</td>
                         <td>
                             {% if release_batch_ctx.next %}
-                            wf#{{ release_batch_ctx.next.workflow_id }}（{{ release_batch_ctx.next.status_text }}）
+                            {{ release_batch_ctx.next.label }}（{{ release_batch_ctx.next.status_text }}）
                             {% else %}
                             <span style="color:#909399;">—</span>
                             {% endif %}
@@ -268,7 +269,7 @@
                         <td style="color:#909399;">下一个该执行</td>
                         <td>
                             {% if release_batch_ctx.next_to_run %}
-                            <b style="color:#409EFF;">wf#{{ release_batch_ctx.next_to_run.workflow_id }}</b>
+                            <b style="color:#409EFF;">{{ release_batch_ctx.next_to_run.label }}</b>
                             （顺序 {{ release_batch_ctx.next_to_run.seq }}/{{ release_batch_ctx.total }}）
                             {% else %}
                             <span style="color:#909399;">—</span>

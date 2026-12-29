@@ -70,7 +70,7 @@
   <p class="meta">
     设计稿：<code>docs/designs/2026-12-18_workflow-exec-order-design.md</code>　·
     <b>开发规划（置顶）</b>：<code>docs/designs/2026-12-18_workflow-exec-order-dev-plan.md</code>　·
-    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b> + <b>成员资格放宽到「审批中」</b> + <b>删除批次</b> + <b>作废成员（人工终止）语义修正</b>）　·
+    状态：<b>Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地</b>（strict 卡点 + 只读看板 + 加成员 / 移除成员 / 调序 / 插队豁免 / 留痕 / 通知 + <b>工单列表页两列与批次筛选</b> + <b>列表页勾选批量加入</b> + <b>成员资格放宽到「审批中」</b> + <b>删除批次</b> + <b>作废成员（人工终止）语义修正</b> + <b>工单标识改用工单名称</b>）　·
     本图最后更新：2026-12-29
   </p>
 </header>
@@ -627,6 +627,8 @@
       <tr><td>删除权限码</td><td><code>sql/models.py::Permission</code> + <code>release_batch/migrations/0004</code></td><td>Phase 7 已落地：<code>delete_releasebatch</code>（<b>独立</b>于 change_releasebatch）；上线 prod 后需在 admin 给 DBA 组勾上</td></tr>
       <tr><td>删除按钮</td><td><code>templates/release_batch/list.html</code> + <code>detail.html</code></td><td>Phase 7 已落地：列表页行内 + 看板工具栏；<code>window.prompt</code> 一次完成提示与收原因</td></tr>
       <tr><td>删除通知</td><td><code>services/notify.py::notify_deleted</code></td><td>Phase 7 已落地：复用既有批次事件通道（不新建）；组装在删除之前做</td></tr>
+      <tr><td>工单标识（名称 + 编号）</td><td><code>services/labels.py::workflow_label</code> / <code>workflow_label_seq</code> / <code>truncate_name</code></td><td>2026-12-29 已落地：显示格式 <b>「名称（wf#编号）」</b>（编号必须保留 —— 同名工单存在）；超 30 字截断；<b>无权查看的成员只给编号</b>（名称不露）；留痕与通知<b>不改</b>（仍是 <code>wf#编号</code>）</td></tr>
+      <tr><td>卡点话术带用户上下文</td><td><code>services/gate.py::check_gate(workflow, user=None)</code> + <code>services/board.py::build_workflow_context(workflow, user=None)</code></td><td>2026-12-29 已落地：话术点名前置成员时按权限打码；<code>user=None</code> ⇒ 逐字沿用改动前的说法（只给编号）</td></tr>
     </tbody>
   </table>
 </div>

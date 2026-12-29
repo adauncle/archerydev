@@ -1216,12 +1216,14 @@ def detail(request, workflow_id):
     ## 关联变更: docs/changelogs/2026-12-25_workflow-exec-order-phase1.md
     ## 取数逻辑放在 release_batch app 的 services/board.py（不在上游文件里写业务逻辑）；
     ## app 未启用 / 判定出错时返回 in_batch=False ⇒ 详情页与改动前完全一致。
+    ## CUSTOM-MODIFIED: 2026-12-29 传 request.user（工单标识要按权限打码）@ mavis
+    ## 关联变更: docs/changelogs/2026-12-29_release-batch-workflow-label.md §3.7
     try:
         from sql.extensions.release_batch.services.board import (
             build_workflow_context,
         )
 
-        release_batch_ctx = build_workflow_context(workflow_detail)
+        release_batch_ctx = build_workflow_context(workflow_detail, request.user)
     except Exception:  # pragma: no cover —— 功能未启用时零侵入
         logger.error("上线批次详情页上下文异常: %s", traceback.format_exc())
         release_batch_ctx = {"in_batch": False}
