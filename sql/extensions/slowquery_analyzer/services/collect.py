@@ -61,6 +61,13 @@ _FILE_RE = re.compile(
     r"完成\s+(?P<name>\S+)\s+事件=(?P<events>\d+)\s+指纹=(?P<fingerprints>\d+)\s+截断=(?P<truncated>\d+)"
 )
 
+#: **没有待分析文件**时的输出 —— 此时脚本**不会**打收尾汇总行
+#:   INFO: 没有待分析的归档文件（已处理跳过 8 个）
+#: ★ 没有这条就会把"已处理跳过 N 个"也解析成 0（页面上显示跳过 0，容易误判成"什么都没跑"）
+_SKIPPED_ONLY_RE = re.compile(
+    r"没有待分析的归档文件（已处理跳过\s*(?P<skipped>\d+)\s*个）"
+)
+
 
 class CollectError(Exception):
     """采集失败（远端不可达 / 脚本失败 / 配置不全）"""
@@ -113,6 +120,11 @@ def parse_analyze_output(output):
         result["degraded"] = int(summary.group("degraded") or 0)
         result["skipped"] = int(summary.group("skipped") or 0)
         result["failed_files"] = int(summary.group("failed") or 0)
+    else:
+        # 没有待分析文件 ⇒ 脚本不打汇总行，只有"已处理跳过 N 个"
+        only = _SKIPPED_ONLY_RE.search(text)
+        if only:
+            result["skipped"] = int(only.group("skipped") or 0)
     for match in _FILE_RE.finditer(text):
         result["events"] += int(match.group("events") or 0)
         result["fingerprints"] += int(match.group("fingerprints") or 0)

@@ -247,6 +247,24 @@ def test_parse_analyze_output_counts_multiple_files():
     assert parsed["files_analyzed"] == 2
 
 
+def test_parse_analyze_output_no_pending_files():
+    """★ 没有待分析文件时脚本**不打**汇总行 —— 「已处理跳过 N 个」仍要能取到。
+
+    真实文案（205 上 analyze_slowlog.sh 第 374 行）：
+        INFO: 没有待分析的归档文件（已处理跳过 8 个）
+    """
+    text = (
+        "[2026-12-30 11:47:26] INFO: 实例=172.20.2.205:3306  Archery=172.20.2.110:3306/archery\n"
+        "[2026-12-30 11:47:26] INFO: 慢日志目录=/dbdata/mysql/log  已处理清单=... --limit=100%\n"
+        "[2026-12-30 11:47:26] INFO: 没有待分析的归档文件（已处理跳过 8 个）\n"
+    )
+    parsed = collect_service.parse_analyze_output(text)
+    assert parsed["skipped"] == 8
+    assert parsed["files_analyzed"] == 0
+    assert parsed["fingerprints"] == 0
+    assert parsed["failed_files"] == 0
+
+
 # ---------------------------------------------------------------- 凭据与配置
 
 def test_connect_without_credentials_raises():
