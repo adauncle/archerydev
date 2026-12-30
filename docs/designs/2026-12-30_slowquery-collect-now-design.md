@@ -168,7 +168,7 @@ INFO: 完成 <file>  事件=N  指纹=M  截断=0
 
 | # | 动作 | 说明 |
 |---|---|---|
-| 1 | 放私钥 | 把能登录 205 的私钥放到 `/home/archery/.ssh/`（600、**archery 可读**）。已只读核对：prod 的 paramiko 5.0.0 用 `/root/.ssh/id_rsa` 实连 205 **成功** |
+| 1 | 放私钥 | 把能登录 205 的私钥放到 `/home/archery/.ssh/`（600、**archery 可读**）。已只读核对：prod 的 paramiko 5.0.0 用 `/root/.ssh/id_rsa` 实连 205 **成功**。★ 若需要新钥匙：加公钥到 205 的 `authorized_keys` 后**必须实测** `ssh -i <key> root@205 true` 通过再继续 |
 | 2 | 配 env | `.env` 加 `CUSTOM_SLOWQUERY_COLLECT_ENABLED=True` / `_HOST=172.20.2.205` / `_USER=root` / `_KEY_PATH=/home/archery/.ssh/<key>` / `_SCRIPT_DIR=/dbdata/scripts` |
 | 3 | 迁移 + 重启 | `manage.py migrate slowquery_analyzer sql`；改完 `.env` 与模板 ⇒ **重启 gunicorn 与 qcluster** |
 | 4 | 授权 | 在 admin 给用户组勾上 `sql.slowquery_collect` —— **不勾则按钮不显示**（不是 403） |

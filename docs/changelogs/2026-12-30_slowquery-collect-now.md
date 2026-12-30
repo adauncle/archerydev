@@ -330,6 +330,12 @@ analyze 2026-12-30 11:18:04 pid=47178
    ⇒ **稳妥做法：用 ed25519**（`ssh-keygen -t ed25519` ⇒ OpenSSH 新格式），dev 已验证可用。
 2. **prod 上那把 PEM RSA 私钥，用 prod 的 paramiko 实连 205 是成功的**
    ⇒ prod 落地不必换钥匙；若要换，优先 ed25519。
+3. **★ 追加公钥后必须实测验证，不能只看脚本没报错**：
+   2026-12-30 在 dev 上重拉假远端时，"把公钥追加到 root 的 `authorized_keys`"这一步
+   **静默没生效**（脚本退出码为 0，但文件行数没变、`ssh` 报 `Permission denied`），
+   最终是手动追加 + `sort -u` + `chmod 600` 才通。
+   ⇒ 运维在 205 上加公钥后，**必须立刻跑一次 `ssh -i <key> root@205 true`**（或用 paramiko 实连一次）
+   确认能登录，再去改 Archery 的 `.env`。
 
 ### 9.6 本轮未做 / 遗留
 
