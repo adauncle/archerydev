@@ -1214,6 +1214,139 @@ soar 原始输出（已过滤伪建议，保留供追溯）
   <div class="q"><span class="n">Q6</span>批量范围 —— <b>勾选 + TOP N 都要</b>，两条入口同一批次链路。</div>
 </div>
 
+<h2>14 &middot; 慢日志采集：手动触发（2026-12-30 追加）</h2>
+
+<div class="card">
+  <h3>14.1 两条「分析」必须分清</h3>
+  <table>
+    <tr><th></th><th>在哪</th><th>做什么</th><th>产出</th></tr>
+    <tr><td><b>采集</b><br><span class="pill p-info">本期新增手动触发</span></td>
+      <td>DB 主机 cluster1（172.20.2.205）</td>
+      <td>pt-query-digest 解析慢日志<b>归档文件</b></td>
+      <td>指纹 + 指标<b>入库</b></td></tr>
+    <tr><td><b>分析报告</b><br><span class="pill p-ok">已有入口</span></td>
+      <td>Archery 应用</td>
+      <td>规则 / soar / EXPLAIN 诊断</td>
+      <td>整改建议<b>报告</b></td></tr>
+  </table>
+  <div class="note">慢日志进 Archery 靠的是 DB 主机的定时管道（01:00 封口切割 / 01:10 pt-query-digest），
+    数据<b>每天只进来一次且只在凌晨</b>。本期给它加手动触发口；采集完的新指纹由已有的
+    「一键分析 / 分析 TOP N」出报告，<b>本期不自动接报告</b>（采集成功但报告失败时难以定位）。</div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>14.2 链路</h3>
+  <table>
+    <tr><th>步</th><th>位置</th><th>动作</th><th>备注</th></tr>
+    <tr><td>1</td><td>浏览器 <code>/slowquery/</code> 慢日志统计 tab</td>
+      <td>点「立即采集慢日志」→ <code>POST collect/preview/</code></td>
+      <td>只读：远端两个脚本都跑 <code>--dry-run</code></td></tr>
+    <tr><td>2</td><td>同上</td><td>弹窗确认 → <code>POST collect/start/</code></td>
+      <td>异步（django-q），立即返回 task_id</td></tr>
+    <tr><td>3</td><td>同上</td><td>轮询 <code>GET collect/status/&lt;id&gt;/</code></td>
+      <td>完成后提示本次新增指纹数</td></tr>
+    <tr><td>3b</td><td>同上</td><td><code>GET collect/tasks/</code>（最近 20 条采集记录）</td>
+      <td>审计 + 刷新页面后仍能看到上一次结果</td></tr>
+    <tr><td>4</td><td>Archery 应用（110）</td>
+      <td><code>services/collect.py</code> → <code>services/remote.py</code>（paramiko）</td>
+      <td>命令<b>写死在代码里</b></td></tr>
+    <tr><td>5</td><td>慢日志主机 cluster1（205）</td>
+      <td><code>bash cut_slow_log.sh</code> → <code>bash analyze_slowlog.sh</code></td>
+      <td><b>严格串行，先切后析</b></td></tr>
+    <tr><td>6</td><td>110 的 archery 库</td>
+      <td>pt-query-digest 写 <code>mysql_slow_query_review(_history)</code></td>
+      <td>慢日志列表出现新指纹</td></tr>
+    <tr><td>7</td><td>110 的 archery 库</td>
+      <td>留档表 <code>slowquery_collect_task</code>（模型 <code>SlowQueryCollectTask</code>）</td>
+      <td>两段原始输出 + 计数 + 触发人，可对账</td></tr>
+  </table>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>14.3 三个不可让步的约束</h3>
+  <table>
+    <tr><th>约束</th><th>原因</th><th>落点</th></tr>
+    <tr><td><b>先切后析</b></td>
+      <td><code>analyze_slowlog.sh</code> 的状态是「已处理文件清单」而非 <code>--since</code> 时间窗。
+        旧版用时间窗导致每天漏 1 小时，<b>实测 547 个指纹只进 325 个</b></td>
+      <td><code>services/collect.py</code> 里两步串行，前一步失败即中止</td></tr>
+    <tr><td><b>幂等</b></td>
+      <td>cut 与 analyze 各有 <code>flock -n</code> 锁，analyze 还有已处理文件清单</td>
+      <td>脚本侧自带；应用侧不重复触发</td></tr>
+    <tr><td><b>命令写死</b></td>
+      <td>让 web 应用能在生产 DB 主机上执行命令，必须杜绝命令注入</td>
+      <td>主机/凭据/脚本目录来自<b>环境变量</b>；<b>命令是代码里的常量</b>，前端不能传任何命令、路径、参数</td></tr>
+  </table>
+  <div class="note">封口的影响：对生产 MySQL 会 <code>SET GLOBAL slow_query_log=0</code> 约 1 秒再切档再打开
+    （这与每天 01:00 的行为完全一致，只是提前），封口那一两秒内的慢日志会丢一小段。
+    <code>cut_slow_log.sh</code> 自身已做加固：读 <code>@@slow_query_log_file</code> 不硬编码、失败即停手不改文件、
+    密码不进 <code>ps</code>、7 天保留期、清理时排除活动文件。</div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>14.4 权限与配置</h3>
+  <table>
+    <tr><th>项</th><th>值</th></tr>
+    <tr><td>权限</td><td><code>sql.slowquery_collect</code>（<b>独立</b>于 <code>sql.slowquery_analyze</code>）——
+      采集会动生产慢日志开关，比出报告危险一个量级</td></tr>
+    <tr><td>总开关</td><td><code>CUSTOM_SLOWQUERY_COLLECT_ENABLED</code>（默认 False）</td></tr>
+    <tr><td>目标主机</td><td><code>CUSTOM_SLOWQUERY_COLLECT_HOST</code> / <code>_PORT</code> / <code>_USER</code></td></tr>
+    <tr><td>凭据</td><td><code>CUSTOM_SLOWQUERY_COLLECT_KEY_PATH</code>（私钥路径，推荐）或 <code>_PASSWORD</code></td></tr>
+    <tr><td>脚本目录</td><td><code>CUSTOM_SLOWQUERY_COLLECT_SCRIPT_DIR</code>（默认 <code>/dbdata/scripts</code>）</td></tr>
+    <tr><td>超时</td><td><code>_TIMEOUT</code>（analyze，默认 1800s）/ <code>_CUT_TIMEOUT</code>（cut，默认 120s）</td></tr>
+  </table>
+  <div class="note">Archery 应用以 <code>archery</code> 用户运行。prod 实测：<b>archery 用户没有 ~/.ssh、
+    不能免密登录 205</b>（root 名下的 id_rsa 可以）⇒ 需把私钥放到 archery 名下，或改用口令。
+    私钥只存路径，<b>不入库</b>。</div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>14.5 验证边界</h3>
+  <table>
+    <tr><th>层</th><th>做法</th><th>能验出什么</th></tr>
+    <tr><td>单测</td><td>命令拼装（断言不含任何前端输入）/ 输出解析 / 权限 / 端点</td>
+      <td>代码逻辑</td></tr>
+    <tr><td>端到端</td><td><b>134 dev + 假远端</b>（dev 本机 + 假 cut/analyze 脚本），不碰 205</td>
+      <td>编排链路通不通</td></tr>
+    <tr><td>真实 E2E</td><td><b>110 prod</b>（会封口 205 的慢日志并写 110 的 archery 库 ⇒ 生产变更，需当轮授权）</td>
+      <td>真跑 205 会不会成功</td></tr>
+  </table>
+  <div class="note">134 dev 登不上 205（<code>Permission denied</code>），所以 dev <b>验证不了「真跑 205 会不会成功」</b>，
+    这一层只能在 prod 上由用户点按钮完成。</div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <h3>14.6 实施结果（2026-12-30）</h3>
+  <table>
+    <tr><th>层</th><th>结果</th></tr>
+    <tr><td>单测</td><td><code>tests/test_slowquery_collect.py</code> <b>21 passed</b>；
+      慢查全量回归 <b>217 passed</b></td></tr>
+    <tr><td>端到端<br><span class="pill p-info">134 dev + 假远端</span></td>
+      <td>登录 → preview → start → 轮询 → 结果 → 页面渲染，<b>失败项 0</b>；
+      假脚本执行日志证实<b>先切后析</b>（cut 在前、analyze 在后）</td></tr>
+    <tr><td>prod 前置<br><span class="pill p-ok">只读核对</span></td>
+      <td>prod 的 paramiko 5.0.0 用 <code>/root/.ssh/id_rsa</code> <b>实连 205 成功</b>
+        （<code>hostname</code>=cluster1、<code>id -un</code>=root）；
+        205 上两个脚本都在且可执行</td></tr>
+    <tr><td>prod 真跑</td><td><b>未做</b> —— 会封口 205 的慢日志并写 110 的 archery 库 ⇒ 生产变更，需当轮授权</td></tr>
+  </table>
+  <div class="note">三个必记的坑：
+    <b>①</b> 改了 app 内代码<b>必须重启 qcluster</b>（worker 的 <code>sys.modules</code> 还是旧代码，
+      而 traceback 行号指向磁盘上的新文件，极易误判）；
+    <b>②</b> dev 的 MySQL 装了 <code>connection_control</code>，打 403 路径会掐断连接 ⇒
+      权限单测要<b>直接调 view 函数</b>断言 <code>PermissionDenied</code>，别走 HTTP 403；
+    <b>③</b> paramiko 读 <b>PEM 格式的 RSA 私钥</b>可能报
+      <code>encountered RSA key, expected OPENSSH key</code>（误导性报错）⇒ 稳妥用 <b>ed25519</b>。</div>
+</div>
+
+<div class="card" style="margin-top:16px">
+  <div class="q"><span class="n">Q7</span>采集与分析报告<b>不合并</b> —— 本期只做到「指纹入库」，
+    出报告仍用已有的「一键分析 / 分析 TOP N」。</div>
+  <div class="q"><span class="n">Q8</span>封口与分析<b>一起做</b>（与 crontab 的 01:00 + 01:10 同构），不可只切不析、也不可颠倒。</div>
+  <div class="q"><span class="n">Q9</span>命令<b>写死在代码里</b>，配置只提供主机与凭据；前端无法影响命令内容。</div>
+  <div class="q"><span class="n">Q10</span>采集用<b>独立权限</b> <code>sql.slowquery_collect</code>，与分析报告权限分开授权。</div>
+</div>
+
 <div class="foot">
   事实来源：<code>sql/slowlog.py</code> · <code>sql/models.py::SlowQuery*</code> · <code>sql/plugins/soar.py</code> · <code>sql/sql_tuning.py</code> · <code>common/utils/openai.py</code> ·
   110 prod / 134 dev 只读探针 · dev venv <code>django_q</code> 1.9.0 源码（cluster.py / monitor.py / brokers/redis_broker.py / tasks.py）· <code>sql/extensions/ddl_gh_ost</code> 批次进度页 · <code>sql/extensions/ddl_sync</code> openpyxl 导出

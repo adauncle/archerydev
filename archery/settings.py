@@ -535,6 +535,37 @@ if CUSTOM_SLOWQUERY_ANALYZER_ENABLED:
     CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL = env(
         "CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL", default=False,
     )
+    ## CUSTOM-MODIFIED: 慢日志采集手动触发 @ 2026-12-30 @ mavis
+    ## 关联设计: docs/designs/2026-12-30_slowquery-collect-now-design.md §7
+    ## 关联变更: docs/changelogs/2026-12-30_slowquery-collect-now.md
+    ##
+    ## ★ 这组配置决定「立即采集慢日志」按钮能不能用：总开关 + 目标主机 + 凭据，三者齐了才有入口。
+    ##   要跑的**命令写死在代码里**（services/collect.py），前端影响不了。
+    CUSTOM_SLOWQUERY_COLLECT_ENABLED = env(
+        "CUSTOM_SLOWQUERY_COLLECT_ENABLED", default=False,
+    )
+    ## 慢日志主机（DB 主机，采集脚本在它上面）—— prod 是 172.20.2.205
+    CUSTOM_SLOWQUERY_COLLECT_HOST = env("CUSTOM_SLOWQUERY_COLLECT_HOST", default="")
+    CUSTOM_SLOWQUERY_COLLECT_PORT = env("CUSTOM_SLOWQUERY_COLLECT_PORT", default=22)
+    CUSTOM_SLOWQUERY_COLLECT_USER = env("CUSTOM_SLOWQUERY_COLLECT_USER", default="root")
+    ## 凭据二选一：私钥**路径**（推荐，私钥不入库）或口令
+    CUSTOM_SLOWQUERY_COLLECT_KEY_PATH = env(
+        "CUSTOM_SLOWQUERY_COLLECT_KEY_PATH", default="",
+    )
+    CUSTOM_SLOWQUERY_COLLECT_PASSWORD = env(
+        "CUSTOM_SLOWQUERY_COLLECT_PASSWORD", default="",
+    )
+    ## 远端脚本目录
+    CUSTOM_SLOWQUERY_COLLECT_SCRIPT_DIR = env(
+        "CUSTOM_SLOWQUERY_COLLECT_SCRIPT_DIR", default="/dbdata/scripts",
+    )
+    ## 超时（秒）—— analyze 阶段久（单日 300 万事件），cut 阶段短
+    CUSTOM_SLOWQUERY_COLLECT_TIMEOUT = env(
+        "CUSTOM_SLOWQUERY_COLLECT_TIMEOUT", default=1800,
+    )
+    CUSTOM_SLOWQUERY_COLLECT_CUT_TIMEOUT = env(
+        "CUSTOM_SLOWQUERY_COLLECT_CUT_TIMEOUT", default=120,
+    )
     ## CUSTOM-MODIFIED: gh-ost dev-only 凭据 fallback @ 2026-08-06 @ mavis
     ## 134 dev 上 archery instance 的 user/password 字段是历史 mirage 加密密文，
     ## 当前 SECRET_KEY 解不出明文 → instance.get_username_password() 返回密文本身，

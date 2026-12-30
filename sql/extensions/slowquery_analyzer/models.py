@@ -158,3 +158,54 @@ class SlowQueryAnalysisItem(models.Model):
             if not best or rank[level] < rank[best]:
                 best = level
         return best
+
+
+class SlowQueryCollectTask(models.Model):
+    """慢查日志**采集**任务（手动触发 DB 侧的封口 + 分析）。
+
+    ## CUSTOM-MODIFIED: 2026-12-30 新增 @ mavis
+    ## 关联设计: docs/designs/2026-12-30_slowquery-collect-now-design.md §5
+    ## 关联变更: docs/changelogs/2026-12-30_slowquery-collect-now.md
+
+    与 :class:`SlowQueryAnalysisBatch` 是**两件事**：
+
+    * 本表 = 「把慢日志**采集**进 Archery」（跑 DB 主机的 pt-query-digest 管道）；
+    * Batch = 「对已入库的慢日志**出分析报告**」。
+
+    两段原始输出都留档 —— 采集脚本自带三重对账（事件数 / 指纹落库数 / pipeline 错误），
+    出问题时原始输出是唯一的现场。
+    """
+
+    status = models.CharField(
+        "状态",
+        max_length=20,
+        default="running",
+        choices=(
+            ("running", "执行中"),
+            ("success", "成功"),
+            ("failed", "失败"),
+        ),
+    )
+    host = models.CharField("执行目标主机", max_length=100, blank=True, default="")
+    cut_output = models.TextField("封口脚本输出", blank=True, default="")
+    analyze_output = models.TextField("分析脚本输出", blank=True, default="")
+    files_analyzed = models.IntegerField("本次分析的归档数", default=0)
+    fingerprints = models.IntegerField("本次入库的指纹数", default=0)
+    events = models.IntegerField("本次解析的事件数", default=0)
+    skipped = models.IntegerField("已处理跳过的归档数", default=0)
+    failed_files = models.IntegerField("失败的归档数", default=0)
+    degraded = models.IntegerField("降级（截断）写入的归档数", default=0)
+    created_by = models.CharField("触发人", max_length=100, blank=True, default="")
+    created_by_display = models.CharField("触发人显示名", max_length=100, blank=True, default="")
+    create_time = models.DateTimeField("创建时间", auto_now_add=True)
+    finish_time = models.DateTimeField("完成时间", null=True, blank=True)
+    error_message = models.TextField("失败原因", blank=True, default="")
+
+    class Meta:
+        db_table = "slowquery_collect_task"
+        verbose_name = "慢查采集任务"
+        verbose_name_plural = "慢查采集任务"
+        ordering = ("-create_time",)
+
+    def __str__(self):
+        return "%s / %s" % (self.host or "-", self.status)

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load slowquery_collect %}
 
 {% block content %}
     <!-- 自定义操作按钮-->
@@ -14,6 +15,22 @@
         <button id="slowquery_batch_analyze" class="btn btn-primary" type="button">一键分析</button>
         <button id="slowquery_batch_topn" class="btn btn-default" type="button">分析 TOP N</button>
     </div>
+    {% endif %}
+    <!-- CUSTOM-MODIFIED: 2026-12-30 慢日志采集手动触发 —— 「立即采集慢日志」按钮 @ mavis -->
+    <!-- 关联设计: docs/designs/2026-12-30_slowquery-collect-now-design.md §6 -->
+    <!-- 关联变更: docs/changelogs/2026-12-30_slowquery-collect-now.md -->
+    <!-- 说明: ★ 与「一键分析」是**两件事**——
+         采集 = 把 DB 主机上的慢日志**收进 Archery**（跑 pt-query-digest 管道）；
+         分析 = 对**已入库**的慢日志出优化报告。
+         ⇒ 权限独立（sql.slowquery_collect），且不依赖「慢日志统计」tab 的勾选状态，
+           所以按钮**不挂在** #slowquery-batch-toolbar 里（那个还受 slowquery_analyze 权限与 tab 控制）。 -->
+    {% if perms.sql.slowquery_collect %}
+    {% slowquery_collect_enabled as slowquery_collect_ready %}
+    {% if slowquery_collect_ready %}
+    <div id="slowquery-collect-toolbar" class="btn-group right">
+        <button id="slowquery_collect_btn" class="btn btn-warning" type="button">立即采集慢日志</button>
+    </div>
+    {% endif %}
     {% endif %}
     <!-- Nav tabs -->
     <ul id="nav-tabs" class="nav nav-tabs" role="tablist">
@@ -196,6 +213,61 @@
                     <button type="button" class="btn btn-default" id="slowquery_export_html"
                             onclick="slowquery_export_batch('html')">HTML</button>
                     {% endif %}
+                    <button type="button" class="btn btn-primary" data-dismiss="modal">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <!-- 慢日志采集弹窗（手动触发 DB 侧的封口 + 分析）-->
+    <!-- CUSTOM-MODIFIED: 2026-12-30 慢日志采集手动触发 @ mavis -->
+    <!-- 关联设计: docs/designs/2026-12-30_slowquery-collect-now-design.md §6 -->
+    <!-- 关联变更: docs/changelogs/2026-12-30_slowquery-collect-now.md -->
+    <div class="modal fade" id="slowquery_collect_modal" tabindex="-1" role="dialog"
+         aria-labelledby="slowquery_collect_modal_label">
+        <div class="modal-dialog modal-lg" role="document">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                    <h4 class="modal-title" id="slowquery_collect_modal_label">立即采集慢日志</h4>
+                </div>
+                <div class="modal-body">
+                    <!-- 说明: 三段内容由 JS 分别填充（#slowquery_collect_body 整块换，
+                         #slowquery_collect_recent 是最近采集记录表） -->
+                    <div class="alert alert-warning" style="margin-bottom:12px;font-size:13px;">
+                        <b>执行会做两件事（顺序固定，不可颠倒）：</b>
+                        <ol style="margin:6px 0 0 18px;padding:0;">
+                            <li><b>封口切割</b>：把慢日志文件改名归档，期间慢日志开关会被短暂关闭（约 1 秒）。</li>
+                            <li><b>分析</b>：对已归档文件跑 pt-query-digest，写入 Archery 的慢日志库。</li>
+                        </ol>
+                        <div style="margin-top:6px;">
+                            每次触发都会新产生一个归档文件；已分析过的归档不会重复分析（可反复点）。
+                        </div>
+                    </div>
+                    <div id="slowquery_collect_body"></div>
+                    <hr/>
+                    <div style="font-size:12px;color:#666;margin-bottom:4px;">
+                        最近采集记录
+                    </div>
+                    <table class="table table-condensed" style="font-size:12px;">
+                        <thead>
+                        <tr>
+                            <th>时间</th>
+                            <th>触发人</th>
+                            <th>状态</th>
+                            <th>归档</th>
+                            <th>指纹</th>
+                            <th>事件</th>
+                            <th>失败</th>
+                        </tr>
+                        </thead>
+                        <tbody id="slowquery_collect_recent"></tbody>
+                    </table>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-default" id="slowquery_collect_confirm"
+                            disabled>确认执行</button>
                     <button type="button" class="btn btn-primary" data-dismiss="modal">关闭</button>
                 </div>
             </div>
@@ -1657,6 +1729,275 @@ $(function () {
             //       必须切到别的 tab 再切回来才出现 ⇒ 首屏直接按当前激活的 tab 显示。
             slowquery_sync_batch_toolbar();
             slowquery_refresh_selected_count();
+        });
+    </script>
+    <!-- CUSTOM-MODIFIED: 2026-12-30 慢日志采集手动触发 —— 「立即采集慢日志」 @ mavis -->
+    <!-- 关联设计: docs/designs/2026-12-30_slowquery-collect-now-design.md §6 -->
+    <!-- 关联变更: docs/changelogs/2026-12-30_slowquery-collect-now.md -->
+    <script>
+        // ============ 立即采集慢日志 ============
+        // 说明: 「采集」与「分析」是**两件事**——
+        //       采集 = 在 DB 主机上跑 pt-query-digest 管道，把慢日志**收进** Archery；
+        //       分析 = 对已入库的慢日志出优化报告（已有「一键分析 / 分析 TOP N」）。
+        //       本块只管采集：preview（只读 dry-run）→ 确认 → start（异步）→ 轮询 status。
+
+        // 轮询定时器（同一时刻只允许一个）
+        var slowquery_collect_timer = null;
+        // 轮询间隔（毫秒）
+        var slowquery_collect_poll_ms = 3000;
+        // 轮询最长等待（毫秒）—— 超过就提示去「最近采集记录」看
+        var slowquery_collect_max_wait = 40 * 60 * 1000;
+
+        function slowquery_collect_stop_poll() {
+            if (slowquery_collect_timer) {
+                clearTimeout(slowquery_collect_timer);
+                slowquery_collect_timer = null;
+            }
+        }
+
+        // 打开弹窗：先跑**只读**预览（远端 --dry-run，不动任何文件）
+        function slowquery_collect_preview() {
+            slowquery_collect_stop_poll();
+            $('#slowquery_collect_confirm').prop('disabled', true);
+            $('#slowquery_collect_body').html(
+                '<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> 正在获取预览（远端 --dry-run，只读）…</p>');
+            $('#slowquery_collect_modal').modal('show');
+            slowquery_collect_load_recent();
+            $.ajax({
+                type: 'post',
+                url: '/slowquery/analysis/collect/preview/',
+                dataType: 'json',
+                success: function (res) {
+                    if (!res || res.status !== 0) {
+                        $('#slowquery_collect_body').html(
+                            '<div class="alert alert-danger" style="margin:0;">预览失败：'
+                            + slowquery_md_escape((res && res.msg) || '未知错误') + '</div>');
+                        return;
+                    }
+                    var d = res.data || {};
+                    var p = d.parsed || {};
+                    var html = '';
+                    html += '<div style="font-size:12px;margin-bottom:8px;">'
+                        + '目标主机：<b>' + slowquery_md_escape(d.host || '-') + '</b>'
+                        + '　封口 rc=' + (d.cut_rc === undefined ? '-' : d.cut_rc)
+                        + '　分析 rc=' + (d.analyze_rc === undefined ? '-' : d.analyze_rc)
+                        + '</div>';
+                    html += '<div style="font-size:12px;margin-bottom:4px;">① 封口切割（dry-run）</div>';
+                    html += '<pre style="max-height:150px;overflow:auto;background:#f7f7f7;padding:8px;font-size:12px;">'
+                        + slowquery_md_escape(d.cut_output || '(无输出)') + '</pre>';
+                    html += '<div style="font-size:12px;margin-bottom:4px;">② 分析（dry-run）</div>';
+                    html += '<pre style="max-height:200px;overflow:auto;background:#f7f7f7;padding:8px;font-size:12px;">'
+                        + slowquery_md_escape(d.analyze_output || '(无输出)') + '</pre>';
+                    html += '<div class="text-muted" style="font-size:12px;">'
+                        + '预览统计：将分析 ' + (p.files_analyzed || 0) + ' 个归档，'
+                        + '指纹 ' + (p.fingerprints || 0) + ' 个，事件 ' + (p.events || 0) + ' 条，'
+                        + '跳过 ' + (p.skipped || 0) + ' 个已处理归档。'
+                        + '</div>';
+                    $('#slowquery_collect_body').html(html);
+                    // ★ 封口 rc 非 0 ⇒ 一律禁止执行（真实执行时后端也会中止，先切后析不可颠倒）
+                    if (d.cut_rc !== 0) {
+                        $('#slowquery_collect_body').prepend(
+                            '<div class="alert alert-danger" style="margin-bottom:10px;">'
+                            + '封口预览返回 rc=' + d.cut_rc
+                            + '（非 0）⇒ 已禁止执行，避免在半失败状态下动生产的慢日志开关。</div>');
+                        return;
+                    }
+                    if (d.analyze_rc !== 0) {
+                        $('#slowquery_collect_body').prepend(
+                            '<div class="alert alert-warning" style="margin-bottom:10px;">'
+                            + '分析预览返回 rc=' + d.analyze_rc
+                            + '（非 0）—— 仍可执行，失败的文件数会在结果里单独统计。</div>');
+                    }
+                    $('#slowquery_collect_confirm').prop('disabled', false);
+                },
+                error: function (xhr) {
+                    var msg = 'HTTP ' + xhr.status;
+                    if (xhr.status === 403) {
+                        msg = '没有「手动触发慢查日志采集」权限（sql.slowquery_collect）';
+                    }
+                    $('#slowquery_collect_body').html(
+                        '<div class="alert alert-danger" style="margin:0;">预览请求失败：'
+                        + slowquery_md_escape(msg) + '</div>');
+                }
+            });
+        }
+
+        // 确认执行 → 异步入队 → 轮询
+        function slowquery_collect_start() {
+            $('#slowquery_collect_confirm').prop('disabled', true);
+            $('#slowquery_collect_body').html(
+                '<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> 正在提交采集任务…</p>');
+            $.ajax({
+                type: 'post',
+                url: '/slowquery/analysis/collect/start/',
+                dataType: 'json',
+                success: function (res) {
+                    if (!res || res.status !== 0) {
+                        $('#slowquery_collect_body').html(
+                            '<div class="alert alert-danger" style="margin:0;">提交失败：'
+                            + slowquery_md_escape((res && res.msg) || '未知错误') + '</div>');
+                        return;
+                    }
+                    var taskId = (res.data || {}).task_id;
+                    $('#slowquery_collect_body').html(
+                        '<p class="text-muted"><i class="fa fa-spinner fa-spin"></i> 任务已提交（#'
+                        + taskId + '），正在执行「封口 → 分析」…</p>');
+                    slowquery_collect_poll(taskId, 0);
+                },
+                error: function (xhr) {
+                    var msg = 'HTTP ' + xhr.status;
+                    if (xhr.status === 403) {
+                        msg = '没有「手动触发慢查日志采集」权限（sql.slowquery_collect）';
+                    }
+                    $('#slowquery_collect_body').html(
+                        '<div class="alert alert-danger" style="margin:0;">提交请求失败：'
+                        + slowquery_md_escape(msg) + '</div>');
+                }
+            });
+        }
+
+        // 轮询任务状态
+        function slowquery_collect_poll(taskId, waited) {
+            $.ajax({
+                type: 'get',
+                url: '/slowquery/analysis/collect/status/' + taskId + '/',
+                dataType: 'json',
+                success: function (res) {
+                    if (!res || res.status !== 0) {
+                        $('#slowquery_collect_body').html(
+                            '<div class="alert alert-danger" style="margin:0;">查询状态失败：'
+                            + slowquery_md_escape((res && res.msg) || '未知错误') + '</div>');
+                        slowquery_collect_stop_poll();
+                        return;
+                    }
+                    var d = res.data || {};
+                    if (d.status === 'running') {
+                        if (waited >= slowquery_collect_max_wait) {
+                            $('#slowquery_collect_body').html(
+                                '<div class="alert alert-warning" style="margin:0;">'
+                                + '等待超时（' + Math.round(waited / 60000) + ' 分钟）—— 任务可能仍在后台跑，'
+                                + '请稍后看下面的「最近采集记录」。</div>');
+                            slowquery_collect_stop_poll();
+                            return;
+                        }
+                        slowquery_collect_timer = setTimeout(
+                            function () { slowquery_collect_poll(taskId, waited + slowquery_collect_poll_ms); },
+                            slowquery_collect_poll_ms);
+                        return;
+                    }
+                    slowquery_collect_stop_poll();
+                    slowquery_collect_render_result(d);
+                    slowquery_collect_load_recent();
+                },
+                error: function (xhr) {
+                    slowquery_collect_stop_poll();
+                    $('#slowquery_collect_body').html(
+                        '<div class="alert alert-danger" style="margin:0;">查询状态失败：HTTP '
+                        + xhr.status + '</div>');
+                }
+            });
+        }
+
+        // 渲染任务结果
+        function slowquery_collect_render_result(d) {
+            var ok = (d.status === 'success');
+            var html = '';
+            if (ok) {
+                html += '<div class="alert alert-success" style="margin:0 0 10px;">采集完成。</div>';
+            } else {
+                html += '<div class="alert alert-danger" style="margin:0 0 10px;">采集失败。</div>';
+            }
+            html += '<table class="table table-condensed" style="font-size:12px;margin-bottom:10px;">'
+                + '<tr><td style="width:120px;">目标主机</td><td>' + slowquery_md_escape(d.host || '-') + '</td></tr>'
+                + '<tr><td>分析归档数</td><td>' + (d.files_analyzed || 0) + '</td></tr>'
+                + '<tr><td>入库指纹数</td><td>' + (d.fingerprints || 0) + '</td></tr>'
+                + '<tr><td>解析事件数</td><td>' + (d.events || 0) + '</td></tr>'
+                + '<tr><td>跳过（已处理）</td><td>' + (d.skipped || 0) + '</td></tr>'
+                + '<tr><td>失败归档数</td><td>' + (d.failed_files || 0) + '</td></tr>'
+                + '<tr><td>降级（截断）</td><td>' + (d.degraded || 0) + '</td></tr>'
+                + '<tr><td>触发人</td><td>' + slowquery_md_escape(d.created_by || '-') + '</td></tr>'
+                + '<tr><td>开始 / 结束</td><td>' + slowquery_md_escape(d.create_time || '-')
+                + ' / ' + slowquery_md_escape(d.finish_time || '-') + '</td></tr>'
+                + '</table>';
+            if (d.error_message) {
+                html += '<div style="font-size:12px;margin-bottom:4px;">失败原因</div>'
+                    + '<pre style="max-height:160px;overflow:auto;background:#f7f7f7;padding:8px;font-size:12px;">'
+                    + slowquery_md_escape(d.error_message) + '</pre>';
+            }
+            if (d.cut_output) {
+                html += '<div style="font-size:12px;margin-bottom:4px;">封口输出</div>'
+                    + '<pre style="max-height:160px;overflow:auto;background:#f7f7f7;padding:8px;font-size:12px;">'
+                    + slowquery_md_escape(d.cut_output) + '</pre>';
+            }
+            if (d.analyze_output) {
+                html += '<div style="font-size:12px;margin-bottom:4px;">分析输出</div>'
+                    + '<pre style="max-height:200px;overflow:auto;background:#f7f7f7;padding:8px;font-size:12px;">'
+                    + slowquery_md_escape(d.analyze_output) + '</pre>';
+            }
+            html += '<div class="text-muted" style="font-size:12px;">'
+                + '新指纹已入库 —— 切到「慢日志统计」tab 刷新即可看到，再用「一键分析 / 分析 TOP N」出报告。</div>';
+            $('#slowquery_collect_body').html(html);
+            // 顺手刷新当前 tab 的慢日志列表
+            var active = sessionStorage.getItem('slowsql_active_li_id') || 'slowsql_tab';
+            if (active === 'slowsqlinfo_tab') {
+                slowquery_review_history();
+            } else {
+                slowquery_review();
+            }
+        }
+
+        // 最近采集记录
+        function slowquery_collect_load_recent() {
+            $('#slowquery_collect_recent').html('<tr><td colspan="7" class="text-center text-muted">加载中…</td></tr>');
+            $.ajax({
+                type: 'get',
+                url: '/slowquery/analysis/collect/tasks/',
+                dataType: 'json',
+                success: function (res) {
+                    if (!res || res.status !== 0) {
+                        $('#slowquery_collect_recent').html(
+                            '<tr><td colspan="7" class="text-center text-danger">'
+                            + slowquery_md_escape((res && res.msg) || '读取失败') + '</td></tr>');
+                        return;
+                    }
+                    var rows = (res.data || {}).rows || [];
+                    if (!rows.length) {
+                        $('#slowquery_collect_recent').html(
+                            '<tr><td colspan="7" class="text-center text-muted">暂无采集记录</td></tr>');
+                        return;
+                    }
+                    var html = '';
+                    for (var i = 0; i < rows.length; i++) {
+                        var r = rows[i] || {};
+                        var cls = 'label label-default';
+                        if (r.status === 'success') { cls = 'label label-success'; }
+                        else if (r.status === 'failed') { cls = 'label label-danger'; }
+                        else if (r.status === 'running') { cls = 'label label-info'; }
+                        html += '<tr>'
+                            + '<td>' + slowquery_md_escape(r.create_time || '-') + '</td>'
+                            + '<td>' + slowquery_md_escape(r.created_by || '-') + '</td>'
+                            + '<td><span class="' + cls + '">' + slowquery_md_escape(r.status || '-') + '</span></td>'
+                            + '<td>' + (r.files_analyzed || 0) + '</td>'
+                            + '<td>' + (r.fingerprints || 0) + '</td>'
+                            + '<td>' + (r.events || 0) + '</td>'
+                            + '<td>' + (r.failed_files || 0) + '</td>'
+                            + '</tr>';
+                    }
+                    $('#slowquery_collect_recent').html(html);
+                },
+                error: function (xhr) {
+                    $('#slowquery_collect_recent').html(
+                        '<tr><td colspan="7" class="text-center text-danger">读取失败：HTTP '
+                        + xhr.status + '</td></tr>');
+                }
+            });
+        }
+
+        $(function () {
+            $('#slowquery_collect_btn').on('click', slowquery_collect_preview);
+            $('#slowquery_collect_confirm').on('click', slowquery_collect_start);
+            // 关掉弹窗时停掉轮询，避免后台空转
+            $('#slowquery_collect_modal').on('hidden.bs.modal', slowquery_collect_stop_poll);
         });
     </script>
 {% endblock %}

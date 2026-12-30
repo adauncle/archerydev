@@ -32,8 +32,9 @@ from django.views.decorators.http import require_http_methods
 from sql.models import Instance
 from sql.utils.resource_group import user_instances
 
-from .models import SlowQueryAnalysisBatch, SlowQueryAnalysisItem
+from .models import SlowQueryAnalysisBatch, SlowQueryAnalysisItem, SlowQueryCollectTask
 from .services import batch as batch_service
+from .services import collect as collect_service
 from .services import collector, engine
 from .services import exporter
 
@@ -680,3 +681,90 @@ def progress_page(request, batch_id):
             "batch_id": obj.id,
         },
     )
+# ---------------------------------------------------------------- 慢日志采集（手动触发 DB 侧管道）
+
+@permission_required("sql.slowquery_collect", raise_exception=True)
+@require_http_methods(["POST"])
+def collect_preview(request):
+    """**只读**预览：跑两个远端脚本的 ``--dry-run``（不动任何文件）。
+
+    返回两段原始输出，供弹窗展示；前端确认后才真正执行。
+    """
+    try:
+        data = collect_service.preview()
+    except collect_service.CollectError as exc:
+        return _json({}, status=1, msg=str(exc))
+    return _json(data)
+
+
+@permission_required("sql.slowquery_collect", raise_exception=True)
+@require_http_methods(["POST"])
+def collect_start(request):
+    """真正执行一次采集（**异步**）：先封口，再分析。
+
+    ★ 立即返回 task_id，页面轮询 :func:`collect_status`。
+    """
+    if not collect_service.is_enabled():
+        return _json({}, status=1, msg="慢日志采集未启用")
+    task = SlowQueryCollectTask.objects.create(
+        host=collect_service.host(),
+        created_by=getattr(request.user, "username", "") or "",
+        created_by_display=getattr(request.user, "display", "") or "",
+    )
+    try:
+        collect_service.enqueue(task)
+    except Exception as exc:  # pragma: no cover - 入队失败
+        task.status = "failed"
+        task.error_message = "任务入队失败：%s" % exc
+        task.save(update_fields=["status", "error_message"])
+        return _json({}, status=1, msg="任务入队失败：%s" % exc)
+    return _json({"task_id": task.id})
+
+
+@permission_required("sql.slowquery_collect", raise_exception=True)
+def collect_status(request, task_id):
+    """采集任务状态与结果（轮询用）。"""
+    obj = SlowQueryCollectTask.objects.filter(id=task_id).first()
+    if obj is None:
+        return _json({}, status=1, msg="任务不存在")
+    return _json(
+        {
+            "id": obj.id,
+            "status": obj.status,
+            "host": obj.host,
+            "files_analyzed": obj.files_analyzed,
+            "fingerprints": obj.fingerprints,
+            "events": obj.events,
+            "skipped": obj.skipped,
+            "failed_files": obj.failed_files,
+            "degraded": obj.degraded,
+            "cut_output": obj.cut_output,
+            "analyze_output": obj.analyze_output,
+            "error_message": obj.error_message,
+            "created_by": obj.created_by_display or obj.created_by,
+            "create_time": obj.create_time.strftime("%Y-%m-%d %H:%M:%S") if obj.create_time else "",
+            "finish_time": obj.finish_time.strftime("%Y-%m-%d %H:%M:%S") if obj.finish_time else "",
+        }
+    )
+
+
+@permission_required("sql.slowquery_collect", raise_exception=True)
+def collect_tasks(request):
+    """最近若干次采集任务（审计 + 页面刷新后仍能看到上一次结果）。"""
+    rows = []
+    for obj in SlowQueryCollectTask.objects.all()[:20]:
+        rows.append(
+            {
+                "id": obj.id,
+                "status": obj.status,
+                "host": obj.host,
+                "files_analyzed": obj.files_analyzed,
+                "fingerprints": obj.fingerprints,
+                "events": obj.events,
+                "failed_files": obj.failed_files,
+                "created_by": obj.created_by_display or obj.created_by,
+                "create_time": obj.create_time.strftime("%Y-%m-%d %H:%M:%S") if obj.create_time else "",
+                "finish_time": obj.finish_time.strftime("%Y-%m-%d %H:%M:%S") if obj.finish_time else "",
+            }
+        )
+    return _json({"rows": rows})

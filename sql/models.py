@@ -1243,6 +1243,12 @@ class Permission(models.Model):
             ## sql.delete_releasebatch —— 删除上线批次（独立于 change_releasebatch：
             ## 删除不可逆、且会抹掉批次历史，不与「调整顺序」混用一个权限）
             ("delete_releasebatch", "删除上线批次"),
+            ## CUSTOM-MODIFIED: 2026-12-30 新增权限码（慢日志采集手动触发） @ mavis
+            ## 关联: docs/changelogs/2026-12-30_slowquery-collect-now.md §3.2
+            ## sql.slowquery_collect —— 手动触发 DB 侧的慢日志采集（封口 + 分析）
+            ## ★ **独立于** sql.slowquery_analyze：采集会动生产 MySQL 的慢日志开关（封口），
+            ##   危险程度比"读慢日志出报告"高一个量级 ⇒ 不能混用一个权限。
+            ("slowquery_collect", "手动触发慢查日志采集"),
         )
 
 

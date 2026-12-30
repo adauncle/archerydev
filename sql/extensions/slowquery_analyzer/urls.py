@@ -47,4 +47,11 @@ urlpatterns = [
     # ★ CUSTOM-MODIFIED: 2026-12-24 Phase 4 导出 @ mavis
     # 关联变更: docs/changelogs/2026-12-24_slowquery-phase4-export.md
     path("export/<int:batch_id>/<str:fmt>/", views.export, name="export"),
+    # ★ CUSTOM-MODIFIED: 2026-12-30 慢日志采集手动触发 @ mavis
+    # 关联设计: docs/designs/2026-12-30_slowquery-collect-now-design.md §5
+    # 关联变更: docs/changelogs/2026-12-30_slowquery-collect-now.md
+    path("collect/preview/", views.collect_preview, name="collect_preview"),
+    path("collect/start/", views.collect_start, name="collect_start"),
+    path("collect/status/<int:task_id>/", views.collect_status, name="collect_status"),
+    path("collect/tasks/", views.collect_tasks, name="collect_tasks"),
 ]
