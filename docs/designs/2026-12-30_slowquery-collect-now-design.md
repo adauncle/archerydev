@@ -218,7 +218,7 @@ INFO: 完成 <file>  事件=N  指纹=M  截断=0
 | 1 | 放私钥 | 完成。`/root/.ssh/id_rsa`（PEM RSA，archery 读不到）复制到 `/home/archery/.ssh/id_rsa`（600、archery 属主），archery 可读已实测。**私钥不入库** |
 | 2 | 配 env | 完成。8 项 `CUSTOM_SLOWQUERY_COLLECT_*` 写入 `.env`（`_PASSWORD` 不写，留空走默认值） |
 | 3 | 迁移 + 重启 | 完成。`slowquery_analyzer.0004`（建表）与 `sql.0009`（建权限码 id=290）均 OK；**gunicorn 与 qcluster 都重启** |
-| 4 | 授权 | **待人工**：需在 admin 给 DBA 用户组勾上 `sql.slowquery_collect` |
+| 4 | 授权 | 完成（2026-12-30 13:47 补）。DBA(3) 与 DBA组长(14) 均已含 `sql.slowquery_collect`；`mkq` 的 `has_perm` = True，真实渲染确认按钮出现。详见 changelog §11 |
 
 ### 10.3 §8 验证边界的兑现
 
@@ -244,3 +244,24 @@ INFO: 完成 <file>  事件=N  指纹=M  截断=0
 | 单机设计 | 采集目标写死一个 `_HOST`。prod 慢日志来源实际有 3 台（205 / 158:6446 / 21:3306），统一需升级成模型 |
 | 每次触发会新切一个归档文件 | 碎片化不影响正确性（analyze 按清单判定），但归档目录会变多 |
 | prod 内存 | available 从 1084 MB 降到 412 MB。已排除本次部署成因（mysqld 3.89 GB + Yearning java 1.75 GB 占大头）。**不要调小 `--timeout`** |
+
+### 10.6 授权这一环有个易踩的坑（admin 里勾不生效）
+
+上线后按 §9.1 第 4 步去 admin 勾权限，**勾了却没生效** —— 查下来是**那条权限压根没进组**
+（`auth_permission` 里有，组绑定里没有）。
+
+原因是 admin 的组权限页**按 ContentType 分组**，而这里有两个很像的东西：
+
+| ContentType | 条目 | 勾了有用吗 |
+|---|---|---|
+| `sql \| permission` | 手动触发慢查日志采集（`sql.slowquery_collect`） | **有用** |
+| `slowquery_analyzer \| slowquerycollecttask` | 慢查日志采集任务 的 add/change/delete/view | 无用（只是模型 CRUD 权限） |
+
+⇒ 手工授权时找的是 **`sql | permission`** 这一栏，不是新 app 那一栏。
+另一类原因是 admin 组权限页分两步，**勾完必须点第二步的「保存」**。
+
+排查这类问题的正确顺序：**先查 `auth_permission` 有没有这一行 → 再查组绑定有没有 → 再查
+`user.has_perm()` → 最后才怀疑代码**。本轮四层证据逐层排到了组绑定那一层。
+
+另一条结论：**改权限不需要重启** —— Django 每请求重新加载 User 对象并查权限，
+刷新页面即可生效（不必重新登录）。

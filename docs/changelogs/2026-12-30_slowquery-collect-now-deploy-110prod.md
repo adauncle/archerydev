@@ -300,3 +300,65 @@ systemctl restart archery-v114-gunicorn archery-v114-qcluster
 
 ⇒ 该项仍按原计划单独排一次（调低 gunicorn 并发档位或调 MySQL 缓冲池），
 **不要调小 `--timeout`**（会误杀慢 SQL 查询）。本轮不处理。
+
+---
+
+## 11. 追加：勾了权限但按钮仍不显示 —— 排查与修正（2026-12-30 13:47）
+
+### 11.1 现象
+
+上线后用户到 admin 给 DBA 组勾了 `sql.slowquery_collect`，重新登录慢查日志页，
+**「立即采集慢日志」按钮没有出现**；而同一页的「一键分析 / 分析 TOP N」正常显示。
+
+### 11.2 排查（全部只读，四层证据）
+
+| 层 | 检查 | 结果 |
+|---|---|---|
+| 权限行 | `auth_permission` 里 `slowquery_collect` | **存在**（id=290，name=「手动触发慢查日志采集」，content_type=`sql \| permission`） |
+| 组绑定 | 全库扫 `permissions__codename="slowquery_collect"` | **一个组都没有**。DBA(3) 与 DBA组长(14) 只有 `slowquery_analyze` / `slowquery_export` |
+| 用户侧 | `mkq`（马克群，DBA 组）`has_perm` | `analyze`=True、`export`=True、**`collect`=False** |
+| 渲染 | 用 `mkq` 真实渲染 `slowquery.html` | 采集工具条 **False**、一键分析工具条 **True**（与现场截图一致） |
+| 反证 | 同一权限集在内存里补上 `sql.slowquery_collect` 后再渲染 | 采集工具条 **True** ⇒ 代码 / 配置 / 模板都没问题 |
+
+⇒ 结论：**不是代码、不是配置、不是浏览器缓存** —— 是那条授权**根本没进组**。
+
+### 11.3 为什么容易勾错地方
+
+Django admin 的「组权限」页是**按 ContentType 分组**展示的，而这里有两个长得很像的东西：
+
+| ContentType | 组内条目 | 勾了有没有用 |
+|---|---|---|
+| `sql \| permission` | **手动触发慢查日志采集**（`sql.slowquery_collect`） | **有用** —— 就是它 |
+| `slowquery_analyzer \| slowquerycollecttask` | 慢查日志采集任务 的 add / change / delete / view | 无用 —— 只是模型增删改查权限，不是"触发采集" |
+
+另一类常见原因是 admin 组权限页**分两步**：勾选后必须点进第二步的「保存」按钮，
+只勾不保存不会落库。
+
+### 11.4 修正（已授权执行）
+
+用 ORM 幂等补授权（`get_or_create` 语义：已存在则跳过）：
+
+| 组 | id | 修正前 | 修正后 |
+|---|---|---|---|
+| DBA | 3 | `analyze`, `export` | `analyze`, `collect`, `export` |
+| DBA组长 | 14 | `analyze`, `export` | `analyze`, `collect`, `export` |
+
+修正后核对：
+
+```
+mkq    has_perm('sql.slowquery_collect') = True
+mkq 所在组: ['DBA']
+用 mkq 真实渲染：采集工具条=True  采集按钮=True  （对照：一键分析工具条=True）
+```
+
+**不需要重启**：Django 的权限是**每请求**从库里查的（`AuthenticationMiddleware` 每请求重新加载
+User 对象，`_perm_cache` 是实例级），⇒ **刷新页面即可看到按钮，不必重新登录**。
+
+手工补的路径：admin → 用户组 → DBA → 权限 → 标题为 **`sql | permission`** 的那一栏 →
+勾「手动触发慢查日志采集」→ 点第二步的「保存」。
+
+### 11.5 仍未做
+
+**真跑一次真实采集**（封口 205 的慢日志 + 写 110 的 archery 库）未授权，
+`slowquery_collect_task` 表仍是 0 行。
+
