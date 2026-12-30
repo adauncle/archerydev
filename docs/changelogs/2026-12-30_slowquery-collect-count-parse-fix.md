@@ -150,3 +150,55 @@ sed -E 's/.*, ([0-9.]+)([kKmM]?) unique.*/\1 \2/'
 改完还需要把「对账 b」那段（因 `$unique` 是文本而崩掉的）重新验证一遍。
 
 **这一步要改生产 DB 主机上的运维脚本，需单独授权。**
+
+---
+
+## 7. 实施记录（2026-12-30 14:22 ~ 14:25，两步都已执行）
+
+### 7.1 步骤 A：把本仓库的解析修复部署到 110 prod
+
+| 项 | 值 |
+|---|---|
+| 改动文件 | `sql/extensions/slowquery_analyzer/services/collect.py`（9,381 → 11,123 B，**只此一个**） |
+| 备份 | `/dbdata/_bak_parsefix_20261230_142229/services/collect.py` |
+| 落盘方式 | `py_compile` 通过 → `cat xxx.new > xxx`（truncate 写，保留 inode / 属主 / 权限 / SELinux label）→ `chown archery:archery` / `chmod 664` |
+| 重启 | gunicorn + qcluster **都重启**（app 内代码改了，worker 不热加载），第 5 秒 `/login/` = 200 |
+| 验证 | 用 prod 任务 #1 的**真实** `analyze_output` 喂进新解析 ⇒ `events=5007768`、`fingerprints=1440`、`files=1`、`skipped=8`、`failed=0` |
+| 回填 | 任务 #1 的计数列 `0/0` → `5007768/1440`（原始输出不动） |
+| 异常 | gunicorn Traceback/WORKER TIMEOUT = 0，qcluster ERROR = 0 |
+
+### 7.2 步骤 B：修 205 上的 `analyze_slowlog.sh`
+
+| 项 | 值 |
+|---|---|
+| 目标文件 | `/dbdata/scripts/analyze_slowlog.sh`（19,190 → 19,797 B） |
+| 备份 | `analyze_slowlog.sh.bak_20261230_142426`、`analyze_slowlog.sh.bak_20261230_142507`（均为原件） |
+| 改动 | 4 处：`parse_total`（单位大小写 + `%.0f`）、`parse_unique`（改成与 total 同构的 awk）、`unique` 数字守卫、`counted` 数字守卫 |
+| 补丁方式 | **在 110 上用 python 3.9 精确替换**（断言每处命中次数为 1）→ `bash -n` → `scp` 到 205 的临时路径 → 205 上再 `bash -n` → truncate 落盘 |
+| 落盘校验 | inode `1610613777` **不变**、属主 `root:root` 不变、权限 `755` 不变 |
+| 函数功能测试 | `5.01M/1.44k` ⇒ total=5010000、unique=1440；`547/547` ⇒ 547/547；`5007768/1440` ⇒ 不变；无 Overall 行 ⇒ 两个都空 |
+| dry-run | rc=0，输出 `没有待分析的归档文件（已处理跳过 9 个）` |
+| cron | 未变：`10 1 * * * bash /dbdata/scripts/analyze_slowlog.sh` |
+| 残留 | 205 的 `/tmp` 与 110 的 `/tmp` 均无残留 |
+
+### 7.3 为什么要加数字守卫
+
+原来的两处比较是 `[[ "$counted" -lt 0 ]]` 与 `[[ "$unique" -gt 0 && ... ]]` ——
+**参数不是纯数字时 bash 会报「语法错误: 期待操作数」并让整段判断异常中断**（本轮第 305 行就是这么崩的）。
+
+加了守卫后，即使将来解析再次失效，也只会退化成「解析不出 ⇒ 按 -1 处理 ⇒ 走告警路径」，
+**不会再把整段对账搞崩**：
+
+```bash
+if [[ ! "$counted" =~ ^-?[0-9]+$ ]]; then counted=-1; fi
+if [[ "$unique" =~ ^[0-9]+$ && "$unique" -gt 0 && -n "$t0" ]]; then
+```
+
+### 7.4 遗留
+
+- 之前那条**误发的**钉钉告警「慢日志采集对账不平」已经发出去了（运维群能看到一条，
+  内容是假的：实际落库 1,446 个指纹完全正常）。
+- 下一次正常采集（凌晨 01:10 的 cron）应当不再误报警；届时可复查
+  `mysql_slow_query_review_history` 的增长与告警情况。
+- 205 上的脚本**不在任何 git 仓库下**（`/dbdata/scripts` 无 `.git`），
+  补丁已落在文件里但**没有版本记录** ⇒ 建议后续把它纳入版本管理，或至少保留带时间戳的备份。
