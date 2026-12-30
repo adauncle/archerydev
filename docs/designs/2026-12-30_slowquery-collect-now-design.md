@@ -181,3 +181,66 @@ INFO: 完成 <file>  事件=N  指纹=M  截断=0
    （`(2006, '')` + 事务 broken）⇒ 改成直接调 view 函数断言 `PermissionDenied`。
 3. **私钥优先用 ed25519**：paramiko 读 PEM 格式的 RSA 私钥可能报
    `encountered RSA key, expected OPENSSH key`（误导性报错，实际是 OpenSSH 容器解析器的分派问题）。
+
+---
+
+## 10. 上线实施记录（110 prod，2026-12-30）
+
+上线全文见 `docs/changelogs/2026-12-30_slowquery-collect-now-deploy-110prod.md`。
+这里只记**设计层面**的变更与遗留。
+
+### 10.1 部署方式：手术式插入（§9.1 四件事之外多了第 0 步）
+
+设计稿 §9.1 列的四件事（放私钥 / 配 env / 迁移+重启 / 授权）之外，
+上线前发现一个**必须先解决的前置问题**：
+
+本地仓库的 `archery/settings.py` 与 `sql/models.py` 比 prod **新**，
+多出的部分是 `release_batch`（上线批次）功能，而 **prod 上没有这个 app**。
+
+⇒ 整体覆盖会让 `INSTALLED_APPS` 指向不存在的模块，**Django 启动即崩、站点挂掉**。
+
+处置：这两个上游文件**只做定点插入**（内容从本地仓库按标记行原样抽取、base64 传输，
+逐字节一致，不手抄），其余 4 个文件整体覆盖。
+
+| 文件 | 处置 | 增量 |
+|---|---|---|
+| `archery/settings.py` | 定点插入（锚点：`CUSTOM_SLOWQUERY_EXPORT_MASK_LITERAL` 的闭合 `)` 行） | +31 行 |
+| `sql/models.py` | 定点插入（锚点：`("slowquery_export", ...)` 行） | +6 行 |
+| 其余 4 个 | 整体覆盖（本地为 prod 的纯超集，差异已逐行核对） | +341 / +51 / +89 / +7 |
+
+改写方式：写 `xxx.new` → `py_compile` 通过 → `cat xxx.new > xxx`（truncate 写，
+**保留 inode / 属主 / 权限 / SELinux label**）。语法校验失败则不碰原文件。
+
+### 10.2 §9.1 四件事的完成情况
+
+| # | 动作 | 状态 |
+|---|---|---|
+| 1 | 放私钥 | 完成。`/root/.ssh/id_rsa`（PEM RSA，archery 读不到）复制到 `/home/archery/.ssh/id_rsa`（600、archery 属主），archery 可读已实测。**私钥不入库** |
+| 2 | 配 env | 完成。8 项 `CUSTOM_SLOWQUERY_COLLECT_*` 写入 `.env`（`_PASSWORD` 不写，留空走默认值） |
+| 3 | 迁移 + 重启 | 完成。`slowquery_analyzer.0004`（建表）与 `sql.0009`（建权限码 id=290）均 OK；**gunicorn 与 qcluster 都重启** |
+| 4 | 授权 | **待人工**：需在 admin 给 DBA 用户组勾上 `sql.slowquery_collect` |
+
+### 10.3 §8 验证边界的兑现
+
+设计稿 §8 写的「真实 E2E 只能在 prod 上由用户点按钮完成」——本轮**只做到只读 preview**：
+
+- 已兑现：真实 view → 权限守卫 → `collect.preview()` → paramiko → 205 → 两个脚本
+  `--dry-run` → 解析 → JSON，`cut_rc=0` / `analyze_rc=0`；
+- 未兑现：**真跑一次真实采集**（封口 205 + 写 110 的 archery 库）未授权，
+  采集任务表仍为 0 行。
+
+### 10.4 设计稿 §6 输出解析补一条
+
+线上脚本在「没有待分析文件」时**不打收尾汇总行**，只打
+`INFO: 没有待分析的归档文件（已处理跳过 N 个）`。
+设计稿 §6 只写了汇总行那一支 ⇒ 已补第二支解析（代码见 `9c212b2`），
+否则页面会把「已处理跳过 N 个」显示成 0，容易被误判成「什么都没跑」。
+
+### 10.5 遗留
+
+| 项 | 说明 |
+|---|---|
+| 真跑采集 | 需单独授权。采集完的报告仍由人点「一键分析」出（本期不自动接） |
+| 单机设计 | 采集目标写死一个 `_HOST`。prod 慢日志来源实际有 3 台（205 / 158:6446 / 21:3306），统一需升级成模型 |
+| 每次触发会新切一个归档文件 | 碎片化不影响正确性（analyze 按清单判定），但归档目录会变多 |
+| prod 内存 | available 从 1084 MB 降到 412 MB。已排除本次部署成因（mysqld 3.89 GB + Yearning java 1.75 GB 占大头）。**不要调小 `--timeout`** |

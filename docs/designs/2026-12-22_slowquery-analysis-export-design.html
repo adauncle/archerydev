@@ -1340,6 +1340,43 @@ soar 原始输出（已过滤伪建议，保留供追溯）
 </div>
 
 <div class="card" style="margin-top:16px">
+  <h3>14.7 110 prod 上线结果（2026-12-30）</h3>
+  <table>
+    <tr><th>项</th><th>结果</th></tr>
+    <tr><td>上线方式</td>
+      <td><b>手术式插入</b> —— 本地 <code>archery/settings.py</code> 比 prod 多 55 行
+        （含 <code>release_batch</code> 的 <code>INSTALLED_APPS</code> 注册）、
+        <code>sql/models.py</code> 多 22 行，而 prod <b>没有</b>
+        <code>sql/extensions/release_batch</code> 目录 ⇒ 整体覆盖会让 Django 启动即崩。
+        两个文件只做定点插入（+31 / +6 行），其余 4 个文件整体覆盖</td></tr>
+    <tr><td>私钥</td>
+      <td><code>/root/.ssh/id_rsa</code> 对 archery 不可读（600 root）⇒ 复制到
+        <code>/home/archery/.ssh/id_rsa</code>（archery 属主、600），<b>私钥不入库</b></td></tr>
+    <tr><td>迁移</td>
+      <td><code>slowquery_analyzer.0004</code>（建 <code>slowquery_collect_task</code> 表）OK；
+        <code>sql.0009</code>（建 <code>sql.slowquery_collect</code> 权限码，id=290）OK</td></tr>
+    <tr><td>只读 preview</td>
+      <td>真实 view 调用走通全链路（权限守卫 → paramiko 公钥认证 → 205 → 两个脚本
+        <code>--dry-run</code> → 解析 → JSON）：<b>cut_rc=0 / analyze_rc=0</b>，
+        <code>skipped=8</code>；<b>采集任务表仍为 0 行（没有真跑）</b></td></tr>
+    <tr><td>按钮显隐</td>
+      <td>非超管真实用户对照通过：无 <code>sql.slowquery_collect</code> 时工具条不出现，
+        补上后出现；超管恒出现</td></tr>
+    <tr><td>健康</td>
+      <td>gunicorn 与 qcluster 均已重启（worker 不热加载 + 模板 cached loader）；
+        <code>/login/</code> 连续 10 次 200；WORKER TIMEOUT / Traceback / SIGKILL 均为 0；
+        worker 主线程 wchan 仍是 <code>ep_poll</code>（gthread 未变）</td></tr>
+    <tr><td>待人工</td>
+      <td>在 admin 给 DBA 用户组勾上 <code>sql.slowquery_collect</code>，否则按钮不显示（不是 403）；
+        <b>真跑一次真实采集未授权</b></td></tr>
+  </table>
+  <div class="note">上线记录全文见
+    <code>docs/changelogs/2026-12-30_slowquery-collect-now-deploy-110prod.md</code>。
+    <b>部署前的备份</b>：<code>/dbdata/_bak_collect_20261230_115846</code>
+    （6 个文件 + <code>.env</code> + 651 MB 全库压缩包）。</div>
+</div>
+
+<div class="card" style="margin-top:16px">
   <div class="q"><span class="n">Q7</span>采集与分析报告<b>不合并</b> —— 本期只做到「指纹入库」，
     出报告仍用已有的「一键分析 / 分析 TOP N」。</div>
   <div class="q"><span class="n">Q8</span>封口与分析<b>一起做</b>（与 crontab 的 01:00 + 01:10 同构），不可只切不析、也不可颠倒。</div>
