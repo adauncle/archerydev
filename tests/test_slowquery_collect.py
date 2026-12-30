@@ -49,6 +49,22 @@ ANALYZE_OK_OUTPUT = (
     "INFO: 完成：新分析 3 个（其中降级 1 个），已处理跳过 8 个，失败 0 个\n"
 )
 
+#: ★ prod 任务 #1 的**真实** analyze 输出（2026-12-30 14:10:57）
+#:
+#: 远端脚本的 ``parse_unique`` 对 pt-query-digest 3.5.2 的紧凑计数（``1.44k unique``）
+#: 解析失效 ⇒ 把整行文本塞进了「指纹=」后面 ⇒ 原来的单条正则整条失配，
+#: 事件数与指纹数双双变成 0。
+#: 详见 docs/changelogs/2026-12-30_slowquery-collect-count-parse-fix.md
+ANALYZE_PROD_BROKEN_FP_OUTPUT = (
+    "[2026-12-30 13:50:29] INFO: 实例=172.20.2.205:3306  Archery=172.20.2.110:3306/archery\n"
+    "[2026-12-30 13:50:29] INFO: 待处理 1 个文件：slow-2026-12-30_135026.log \n"
+    "[2026-12-30 14:10:57] WARN: 对账不平 slow-2026-12-30_135026.log  日志事件=5007768  "
+    "pt计入=5  差=5007763（容差=25038）\n"
+    "[2026-12-30 14:10:57] INFO: 完成 slow-2026-12-30_135026.log  事件=5007768  "
+    "指纹=# Overall: 5.01M total, 1.44k unique, 108.34 QPS, 2.89x concurrency ______  截断=0\n"
+    "[2026-12-30 14:10:57] INFO: 完成：新分析 1 个（其中降级 0 个），已处理跳过 8 个，失败 0 个\n"
+)
+
 CUT_OK_OUTPUT = "INFO: 当前文件=/dbdata/mysql/log/slow.log\nINFO: 将归档为 slow-2026-12-30_104926.log\n"
 
 
@@ -263,6 +279,78 @@ def test_parse_analyze_output_no_pending_files():
     assert parsed["files_analyzed"] == 0
     assert parsed["fingerprints"] == 0
     assert parsed["failed_files"] == 0
+
+
+def test_parse_analyze_output_with_broken_fingerprint_value():
+    """★ 线上「指纹=」后面不是数字时（远端脚本解析坏了），**事件数仍要取得到**。
+
+    真实场景：110 prod 任务 #1（2026-12-30）。
+    远端 ``parse_unique`` 对 pt-query-digest 3.5.2 的 ``1.44k unique`` 解析失效，
+    把整行塞进了「指纹=」后面 ⇒ 原来的单条正则整条失配 ⇒ 指纹/事件双双变 0。
+    """
+    parsed = collect_service.parse_analyze_output(ANALYZE_PROD_BROKEN_FP_OUTPUT)
+    # 事件数：不受「指纹=」坏值影响
+    assert parsed["events"] == 5007768
+    # 指纹数：从坏值里反解 "1.44k unique" ⇒ 1440
+    assert parsed["fingerprints"] == 1440
+    # 汇总行照旧
+    assert parsed["files_analyzed"] == 1
+    assert parsed["skipped"] == 8
+    assert parsed["failed_files"] == 0
+    assert parsed["degraded"] == 0
+
+
+def test_parse_analyze_output_fingerprint_value_not_double_counted():
+    """★ 坏值形态下指纹数**只算一次**（"1.44k unique" 里不能再多算一遍）。
+
+    pt-query-digest 的 "# Overall:" 行里同时有 total 与 unique，
+    容错解析必须只取 unique 那一个。
+    """
+    parsed = collect_service.parse_analyze_output(ANALYZE_PROD_BROKEN_FP_OUTPUT)
+    # 5.01M total 是**事件数**，1.44k unique 才是指纹数 —— 不能混
+    assert parsed["fingerprints"] == 1440
+    assert parsed["events"] == 5007768
+
+
+def test_parse_analyze_output_plain_fingerprint_still_works():
+    """远端脚本修好后「指纹=1440」这种纯数字形态照旧能取到。"""
+    text = (
+        "[2026-12-30 14:10:57] INFO: 完成 slow-2026-12-30_135026.log  事件=5007768  "
+        "指纹=1440  截断=0\n"
+        "[2026-12-30 14:10:57] INFO: 完成：新分析 1 个（其中降级 0 个），已处理跳过 8 个，失败 0 个\n"
+    )
+    parsed = collect_service.parse_analyze_output(text)
+    assert parsed["events"] == 5007768
+    assert parsed["fingerprints"] == 1440
+
+
+def test_parse_analyze_output_skips_reconciliation_line():
+    """★ 对账那两行里也有「事件=」「指纹=」，**不能被当成完成行重复计数**。
+
+    线上文案：
+        WARN: 对账不平 ... 日志事件=5007768  pt计入=5  差=5007763
+        INFO: 对账b 不平 ... 报告指纹=1440  history表本次落库=1441
+    """
+    text = (
+        "[2026-12-30 14:10:57] WARN: 对账不平 slow.log  日志事件=5007768  pt计入=5  差=5007763\n"
+        "[2026-12-30 14:10:57] INFO: 完成 slow-2026-12-30_135026.log  事件=5007768  指纹=1440  截断=0\n"
+        "[2026-12-30 14:10:57] INFO: 完成：新分析 1 个（其中降级 0 个），已处理跳过 8 个，失败 0 个\n"
+    )
+    parsed = collect_service.parse_analyze_output(text)
+    assert parsed["events"] == 5007768
+    assert parsed["fingerprints"] == 1440
+
+
+def test_scale_helper_units():
+    """紧凑计数的单位换算。"""
+    assert collect_service._scale("1.44", "k") == 1440
+    assert collect_service._scale("5.01", "M") == 5010000
+    assert collect_service._scale("547", "") == 547
+    assert collect_service._scale("1.44", "K") == 1440
+    assert collect_service._scale("1.44", "m") == 1440000
+    # 解析不出来 ⇒ 0，不抛异常
+    assert collect_service._scale("abc", "k") == 0
+    assert collect_service._scale("", "") == 0
 
 
 # ---------------------------------------------------------------- 凭据与配置

@@ -55,11 +55,22 @@ _SUMMARY_RE = re.compile(
     r"，失败\s*(?P<failed>\d+)\s*个"
 )
 
-#: 每个归档文件一行
+#: 每个归档文件一行 —— 定位用
 #:   INFO: 完成 slow-2026-12-30_010000.log  事件=284655  指纹=547  截断=0
-_FILE_RE = re.compile(
-    r"完成\s+(?P<name>\S+)\s+事件=(?P<events>\d+)\s+指纹=(?P<fingerprints>\d+)\s+截断=(?P<truncated>\d+)"
-)
+#:
+#: ★ 事件数与指纹数**分开取**（下面两条独立正则），不要合成一条 ——
+#:   线上「指纹=」后面不一定是数字，合成一条会连累事件数一起拿不到。
+#:   详见 docs/changelogs/2026-12-30_slowquery-collect-count-parse-fix.md
+_FILE_LINE_RE = re.compile(r"完成\s+(?P<name>\S+)\s+(?:事件=|指纹=)")
+
+#: 事件数
+_EVENT_RE = re.compile(r"事件=(?P<events>\d+)")
+
+#: 指纹数（正常形态：纯数字）
+_FP_PLAIN_RE = re.compile(r"指纹=(?P<value>\d+)")
+
+#: 指纹数（容错形态：值不是数字时，从里面反解 "N unique"，N 可带 k/M 后缀）
+_FP_FALLBACK_RE = re.compile(r"(?P<num>[\d.]+)\s*(?P<unit>[kKmM]?)\s*unique")
 
 #: **没有待分析文件**时的输出 —— 此时脚本**不会**打收尾汇总行
 #:   INFO: 没有待分析的归档文件（已处理跳过 8 个）
@@ -97,6 +108,48 @@ def _command(name, dry_run=False):
     return cmd
 
 
+def _scale(num, unit):
+    """把 pt-query-digest 的紧凑计数换算成整数（``1.44k`` → 1440、``5.01M`` → 5010000）。"""
+    try:
+        value = float(num)
+    except (TypeError, ValueError):
+        return 0
+    unit = (unit or "").lower()
+    if unit == "k":
+        value *= 1000
+    elif unit == "m":
+        value *= 1000000
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_file_counts(text):
+    """从「完成 ...」行里取事件数与指纹数。
+
+    ★ 两者**分开取**：一个解析不出来时，另一个仍能取到（见 ``_FILE_LINE_RE`` 的说明）。
+
+    :return: ``(events, fingerprints)``
+    """
+    events = 0
+    fingerprints = 0
+    for line in (text or "").splitlines():
+        if not _FILE_LINE_RE.search(line):
+            continue
+        m = _EVENT_RE.search(line)
+        if m:
+            events += int(m.group("events"))
+        fp = _FP_PLAIN_RE.search(line)
+        if fp:
+            fingerprints += int(fp.group("value"))
+            continue
+        fb = _FP_FALLBACK_RE.search(line)
+        if fb:
+            fingerprints += _scale(fb.group("num"), fb.group("unit"))
+    return events, fingerprints
+
+
 def parse_analyze_output(output):
     """从 ``analyze_slowlog.sh`` 的输出里取计数。
 
@@ -125,11 +178,10 @@ def parse_analyze_output(output):
         only = _SKIPPED_ONLY_RE.search(text)
         if only:
             result["skipped"] = int(only.group("skipped") or 0)
-    for match in _FILE_RE.finditer(text):
-        result["events"] += int(match.group("events") or 0)
-        result["fingerprints"] += int(match.group("fingerprints") or 0)
+    events, fingerprints = _parse_file_counts(text)
+    result["events"] = events
+    result["fingerprints"] = fingerprints
     return result
-
 
 def preview():
     """**只读**预览：跑两个脚本的 ``--dry-run``，不碰任何文件。
