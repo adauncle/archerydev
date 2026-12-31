@@ -127,6 +127,21 @@ class Notifier:
         if not self.sys_config:
             self.sys_config = SysConfig()
 
+    ## CUSTOM-MODIFIED: 2026-12-31 资源组 webhook 取值：只对批次事件容错 @ mavis
+    ## 既有工单事件：**保持上游写法**（``ResourceGroup.objects.get``）—— 取不到就抛 DoesNotExist，
+    ## 由 auto_notify 记一条 ERROR，既有通知通道的行为**一字未改**。
+    ## 批次事件：容错（取不到就跳过发送）—— 批次事件的 group_id 可能为 0 或指向已删除的资源组。
+    ## 关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md
+    def group_webhook(self, field_name: str) -> str:
+        """取资源组上的 webhook（ding / feishu / qywx）。"""
+        if self.release_batch_event is not None:
+            group_id = getattr(self.audit, "group_id", 0) or 0
+            if not group_id:
+                return ""
+            resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
+            return getattr(resource_group, field_name) if resource_group else ""
+        return getattr(ResourceGroup.objects.get(group_id=self.audit.group_id), field_name)
+
     def render(self):
         raise NotImplementedError
 
@@ -456,16 +471,12 @@ class DingdingWebhookNotifier(LegacyRender):
     name = "dingding_webhook"
     sys_config_key: str = "ding"
 
-    ## CUSTOM-MODIFIED: 2026-12-28 取资源组改为容错写法 @ mavis
-    ## 上线批次事件的 group_id 可能为 0 或指向已删除的资源组 —— 此时直接跳过发送，
-    ## 而不是抛 DoesNotExist 让 auto_notify 记一条错误日志。
-    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+    ## CUSTOM-MODIFIED: 2026-12-31 取资源组：只有批次事件容错，既有通道保持上游写法 @ mavis
+    ## 既有工单事件仍走 ``ResourceGroup.objects.get``（取不到抛 DoesNotExist）；
+    ## 批次事件的 group_id 可能为 0 或指向已删除的资源组 —— 此时跳过发送，不抛异常。
+    ## 关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md
     def send(self):
-        group_id = getattr(self.audit, "group_id", 0) or 0
-        if not group_id:
-            return
-        resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
-        dingding_webhook = resource_group.ding_webhook if resource_group else ""
+        dingding_webhook = self.group_webhook("ding_webhook")
         if not dingding_webhook:
             return
         msg_sender = MsgSender()
@@ -569,14 +580,10 @@ class FeishuWebhookNotifier(LegacyRender):
     name = "feishu_webhook"
     sys_config_key: str = "feishu_webhook"
 
-    ## CUSTOM-MODIFIED: 2026-12-28 取资源组改为容错写法 @ mavis
-    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+    ## CUSTOM-MODIFIED: 2026-12-31 取资源组：只有批次事件容错，既有通道保持上游写法 @ mavis
+    ## 关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md
     def send(self):
-        group_id = getattr(self.audit, "group_id", 0) or 0
-        if not group_id:
-            return
-        resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
-        feishu_webhook = resource_group.feishu_webhook if resource_group else ""
+        feishu_webhook = self.group_webhook("feishu_webhook")
         if not feishu_webhook:
             return
         msg_sender = MsgSender()
@@ -608,14 +615,10 @@ class QywxWebhookNotifier(LegacyRender):
     name = "qywx_webhook"
     sys_config_key: str = "qywx_webhook"
 
-    ## CUSTOM-MODIFIED: 2026-12-28 取资源组改为容错写法 @ mavis
-    ## 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase2.md §3.5
+    ## CUSTOM-MODIFIED: 2026-12-31 取资源组：只有批次事件容错，既有通道保持上游写法 @ mavis
+    ## 关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md
     def send(self):
-        group_id = getattr(self.audit, "group_id", 0) or 0
-        if not group_id:
-            return
-        resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
-        qywx_webhook = resource_group.qywx_webhook if resource_group else ""
+        qywx_webhook = self.group_webhook("qywx_webhook")
         if not qywx_webhook:
             return
         msg_sender = MsgSender()

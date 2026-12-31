@@ -102,7 +102,7 @@ release_batch.0004_releasebatch_delete_perm ──▶ 0003 + sql.0008
 | `archery/settings.py` | 772 | 796 | 24 | **0** | 纯新增：`INSTALLED_APPS` 注册 + 两个开关 | 整体覆盖 |
 | `archery/urls.py` | 77 | 92 | 15 | **0** | 纯新增：`include("release_batch/")` | 整体覆盖 |
 | `sql/models.py` | 1596 | 1612 | 16 | **0** | 纯新增：5 个权限码 | 整体覆盖 |
-| `sql/notify.py` | 637 | 779 | 157 | **15** | **既有通道重构**（见 §4.1） | 整体覆盖 + **单独冒烟既有通知** |
+| `sql/notify.py` | 636 | 781 | 160 | **15** | 纯新增（批次事件支持）+ 3 处 webhook 取值改为**按事件类型分叉**（既有路径 == 上游写法，见 §4.1） | 整体覆盖 |
 | `sql/sql_workflow.py` | 619 | 688 | 69 | **0** | 纯新增：拦截点① + 列表页两列/筛选 | 整体覆盖 |
 | `sql/utils/execute_sql.py` | 128 | 249 | 125 | **4** | `else:` 去掉 + 缩进调整（见 §4.2） | 整体覆盖 |
 | `sql/templates/sqlworkflow.html` | 369 | 772 | 403 | **0** | 纯新增：两列 + 勾选列 + 批量加入面板 | 整体覆盖 |
@@ -117,37 +117,38 @@ release_batch.0004_releasebatch_delete_perm ──▶ 0003 + sql.0008
 
 ---
 
-## 4. 两处「改既有逻辑」的风险（必须单独看）
+## 4. 两处「改既有逻辑」的逐条核对结论
 
-### 4.1 `sql/notify.py`：webhook 取值从「急切 + 抛异常」改成「惰性 + 静默跳过」
+### 4.1 `sql/notify.py`：既有路径**已回到上游写法**，只有批次事件容错
 
-`Notifier.__post_init__` 里，prod 现网是**一次性**取 3 个 webhook：
+> **本节结论于 2026-12-31 修正** —— 详见
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md`。
 
-```python
-dingding_webhook = ResourceGroup.objects.get(group_id=self.audit.group_id).ding_webhook
-feishu_webhook  = ResourceGroup.objects.get(group_id=self.audit.group_id).feishu_webhook
-qywx_webhook    = ResourceGroup.objects.get(group_id=self.audit.group_id).qywx_webhook
-```
+**取值位置更正**：webhook 的取值在**各通道自己的 `send()`** 里（钉钉群 / 飞书群 / 企微群各一份），
+**不在** `Notifier.__post_init__` 里（上一版预检文档此处描述有误）。
 
-本地版把这 3 处**移进了各 notifier 自己的 `send()`**，并改成容错写法：
+prod 现网（上游）三处都是**急切 + 抛异常**：
 
 ```python
-resource_group = ResourceGroup.objects.filter(group_id=group_id).first()
-dingding_webhook = resource_group.ding_webhook if resource_group else ""
-if not dingding_webhook:
-    return          # 资源组不存在 ⇒ 跳过发送，不抛异常
+dingding_webhook = ResourceGroup.objects.get(
+    group_id=self.audit.group_id
+).ding_webhook
 ```
 
-**行为差异**（只出现在异常场景）：
+Phase 2 曾把这三处统一改成容错写法（`filter().first()` + 静默跳过），
+**顺带把既有通知通道的行为也改了** —— 资源组被删时，既有工单的通知从
+「抛 `DoesNotExist` ⇒ `auto_notify` 记一条 ERROR」变成「静默跳过（不记错）」。
 
-| 场景 | prod 现网 | 本地版 |
+**经确认不接受这个改变**，已改回按事件类型分叉（收进 `Notifier.group_webhook()`）：
+
+| 事件类型 | 取值写法 | 资源组已被删时 |
 |---|---|---|
-| 资源组存在（正常） | 查到 webhook → 发送 | **完全相同** |
-| 资源组已被删除 | `ResourceGroup.DoesNotExist` 抛出去 ⇒ 通知发不出、auto_notify 记一条 ERROR | **静默跳过**（不记错误） |
+| **既有工单事件** | `ResourceGroup.objects.get(group_id=self.audit.group_id)` —— **与上游逐字等价** | 抛 `DoesNotExist` ⇒ 记 ERROR（**上游原行为**） |
+| **批次事件** | `ResourceGroup.objects.filter(group_id=...).first()` | 静默跳过（批次事件的 `group_id` 可能为 0 或指向已删资源组） |
 
-⇒ 这个改动本身是**改进**（批次事件的 `group_id` 可能为 0 或指向已删资源组），
-但它**顺带改了既有通知通道的行为**，且**降低了既有场景的可观测性**（原来有 ERROR 日志，现在没有）。
-⇒ **prod 冒烟必须单独验一次既有通知通道**（钉钉 / 飞书 / 企微），不能只验批次通知。
+⇒ 相对 prod 现网，`sql/notify.py` 的差异**只剩新增**（批次事件支持），
+**不再有任何「既有逻辑被改」的部分** ⇒ **prod 冒烟不必再单独验既有通知通道**
+（原冒烟清单第 7 项随之作废，见 §6）。
 
 `__post_init__` 的其余部分已逐字核对：既有的 4 段校验逻辑（互斥检查、缺参报错、
 `workflow` 反查 `audit`、`My2SqlResult` 兜底、`sys_config` 兜底）**内容一字未改**，
@@ -243,7 +244,7 @@ prod 现网：
 | 4 | 工单列表页 | 出现「所属批次 / 批次顺序」两列 + 批次筛选下拉 |
 | 5 | 菜单 | 「SQL审核 → 上线批次」出现（Phase 3 已把菜单从 SQL优化 移到 SQL审核） |
 | 6 | **卡点话术**（用测试批次 + 测试工单） | 错序工单被执行时**被拦**，提示写明「该先执行 wf#xxx」 |
-| 7 | **既有通知通道**（钉钉 / 飞书 / 企微各验一次） | **正常工单的通知照常发出** —— 针对 §4.1 的行为改变 |
+| 7 | ~~既有通知通道~~ | **已作废**（2026-12-31 修正后，既有通知通道与上游逐字等价，见 §4.1 ⇒ 无需单独验） |
 | 8 | **正常工单执行**（非批次工单） | **不受影响**，照常执行 |
 | 9 | 清理测试批次 | 删除成功；`release_batch_log` 留痕存活（`batch` 置 `SET_NULL` + `batch_name` 快照） |
 | 10 | 日志 | gunicorn / qcluster 无 traceback、无卡点判定异常 |
@@ -268,7 +269,7 @@ prod 现网：
 
 | 项 | 说明 |
 |---|---|
-| `sql/notify.py` 行为改变 | 资源组被删时，既有 webhook 通知从「抛异常记 ERROR」变成「静默跳过」。**已列为冒烟第 7 项**。若不接受这个改变，可改成只对批次事件用容错写法、既有通道保持原样（需单独一轮） |
+| `sql/notify.py` 行为改变 | **已关闭**（2026-12-31 修正）—— 既有通知通道回到上游写法，只有批次事件容错；原冒烟第 7 项随之作废。详见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md` |
 | 205 上的脚本无版本管理 | 与慢查采集同一个问题（`/dbdata/scripts` 无 `.git`），建议后续纳入版本管理 |
 | prod 内存 | available 412MB 的遗留项未处理，与本次发布无关，但发布后建议重新观察 |
 | 批次数据无 prod 验证 | 「卡点话术」只在 dev 验过；prod 冒烟用的是测试批次，**不碰真实业务工单** |
