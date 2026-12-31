@@ -5,6 +5,14 @@
 > **关联变更**：`sql/extensions/release_batch/models.py` / `migrations/0001_initial.py` / `migrations/0005_releasebatch_workflow_fk_no_constraint.py`
 > **关联文档**：`docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md` §2.1
 
+> **⚠ 归因更正（2026-12-31 晚些时候补）**：本文 §2 把 bigint 的来源写成
+> 「Django 3.2+ 的 `AutoField.rel_db_type` 返回 bigint」—— **这个归因不准确**。
+> prod（Django 4.2.30）实测 `AutoField.rel_db_type` 返回的是 **integer**；
+> bigint 的真正来源是 `sql/migrations/0001_initial.py` 这个残缺迁移基线里
+> 显式写的 `models.BigAutoField`。详见
+> `docs/changelogs/2026-12-31_mysql57-fk-scan.md` §3.1。
+> **修法不变**（仍用 `db_constraint=False`），但**要改的是迁移基线，不是 Django 行为**。
+
 ---
 
 ## 1. 症状
@@ -41,7 +49,7 @@ MySQL **8.0 放宽了外键的类型要求**（整数类型之间可以互指）
 
 | | 类型 |
 |---|---|
-| Django 给外键列建列 | `bigint(20)`（Django 3.2+ 的 `AutoField.rel_db_type` 返回 bigint） |
+| Django 给外键列建列 | `bigint(20)`（**更正**：不是 `AutoField` 的行为，而是 `sql/migrations/0001_initial.py` 里显式写的 `models.BigAutoField`，见 `2026-12-31_mysql57-fk-scan.md` §3.1） |
 | prod 的 `sql_workflow.id` | **`int(11)`**（这张表是历史遗留，早于 Django 3.2） |
 | dev 的 `sql_workflow.id` | `int` —— 但 dev 是 MySQL 8.0，**bigint → int 的外键被允许** ⇒ dev 上建得出来 |
 
