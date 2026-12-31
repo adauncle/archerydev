@@ -98,6 +98,21 @@ release_batch.0004_releasebatch_delete_perm ──▶ 0003 + sql.0008
 
 ## 3. 8 个上游文件的差异核对（prod 现网 vs 本地仓库）
 
+> **⚠️ 本节已于 2026-12-31 更正**：这个功能实际动过 **12 个上游文件**，下面的 8 个清单**漏了 4 个**
+> （`sql/views.py` / `common/templates/base.html` / `common/utils/global_info.py` / `common/templates/config.html`），
+> 导致 prod 一度处于「半部署」状态（app 能跑、卡点能拦，但菜单/两列/详情页区块全没有）。
+> 漏因与修法见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-upstream-gap.md`；
+> 正确做法是**从本地枚举**（`git grep -l -E "release_batch|RELEASE_BATCH|releasebatch" -- archery common sql dashboard sql_api`）。
+>
+> | # | 上游文件 | 差异 | 性质 | 处置 |
+> |---|---|---|---|---|
+> | 9 | `sql/views.py` | +58 / -0 | 列表页上下文 + 详情页区块上下文 + 配置页 sys_config 注入 | **段 2 补落位** |
+> | 10 | `common/templates/base.html` | +13 / -0 | 「上线批次」菜单项 | **段 2 补落位** |
+> | 11 | `common/utils/global_info.py` | +7 / -0 | 菜单用的全局开关 | **段 2 补落位** |
+> | 12 | `common/templates/config.html` | +13 / -0 | 配置页通知开关 | **段 2 补落位** |
+
+下表是**段 1 实际落位的 8 个文件**的差异核对：
+
 | 文件 | prod 行数 | 本地行数 | +行 | -行 | 差异性质 | 处置 |
 |---|---|---|---|---|---|---|
 | `archery/settings.py` | 772 | 796 | 24 | **0** | 纯新增：`INSTALLED_APPS` 注册 + 两个开关 | 整体覆盖 |
