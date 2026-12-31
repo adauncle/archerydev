@@ -294,7 +294,9 @@ MySQL 5.7 的外键类型不兼容（发布中改）。
 （dev 跑的是另一份完整基线 ⇒ 全绿、prod 炸）；同一份基线还让 prod 的 `makemigrations`
 想生成 132 个操作（打已存在的表和列）。该基线已换成**完整 state**
 （`database_operations` 仍为空 ⇒ 不碰库），仓库 / dev / prod 三方 md5 一致：
-**1215 硬风险 14 条 → 0 条**，**待生成迁移 132 个操作 → 6 个**。
+**1215 硬风险 14 条 → 0 条**，**待生成迁移 132 个操作 → 6 个**；
+随后又把 dev 领先的 3 处迁移文件（`sql/0003`、`sql/0005`、`ddl_gh_ost/0007`）回灌仓库并同步 prod
+⇒ **两边迁移文件彻底一致，`makemigrations` 漂移清单完全相同**。
 详见 `docs/changelogs/2026-12-31_mysql57-fk-scan.md` 与 `...-mysql57-fk-baseline-fix.md`。
 
 **发布时必须确认的两件事**：

@@ -104,7 +104,7 @@
 若将来必须跑，**逐条核对上面 5 条**，且 `Create model SqlExportWorkflow` 必须改成
 `SeparateDatabaseAndState`（只补 state、不建表）。
 
-### 5.1 新发现：dev 的迁移文件**领先于仓库**（未回灌）
+### 5.1 dev 的迁移文件**领先于仓库**（已于 2026-12-31 回灌，见 §6）
 
 三方 md5 比对（排除 site-packages 与备份目录）：
 
@@ -117,8 +117,39 @@
 ⇒ prod 上那条 `Create model SqlExportWorkflow` 正是 **0003 旧版缺 state** 导致的；
 `ddl_gh_ost` 那条 Meta 差异是 **dev 有 0007、prod 没有** 导致的。
 
-⇒ **这三处需要单独回灌仓库并同步 prod**（本轮**未动**，属独立变更，需单独授权）。
-在此之前：**dev 与 prod 的迁移文件仍不完全一致**，两边 `makemigrations` 的漂移清单也仍不同。
+## 6. 追加：把 dev 领先的 3 处迁移文件回灌仓库并同步 prod（2026-12-31 晚）
+
+**历史真相**（从 docstring 里读出来）：仓库/prod 版的 `sql/0003` + `sql/0005` 是 2026-10-10
+为兼容 MySQL 5.7 **降级成 RunSQL** 的版本（原始的 `CreateModel` / `AddField` 会把 FK 建 bigint → 1215）；
+dev 上保留的是**降级前的原版**。降级的代价是 **Django 的迁移状态里永远没有 `SqlExportWorkflow`**
+⇒ prod 的 `makemigrations` 于是一直想 `Create model SqlExportWorkflow`，而那张表早已存在
+（prod 90 行 / dev 7 行业务数据）⇒ 跑 migrate 会 `Table already exists`。
+
+⇒ §1 换基线之后（FK 列会建成 `int(11)`，与 prod 实表 `sql_instance.id int(11)` 一致），
+**这层 RunSQL 降级就不再必要** ⇒ 把 ORM 版换回去，状态才终于正确。
+
+| 文件 | 改动 | 性质 |
+|---|---|---|
+| `sql/migrations/0003_v0_sql_export_workflow.py` | RunSQL → `CreateModel`（ORM 版） | **只改状态**（已 applied ⇒ 不重跑、不改库）；操作体与 dev 版逐字一致 |
+| `sql/migrations/0005_v0_sql_export_max_rows.py` | RunSQL → `AddField`（ORM 版） | 同上 |
+| `sql/extensions/ddl_gh_ost/migrations/0007_alter_ddlghosttask_options.py` | 新增（dev 独有） | `AlterModelOptions` ⇒ **无 DDL**；prod 用 `migrate --fake` 记录为 applied（与 dev 对齐） |
+
+**落位**：仓库 + 134 dev + 110 prod 三方 md5 一致
+（`c15df164…` / `a641bd83…` / `b7e13b46…`），各自备份：
+dev `/opt/archery/_bak_migsync_20261231_125911`、prod `/dbdata/_bak_migsync_20261231_130200`。
+
+**验证**：
+
+| 检查 | dev | prod |
+|---|---|---|
+| `manage.py check` | 通过 | 通过 |
+| `makemigrations --check --dry-run` | 与同步前**逐条相同**（state 未变） | **与 dev 完全一致**（同样 6 条） |
+| 状态口径外键扫描 | — | **硬风险 0 条**，44 个外键字段全兼容 |
+| 页面级冒烟 | — | **6/6 PASS**（含导出工单列表 90 行业务数据页） |
+
+**遗留**：prod 的 `sql_export_workflow.instance_id` 物理类型仍是 `bigint(20)`
+（10/9 用 ORM 版建的，当时基线是 `BigAutoField`），与现在的 state（`int`）不一致
+⇒ **prod 上禁止跑会 ALTER 这张表的迁移**。
 
 ## 6. 关联
 
