@@ -33,8 +33,10 @@
         CUSTOM-MODIFIED: 上线批次筛选下拉（Phase 3） @ 2026-12-28 @ mavis
         关联: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
         下拉只列该用户可见的批次（后端 visible_batches 按批次主组判可见范围）
+        CUSTOM-MODIFIED: 2026-12-31 改为「有批次查看权限才显示」 @ mavis
+        关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-columns-permission.md
         {% endcomment %}
-        {% if release_batch_enabled %}
+        {% if release_batch_can_view %}
         <div class="form-group">
             <select id="release_batch_id" class="form-control selectpicker"
                     data-live-search="true">
@@ -411,8 +413,10 @@
                 CUSTOM-MODIFIED: 上线批次两列（Phase 3） @ 2026-12-28 @ mavis
                 关联: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
                 批次名用 textContent 构造（不把用户输入当 HTML 解析）
+                CUSTOM-MODIFIED: 2026-12-31 改为「有批次查看权限才显示」 @ mavis
+                关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-columns-permission.md
                 {% endcomment %}
-                {% if release_batch_enabled %}
+                {% if release_batch_can_view %}
                 }, {
                     title: '上线批次',
                     field: 'release_batch_name',

@@ -12,6 +12,7 @@
 * 不在批次的工单 ⇒ 两列为空；
 * 按批次筛选：命中 / 传了**无权查看**的批次 ⇒ 空结果集（不泄露）；
 * 列表页渲染：总开关开 ⇒ 有下拉 + 两列；开关关 ⇒ 都没有（零侵入）；
+  **没有批次查看权限 ⇒ 也没有**（不给人添空列，只有 change 权限 ⇒ 仍然有）；
 * 批次名链接：**有权查看**该批次才给链接。
 """
 
@@ -296,3 +297,49 @@ def test_list_page_no_batch_ui_when_feature_disabled(client, env, settings):
     assert resp.status_code == 200
     assert 'id="release_batch_id"' not in body
     assert "title: '上线批次'" not in body
+
+
+def test_list_page_no_batch_ui_without_permission(client, env):
+    """★ 总开关开、但用户**没有**批次查看权限 ⇒ 不出下拉、不出两列。
+
+    关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-columns-permission.md
+
+    背景：总开关是全局的（生产上一开全员都开）⇒ 只看开关的话，没有批次权限的同事
+    也会在工单列表页看到两个**空列**和一个**空下拉**（纯噪声）。
+    ⇒ 改成「总开关 **且** 有批次查看权限（view 或 change）」才显示。
+    """
+    user = _grant(env["su"], "menu_sqlworkflow")
+    user.is_superuser = False
+    user.save()
+    client.force_login(user)
+    _mk_batch(env, name="会员中心 v2 上线")
+
+    resp = client.get("/sqlworkflow/", HTTP_HOST="127.0.0.1")
+    body = resp.content.decode()
+
+    assert resp.status_code == 200
+    assert 'id="release_batch_id"' not in body
+    assert "title: '上线批次'" not in body
+    assert "title: '顺序'" not in body
+
+
+def test_list_page_batch_ui_with_change_permission_only(client, env):
+    """★ 只有 ``change_releasebatch``（没有 view）⇒ 也要出下拉与两列。
+
+    关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-columns-permission.md
+
+    理由：能调序/加成员的人本来就要用「目标批次」下拉 ⇒ 不能因为没有 view 权限而少东西。
+    """
+    user = _grant(env["su"], "change_releasebatch")
+    user.is_superuser = False
+    user.save()
+    client.force_login(user)
+    _mk_batch(env, name="会员中心 v2 上线")
+
+    resp = client.get("/sqlworkflow/", HTTP_HOST="127.0.0.1")
+    body = resp.content.decode()
+
+    assert resp.status_code == 200
+    assert 'id="release_batch_id"' in body
+    assert "title: '上线批次'" in body
+    assert "title: '顺序'" in body

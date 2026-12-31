@@ -167,9 +167,15 @@ def sqlworkflow(request):
     ## 关联变更: docs/changelogs/2026-12-28_workflow-exec-order-phase3.md
     ## 下拉只列**该用户可见的批次**（按批次主组判可见范围），且要求 view_releasebatch 权限；
     ## 总开关关 ⇒ 不出现下拉、表格也不出现两列 ⇒ 行为与改动前完全一致。
+    ## CUSTOM-MODIFIED: 2026-12-31 两列/下拉改为**有权限才显示** @ mavis
+    ## 关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-columns-permission.md
+    ## 总开关是全局的（prod 一开全员都开）⇒ 只看开关的话，没有批次权限的同事
+    ## 也会在工单列表页看到两个**空列**和一个**空下拉**（纯噪声）。
+    ## ⇒ 改成「总开关 **且** 有批次查看权限（view 或 change）」才显示。
     release_batches = []
     release_batch_enabled = False
     release_batch_can_change = False
+    release_batch_can_view = False
     release_batch_groups = []
     try:
         from sql.extensions.release_batch.services.listview import (
@@ -182,7 +188,11 @@ def sqlworkflow(request):
         if release_batch_enabled:
             release_batch_can_change = request.user.has_perm("sql.change_releasebatch")
             # 有权查看批次的人才拿得到"目标批次"下拉；有调序权限的人也要能往批次里加工单
-            if request.user.has_perm("sql.view_releasebatch") or release_batch_can_change:
+            release_batch_can_view = (
+                request.user.has_perm("sql.view_releasebatch")
+                or release_batch_can_change
+            )
+            if release_batch_can_view:
                 release_batches = visible_batch_choices(request.user)
             if release_batch_can_change:
                 release_batch_groups = user_group_choices(request.user)
@@ -199,6 +209,7 @@ def sqlworkflow(request):
             "release_batches": release_batches,
             "release_batch_enabled": release_batch_enabled,
             "release_batch_can_change": release_batch_can_change,
+            "release_batch_can_view": release_batch_can_view,
             "release_batch_groups": release_batch_groups,
         },
     )
