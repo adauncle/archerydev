@@ -25,6 +25,7 @@ DB 主机上的定时管道（cluster1 / 172.20.2.205）：
    ⇒ 反复点不会重复写同一批数据。
 """
 
+import datetime
 import logging
 import os
 import re
@@ -247,8 +248,6 @@ def run_task(task_id):
     ★ 这个函数是**后台进程**里跑的 —— 不能抛异常出去（django-q 会当成失败重试），
     失败要**写进任务记录**。
     """
-    import datetime
-
     # ★ models 在 app 根，不在 services 下 ⇒ 必须 ``..models``
     from ..models import SlowQueryCollectTask
 
@@ -304,3 +303,59 @@ def enqueue(task):
         task_name="slowquery-collect-%s" % task.id,
     )
     return task.id
+
+
+# ---------------------------------------------------------------- 状态派生 / 卡死兜底
+
+## 2026-12-31 补「卡死兜底」：心跳过期 ⇒ 置失败（读时修、幂等） @ mavis
+## 关联: docs/changelogs/2026-12-31_slowquery-collect-stale-reaper.md
+
+#: 僵尸判定阈值相对远端分析超时的**余量**（秒）
+STALE_MARGIN = 600
+
+
+def stale_after():
+    """僵尸判定阈值（秒）= 远端分析超时 + 10 分钟余量。
+
+    采集一次最长耗时 ≈ 封口（``cut_timeout``，默认 120s）+ 分析（``timeout``，默认 1800s）
+    ⇒ 阈值取 ``timeout + 600`` ⇒ **正常任务不会被误判成僵尸**。
+    """
+    try:
+        timeout = int(remote.config()["timeout"])
+    except Exception:  # pragma: no cover - 配置缺失兜底
+        timeout = 1800
+    return timeout + STALE_MARGIN
+
+
+def mark_stale_tasks(seconds=None, task_id=None):
+    """卡死兜底（**读时修**，幂等，不依赖任何后台定时任务）。
+
+    后台进程被杀时（发布重启 qcluster / 掉线），任务行的 ``status`` 会永远停在 ``running``
+    ⇒ 把「running 且已跑过阈值」的任务标记为 failed。
+
+    ★ 判定基准用 ``create_time``（任务创建时间）—— 本模型**没有心跳字段**，
+      而采集一次的最长存活时间被远端超时**硬性兜住**（分析到点抛 RemoteTimeout
+      ⇒ 任务自己转 failed）⇒ 正常存活时间 ≤ 封口(120s) + 分析(1800s)
+      ⇒ 阈值取 ``timeout + 600``（默认 40 分钟）⇒ **正常任务不会被误判**。
+
+    :param seconds: 覆盖阈值（测试用）
+    :param task_id: 只处理这一个任务；``None`` ⇒ 处理全部
+    :return: 被标记的条数
+    """
+    from ..models import SlowQueryCollectTask
+
+    seconds = int(seconds if seconds is not None else stale_after())
+    deadline = datetime.datetime.now() - datetime.timedelta(seconds=seconds)
+    qs = SlowQueryCollectTask.objects.filter(status="running").filter(create_time__lt=deadline)
+    if task_id is not None:
+        qs = qs.filter(id=task_id)
+    count = 0
+    for task in qs:
+        task.status = "failed"
+        task.error_message = "采集进程被中断（后台进程重启或掉线），可重新触发"
+        task.finish_time = datetime.datetime.now()
+        task.save(update_fields=["status", "error_message", "finish_time"])
+        count += 1
+    if count:
+        logger.warning("慢查采集：%s 条心跳过期，已标记为失败" % count)
+    return count

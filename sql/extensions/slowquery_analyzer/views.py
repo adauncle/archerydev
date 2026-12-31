@@ -723,7 +723,11 @@ def collect_start(request):
 
 @permission_required("sql.slowquery_collect", raise_exception=True)
 def collect_status(request, task_id):
-    """采集任务状态与结果（轮询用）。"""
+    """采集任务状态与结果（轮询用）。
+
+    ★ 顺带做一次**卡死兜底**（读时修，幂等）：把「running 且心跳过期」的条目标成 failed。
+    """
+    collect_service.mark_stale_tasks(task_id=task_id)
     obj = SlowQueryCollectTask.objects.filter(id=task_id).first()
     if obj is None:
         return _json({}, status=1, msg="任务不存在")
@@ -751,6 +755,7 @@ def collect_status(request, task_id):
 @permission_required("sql.slowquery_collect", raise_exception=True)
 def collect_tasks(request):
     """最近若干次采集任务（审计 + 页面刷新后仍能看到上一次结果）。"""
+    collect_service.mark_stale_tasks()
     rows = []
     for obj in SlowQueryCollectTask.objects.all()[:20]:
         rows.append(

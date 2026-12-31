@@ -304,3 +304,44 @@ Archery 侧做容错只能保证**页面显示**对；远端 `analyze_slowlog.sh
 
 另一条结论：**改权限不需要重启** —— Django 每请求重新加载 User 对象并查权限，
 刷新页面即可生效（不必重新登录）。
+
+### 10.7 采集任务会永远停在 running —— 补「僵尸回收」（2026-12-31）
+
+**现象**：110 prod 上 2026-12-31 11:14:32 的采集任务，前台一直显示 **running**，
+但远端（205）与 prod 侧**都没有任何进程在跑**。
+
+**根因**：**不是后台进程自己停了，是被发布重启杀掉的** ——
+
+```
+11:14:32  mkq 点「确认执行」→ 建行 + 异步入队
+11:14:33  封口成功（205 上生成 3.97GB 归档 slow-2026-12-31_111432.log）
+11:25:09  qcluster 重启（发布）⇒ worker 被杀 ⇒ SSH 断 ⇒ 远端 pt-query-digest 也被杀
+```
+
+⇒ **worker 中途被杀 ⇒ 结果永远没进 django-q 的 result_queue ⇒ 连 `django_q_task` 行都没有**
+（正常失败也会有行、带异常文本；本轮查 `slowquery-collect-2` **一行都没有**），
+而 `SlowQueryCollectTask.status` 就永远停在 `running`。
+
+**三重缺口**：① django-q 侧未配 `guard`、该版本无 `guards.py` ⇒ **没有孤儿任务回收**；
+② 采集任务模型**没有心跳字段**（分析条目 `SlowQueryAnalysisItem` 有 `heartbeat_at`，采集任务没有）；
+③ 采集侧没有分析批次那样的 `mark_stale_items` 读时修兜底。
+
+**修法**（`services/collect.py` 新增 `stale_after` / `mark_stale_tasks`）：
+
+| 项 | 口径 |
+|---|---|
+| 判定基准 | `create_time`（本模型没有心跳字段；正常存活时间被远端超时硬性兜住） |
+| 阈值 | `timeout + 600`（默认 1800 + 600 = **40 分钟**）⇒ 正常任务（最长 ~32 分钟）不误判 |
+| 接线 | `collect_status`（轮询）与 `collect_tasks`（列表）两个**读取入口**都读时修一次 |
+| 迁移 | **不需要**（没加字段） |
+
+**发布纪律（写进发布清单）**：
+
+> **重启 qcluster 前，先看一眼有没有在跑的慢查采集任务**
+> （`SELECT * FROM slowquery_collect_task WHERE status='running'`）；
+> 有的话要么等它跑完，要么先标成 failed —— 否则 worker 一死，行就永远 running。
+
+**数据缺口**：被中断的那个 3.97GB 归档**没入库**，但 205 的 cron 完好（`01:00 cut` / `01:10 analyze`，
+脚本幂等）⇒ **次日凌晨 01:10 会自动补上**，不必手工重跑。
+
+详见 `docs/changelogs/2026-12-31_slowquery-collect-stale-reaper.md`。
