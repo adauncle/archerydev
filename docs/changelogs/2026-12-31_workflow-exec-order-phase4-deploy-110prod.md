@@ -118,3 +118,67 @@ systemctl restart archery-v114-gunicorn archery-v114-qcluster
 **当前状态**：代码在位、数据在位、**功能关闭** ⇒ 现网行为与发布前完全一致。
 是否开、什么时候开，需要单独授权；救火路径（`.env` 置 `CUSTOM_RELEASE_BATCH_GATE_ENABLED=False`
 + 重启两单元）已同步写进预检文档 §5。
+
+---
+
+## 9. 段 2 第一步：**只开功能总开关**（权限暂不授予）—— 2026-12-31 11:13
+
+> 授权口径：**"先开开关，勾权限再议"** ⇒ 本次只做「改 `.env` + 重启两单元」，
+> **admin 勾权限与 10 项冒烟都没有做**。
+
+### 9.1 做了什么
+
+| 步 | 动作 | 结果 |
+|---|---|---|
+| 1 | 备份 `.env` | `/dbdata/_bak_rb_switch_20261231_111300/.env`（原权限 600 archery:archery） |
+| 2 | `.env` 追加 `CUSTOM_RELEASE_BATCH_ENABLED=True`（第 92 行） | 用 `cat tmp > .env`（truncate 写）⇒ **inode / 属主 / 权限（600）全部保留** |
+| 3 | 重启 `archery-v114-gunicorn` + `archery-v114-qcluster` | `/login/` 第 5 秒 200；两单元 active |
+
+### 9.2 验收
+
+| 检查 | 结果 |
+|---|---|
+| `settings.CUSTOM_RELEASE_BATCH_ENABLED` | **True** |
+| `CUSTOM_RELEASE_BATCH_GATE_ENABLED` | True（默认） |
+| `feature_enabled()` / `gate_enabled()` | True / True |
+| `reverse("release_batch:list")` | **返回 `/release_batch/list/`** ⇒ 路由已注册（段 1 时是 NoReverseMatch） |
+| `check_gate(非批次工单)` | **PASS** —— 理由从「上线批次功能未启用」变成「该工单不属于任何上线批次，行为与改动前完全一致。」 |
+| 批次 / 成员 / 留痕 行数 | **0 / 0 / 0** ⇒ 库里没有任何批次 ⇒ **卡点对所有工单放行** |
+| gunicorn / qcluster 最近 3 分钟 traceback | **0 / 0** |
+
+### 9.3 ⚠️ 开开关之后的可见影响（要说清楚）
+
+| 对象 | 变化 | 原因 |
+|---|---|---|
+| **所有人**的工单列表页 | 多出**两列空列**「上线批次 / 顺序」+ 一个**空的下拉** | `sql/templates/sqlworkflow.html` 里这两处**只看 `release_batch_enabled`，不看权限** |
+| **超管** | 「SQL审核 → 上线批次」**菜单可见** | `common/templates/base.html` 的守卫是 `release_batch_enabled and perms.sql.menu_releasebatch`，而**超管对所有权限短路** |
+| 普通用户 | 菜单**不出现**；直访 `/release_batch/list/` 仍 403 | 没勾 `sql.menu_releasebatch` / `sql.view_releasebatch` |
+| 批量加入工具（勾选列、批量加入面板） | **不出现** | 守卫是 `release_batch_can_change`（权限） |
+
+### 9.4 ★ 唯一需要留意的风险点：**超管**
+
+超管不受权限限制 ⇒ **开关一开，超管就能建批次、能把工单加进批次**；
+一旦建了批次，**strict 卡点对该批次内的工单立即生效**（顺序不对就执行不了）。
+目前库里 0 批次 0 成员 ⇒ **此刻没有任何工单受影响**。
+⇒ 建议：**在 admin 勾权限、决定由谁使用之前，超管也先不要建批次**；
+万一建错了，删批次即可（`delete_releasebatch` 权限 + 留痕存活）。
+
+### 9.5 回退（一分钟）
+
+```bash
+# 恢复 .env（truncate 写，保留 inode/属主/权限）
+cat /dbdata/_bak_rb_switch_20261231_111300/.env > /dbdata/archery_v114_c9236a0/.env
+systemctl restart archery-v114-gunicorn archery-v114-qcluster
+# ⇒ 路由重新不注册、两列与下拉消失、卡点回到第一行 PASS
+```
+
+> 另一条更窄的救火通道（只旁路卡点、保留看板）：
+> `.env` 置 `CUSTOM_RELEASE_BATCH_GATE_ENABLED=False` + 重启两单元。
+
+### 9.6 段 2 剩余部分（**未做，等授权**）
+
+| # | 动作 | 说明 |
+|---|---|---|
+| 1 | **admin 勾 5 个业务权限码** | 必须在 **`sql | permission`** 这个 ContentType 下勾 id **291~295**（`menu_` / `view_` / `add_` / `change_` / `delete_releasebatch`），**别勾** `release_batch | releasebatch*` 那 12 个自动 CRUD（勾了没用）；勾完要点第二步的「保存」；**不勾 ⇒ 菜单与页面不出现**（不是 403） |
+| 2 | **10 项冒烟** | 全部用**测试批次**，不碰真实业务工单（清单见预检文档 §6；原第 7 项已作废） |
+| 3 | 可选 | 把列表页两列改成「有 `view_releasebatch` 权限才显示」⇒ 开关开着也不会给普通用户添两列空列（一行模板改动 + 一次 changelog） |
