@@ -1,6 +1,6 @@
 # 上线工单顺序（上线批次）· 开发规划
 
-> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **列表页勾选批量加入** / **成员资格放宽到「审批中」** / **删除批次**）—— **Phase 4 段 1 已完成 + 功能总开关已开 2026-12-31（权限未授予，勾权限与冒烟待授权）**
+> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + **Phase 4** + Phase 5 + Phase 6 + Phase 7 **全部落地**（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **110 prod 发布** / **列表页勾选批量加入** / **成员资格放宽到「审批中」** / **删除批次**）—— **Phase 4 已于 2026-12-31 在 110 prod 完整上线**（两段式发布 + 权限授予 DBA/DBA组长 + prod 冒烟全绿 + 列表页两列按权限显隐）
 > **置顶位置**：本文是「开发规划」的**唯一权威来源**；设计稿（§0）、速览页、架构图页都只链接它
 > 关联设计：`docs/designs/2026-12-18_workflow-exec-order-design.md`
 > 架构图：`docs/designs/2026-12-18_workflow-exec-order-diagram.html`
@@ -15,7 +15,9 @@
 > `docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`、
 > `docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md`、
 > `docs/changelogs/2026-12-31_workflow-exec-order-phase4-mysql57-fk.md`、
-> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-deploy-110prod.md`
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-deploy-110prod.md`、
+> `docs/changelogs/2026-12-31_mysql57-fk-scan.md`、
+> `docs/changelogs/2026-12-31_mysql57-fk-baseline-fix.md`
 
 ---
 
@@ -38,7 +40,7 @@
 | Phase 5 | 工单列表页**勾选批量加入**（部分成功 + 逐条原因） | `services/reorder.py` + `views.py` + `sqlworkflow.html` | dev 端到端 + pytest | Phase 2 | ✅ **已完成 2026-12-28** |
 | Phase 6 | **成员资格放宽到「审批中」**（先把上线顺序排好，等过审再执行） | `services/reorder.py` + `services/gate.py` + 看板/列表页 | dev 端到端 + pytest | Phase 5 | ✅ **已完成 2026-12-29** |
 | Phase 7 | **删除批次**（列表页 + 看板入口；原因必填；独立权限码；留痕存活） | `services/reorder.py` + `views.py` + 2 个模板 + 2 个 migration | dev 端到端 + pytest | Phase 6 | ✅ **已完成 2026-12-29** |
-| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 | **段 1 已完成 + 开关已开 2026-12-31**（权限未授予；勾权限与冒烟待授权） |
+| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 | ✅ **已完成 2026-12-31**（两段式发布 + 权限授予 DBA(3)/DBA组长(14) + prod 冒烟 20/20 + 两列权限化 9/9） |
 
 > **状态只在本文件维护**（本文件是开发规划的唯一权威来源），设计稿 §0 与速览页不重复记进度。
 
@@ -274,19 +276,26 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 | 6 | 重启 | gunicorn **与** django-q worker 都要重启（生产模式不热加载） |
 | 7 | 冒烟 | 只读核对：批次列表/看板可打开、详情页区块正常、卡点话术可触发（用测试批次，**不碰真实业务工单**） |
 
-**进度（2026-12-31）**：步 1（只读预检）**已完成** —— prod 侧 `release_batch` 全新部署、
-8 个上游文件的差异已逐行核对（**全部可整体覆盖**）、`sql` app 的历史漂移在 prod 侧自动消解
-（prod 库无 `sqlexportworkflow` 表）。发布采用**两段式**：段 1 只上代码（总开关保持默认 off ⇒
-现网行为与发布前完全一致），段 2 才开功能开关并冒烟。逐项授权点 A~G 与 10 项 prod 冒烟清单
-见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`。
+**进度（2026-12-31）**：步 1（只读预检）→ 段 1（只上代码，开关默认 off）→ 段 2（开总开关 11:13
+→ admin 勾 5 个业务权限码并授予 DBA(3)/DBA组长(14) → prod 空批次页面冒烟 **20/20 PASS**
+→ 列表页两列/筛选下拉改为「有批次权限才显示」 **9/9 PASS**）**全部执行完毕**。
+发布采用**两段式**：段 1 只上代码（总开关保持默认 off ⇒ 现网行为与发布前完全一致），
+段 2 才开功能开关并冒烟。逐项授权点 A~G 与 10 项 prod 冒烟清单见
+`docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`；
+上线记录见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-deploy-110prod.md`；
+半部署修正见 `...-upstream-gap.md`；两列权限化见 `...-columns-permission.md`。
 
-**段 1 已于 2026-12-31 执行完毕**（备份 / 落位 29 个文件 / migrate 0001~0005 / 重启两单元），
-**功能总开关已于同日 11:13 打开**（`CUSTOM_RELEASE_BATCH_ENABLED=True`），
-但**权限尚未授予、库里没有批次** ⇒ 卡点对所有工单放行；
-段 2 剩余部分（**admin 勾 5 个业务权限码 + 10 项冒烟**）**未执行，等授权**。
-发布中被两件事拦下并已修完：`sql/notify.py` 的既有通道行为改变
-（发布前改）、MySQL 5.7 的外键类型不兼容（发布中改）。
-详见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-deploy-110prod.md`。
+发布中被两件事拦下并已修完：`sql/notify.py` 的既有通道行为改变（发布前改）、
+MySQL 5.7 的外键类型不兼容（发布中改）。
+
+**发布后追查（2026-12-31 晚）**：那次 1215 的根因不是 Django 的 `AutoField` 行为，而是
+`sql/migrations/0001_initial.py` 这份**残缺迁移基线**把主键写成了 `BigAutoField`，
+与 prod 实表 `int(11)` 不一致 ⇒ 迁移状态下新建的 FK 列是 bigint ⇒ 5.7 拒绝
+（dev 跑的是另一份完整基线 ⇒ 全绿、prod 炸）；同一份基线还让 prod 的 `makemigrations`
+想生成 132 个操作（打已存在的表和列）。该基线已换成**完整 state**
+（`database_operations` 仍为空 ⇒ 不碰库），仓库 / dev / prod 三方 md5 一致：
+**1215 硬风险 14 条 → 0 条**，**待生成迁移 132 个操作 → 6 个**。
+详见 `docs/changelogs/2026-12-31_mysql57-fk-scan.md` 与 `...-mysql57-fk-baseline-fix.md`。
 
 **发布时必须确认的两件事**：
 
