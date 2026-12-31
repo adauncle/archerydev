@@ -129,6 +129,20 @@
 | 重复的源+目标建了两条库对，同一条 DDL 跑了两遍 | 同上 §3.2 —— `DdlSyncPair.clean()` 会拦「源+目标全同」的一对；报错里会给出已有那条的配对名 |
 | 演练库对配置要临时切、演练完怎么恢复 | 同上 §4.5 —— 演练脚本自带备份 + 恢复校验；134 dev 演练用的就是库对 id=1 |
 
+### 数据库迁移纪律（110 prod）
+
+| 现象 | 看哪里 |
+|------|--------|
+| 想在 110 prod 上跑 `makemigrations` / `migrate` | changelog `2026-12-31_prod-migration-discipline.md` §1 —— **禁止**（用户 2026-12-31 决定"维持禁止，纪律不变"）；只读诊断（`check` / `makemigrations --check --dry-run` / `information_schema`）不受限；134 dev 不受此限制 |
+| prod 跑 migrate 报 `Duplicate column 'group_id'` | 同上 §2 —— prod 的 `sql_export_workflow.group_id` / `group_name` **两列早已存在**，迁移状态里没有 ⇒ Add field 必炸 |
+| prod 跑 migrate 报 `Table 'sql_export_workflow' already exists` | changelog `2026-12-31_mysql57-fk-baseline-fix.md` §5 —— 历史成因是 `sql/0003` 被降级成 RunSQL（状态里永远没有 `SqlExportWorkflow`），**已于 2026-12-31 回灌为 ORM 版**，此类报错不再复现 |
+| prod 跑 migrate 报 `1215 Cannot add foreign key constraint` | changelog `2026-12-31_mysql57-fk-scan.md` —— 根因是残缺迁移基线把 FK 算成 bigint 而实表是 int，**已于 2026-12-31 换成完整基线**，硬风险 14 → 0 |
+| prod 跑 migrate 差点 ALTER 业务表主键 | changelog `2026-12-31_prod-migration-discipline.md` §2 第 4 条 —— `sql_export_workflow.id` 实际 `bigint(20)`、状态是 `int`；同表的 `instance_id` 也是 bigint ⇒ **禁止跑会 ALTER 这张表的迁移** |
+| 判"将来建外键会不会报 1215"用了实时模型，结论是"0 风险" | changelog `2026-12-31_mysql57-fk-baseline-fix.md` §3.2 —— **必须按 `MigrationLoader(...).project_state()` 的迁移状态算**，实时模型会给出完全相反的结论 |
+| prod 的 `makemigrations` 想生成 1 个迁移、132 个操作 | changelog `2026-12-31_mysql57-fk-scan.md` —— 残缺 stub 的第二颗雷（87 个 Add field + 26 个 Create model 打已存在的表/列）⇒ 判"能不能跑"不能只看退出码，要看**它到底要建哪些表、改哪些列**；换基线后已降到 6 个 |
+| dev 上 `makemigrations` 与 prod 对不上 | changelog `2026-12-31_mysql57-fk-baseline-fix.md` §6 —— dev 的迁移文件可能**领先仓库**且从未回灌 ⇒ 必须**仓库 / dev / prod 三方 md5 比对**，否则 dev 复现不了 prod 的迁移行为 |
+| 回灌迁移基线时不知道该抄哪一版 | 同上 §2.1 —— 完整基线必须包在 `SeparateDatabaseAndState(database_operations=[], state_operations=[...])` 里（**保留"不碰库"语义**），照抄带真实 `CreateModel` 的版本会让全新安装撞 Duplicate column |
+
 ### 生产发布流程（110 prod）
 
 | 现象 | 看哪里 |
@@ -197,6 +211,53 @@
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-tablespace-compat.md` | 已发 110 prod（表空间来源表改成运行时探测；顺手修掉 prod 自 12-16 起的碎片回收列表 500 既有故障）|
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-unsigned-underflow-1690.md` | 已发 110 prod（排序键减法改有符号运算；修掉排序功能在 prod instance 5 上引发的 1690 回归）|
 | 2026-12-17 | `2026-12-17_gh-ost-rebuild-list-stats-expiry-cache.md` | **已全量发 110 prod**（第 1 层 12-17 20:02:30；第 2 层 12-18 11:40）。134 dev 端到端真跑 gh-ost 验证：列表 99.8%（虚高）→ 83.2%（真值）|
+| 2026-12-22 | `2026-12-22_slowquery-analysis-export-design.md` | 设计稿（待评审）|
+| 2026-12-22 | `2026-12-22_slowquery-phase0-env-setup.md` | 已合（134 dev 环境补齐 + 设计稿订正；110 prod 零变更）|
+| 2026-12-22 | `2026-12-22_slowquery-phase05-threshold-baseline.md` | 已合（134 dev 统计 prod 只读导出的 6,670 条指纹）|
+| 2026-12-22 | `2026-12-22_slowquery-phase1-l1-l2-report.md` | 已合（134 dev 验收；110 prod 零变更）|
+| 2026-12-22 | `2026-12-22_slowquery-phase2-l3-online-explain.md` | 已合（134 dev 验收；110 prod 零变更）|
+| 2026-12-23 | `2026-12-23_slowquery-batch-report-modal-not-shown.md` | 已合（134 dev 修复）|
+| 2026-12-23 | `2026-12-23_slowquery-index-advisor-ddl.md` | 已合（134 dev；110 prod 零变更）|
+| 2026-12-23 | `2026-12-23_slowquery-phase3-batch-topn-progress.md` | 已合（134 dev；110 prod 零变更）|
+| 2026-12-23 | `2026-12-23_slowquery-rewrite-false-positive.md` | 已合（134 dev；110 prod 零变更）|
+| 2026-12-23 | `2026-12-23_slowquery-rewrite-guard.md` | 已合（134 dev；110 prod 零变更）|
+| 2026-12-23 | `2026-12-23_slowquery-soar-stdout-noise.md` | 已合（134 dev；110 prod 零变更）|
+| 2026-12-24 | `2026-12-24_slowquery-deploy-110prod.md` | **已发 110 prod**（慢查日志分析与导出上线）|
+| 2026-12-24 | `2026-12-24_slowquery-phase4-export.md` | 已合（134 dev；110 prod 零变更）|
+| 2026-12-24 | `2026-12-24_slowquery-prod-real-batch-findings.md` | 已合（prod 真跑一批暴露的两个缺陷）|
+| 2026-12-24 | `2026-12-24_slowquery-report-drop-inferred-disclaimer.md` | 已合 |
+| 2026-12-24 | `2026-12-24_sqladvisor-invalid-parameter-number.md` | 已合（据 prod 平台日志定位根因）|
+| 2026-12-25 | `2026-12-25_slowquery-export-summary-with-sql.md` | 已合 |
+| 2026-12-25 | `2026-12-25_workflow-exec-order-arch-diagram.md` | 已合（架构图落盘 + 图码同步约定）|
+| 2026-12-25 | `2026-12-25_workflow-exec-order-design-review.md` | 已合（设计评审与补齐）|
+| 2026-12-25 | `2026-12-25_workflow-exec-order-dev-plan.md` | 已合（Phase 状态的唯一权威文档）|
+| 2026-12-25 | `2026-12-25_workflow-exec-order-phase0.md` | 已合（134 dev；110 prod 零变更）|
+| 2026-12-25 | `2026-12-25_workflow-exec-order-phase1.md` | 已合（strict 卡点 + 只读看板 + 详情页区块）|
+| 2026-12-28 | `2026-12-28_sqlworkflow-list-table-not-rendering.md` | 已合（工单列表页表格不渲染修复）|
+| 2026-12-28 | `2026-12-28_workflow-exec-order-link-404.md` | 已合（链接 404 修正）|
+| 2026-12-28 | `2026-12-28_workflow-exec-order-menu-location.md` | 已合（菜单位置修正）|
+| 2026-12-28 | `2026-12-28_workflow-exec-order-phase2.md` | 已合（调序 / 插队 / 留痕 / 通知）|
+| 2026-12-28 | `2026-12-28_workflow-exec-order-phase3.md` | 已合（工单列表页两列 + 批次筛选）|
+| 2026-12-28 | `2026-12-28_workflow-exec-order-phase5.md` | 已合（列表页勾选批量加入批次）|
+| 2026-12-29 | `2026-12-29_110prod-gunicorn-worker-stall.md` | 诊断留档（**110 prod 零改动**；134 dev 已切 gthread 并验证）|
+| 2026-12-29 | `2026-12-29_release-batch-delete-hardening.md` | 已合（134 dev；prod 零改动）|
+| 2026-12-29 | `2026-12-29_release-batch-delete.md` | 已合（134 dev；prod 零改动）|
+| 2026-12-29 | `2026-12-29_release-batch-void-member.md` | 已合（134 dev；prod 零改动）|
+| 2026-12-29 | `2026-12-29_release-batch-workflow-label.md` | 已合（134 dev；prod 零改动）|
+| 2026-12-29 | `2026-12-29_workflow-exec-order-phase6.md` | 已合（成员资格放宽到"审批中"）|
+| 2026-12-30 | `2026-12-30_slowquery-collect-count-parse-fix.md` | 已合（prod 第一次真跑采集即发现计数解析失效）|
+| 2026-12-30 | `2026-12-30_slowquery-collect-now-deploy-110prod.md` | **已发 110 prod**（「立即采集慢日志」上线记录）|
+| 2026-12-30 | `2026-12-30_slowquery-collect-now.md` | 已合（功能本体）|
+| 2026-12-31 | `2026-12-31_mysql57-fk-baseline-fix.md` | **已发 110 prod**（换完整迁移基线 + 回灌 3 处迁移；**未跑 migrate**）|
+| 2026-12-31 | `2026-12-31_mysql57-fk-scan.md` | 只读体检（prod 零变更）|
+| 2026-12-31 | `2026-12-31_prod-migration-discipline.md` | **决策记录**（prod 禁止跑 `makemigrations` / `migrate`，纪律不变）|
+| 2026-12-31 | `2026-12-31_slowquery-collect-stale-reaper.md` | **已发 110 prod**（采集任务僵尸回收 + 卡住任务置终态）|
+| 2026-12-31 | `2026-12-31_workflow-exec-order-phase4-columns-permission.md` | 已合（两列 / 筛选下拉按批次权限显隐）|
+| 2026-12-31 | `2026-12-31_workflow-exec-order-phase4-deploy-110prod.md` | **已发 110 prod**（段 1 只上代码 + 段 2 开开关与冒烟）|
+| 2026-12-31 | `2026-12-31_workflow-exec-order-phase4-mysql57-fk.md` | 已合（1215 拦截记录；归因已在同文件更正）|
+| 2026-12-31 | `2026-12-31_workflow-exec-order-phase4-notify-compat.md` | 已合（通知通道与上游逐字等价）|
+| 2026-12-31 | `2026-12-31_workflow-exec-order-phase4-precheck.md` | 已合（只读预检 + 发布方案）|
+| 2026-12-31 | `2026-12-31_workflow-exec-order-phase4-upstream-gap.md` | 已合（补齐预检漏掉的 4 个上游文件）|
 
 ## 维护规则
 
