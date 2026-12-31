@@ -1,6 +1,6 @@
 # 上线工单顺序（上线批次）· 开发规划
 
-> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **列表页勾选批量加入** / **成员资格放宽到「审批中」** / **删除批次**）—— **Phase 4 待开工（110 prod 发布）**
+> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **列表页勾选批量加入** / **成员资格放宽到「审批中」** / **删除批次**）—— **Phase 4 只读预检已完成 2026-12-31（发布待逐项授权）**
 > **置顶位置**：本文是「开发规划」的**唯一权威来源**；设计稿（§0）、速览页、架构图页都只链接它
 > 关联设计：`docs/designs/2026-12-18_workflow-exec-order-design.md`
 > 架构图：`docs/designs/2026-12-18_workflow-exec-order-diagram.html`
@@ -11,7 +11,8 @@
 > `docs/changelogs/2026-12-28_workflow-exec-order-phase2.md`、
 > `docs/changelogs/2026-12-28_workflow-exec-order-phase3.md`、
 > `docs/changelogs/2026-12-28_workflow-exec-order-phase5.md`、
-> `docs/changelogs/2026-12-29_workflow-exec-order-phase6.md`
+> `docs/changelogs/2026-12-29_workflow-exec-order-phase6.md`、
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`
 
 ---
 
@@ -34,7 +35,7 @@
 | Phase 5 | 工单列表页**勾选批量加入**（部分成功 + 逐条原因） | `services/reorder.py` + `views.py` + `sqlworkflow.html` | dev 端到端 + pytest | Phase 2 | ✅ **已完成 2026-12-28** |
 | Phase 6 | **成员资格放宽到「审批中」**（先把上线顺序排好，等过审再执行） | `services/reorder.py` + `services/gate.py` + 看板/列表页 | dev 端到端 + pytest | Phase 5 | ✅ **已完成 2026-12-29** |
 | Phase 7 | **删除批次**（列表页 + 看板入口；原因必填；独立权限码；留痕存活） | `services/reorder.py` + `views.py` + 2 个模板 + 2 个 migration | dev 端到端 + pytest | Phase 6 | ✅ **已完成 2026-12-29** |
-| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 | 待开工 |
+| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 | **只读预检已完成 2026-12-31**（发布待逐项授权） |
 
 > **状态只在本文件维护**（本文件是开发规划的唯一权威来源），设计稿 §0 与速览页不重复记进度。
 
@@ -269,6 +270,13 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 | 5 | migrate | 只跑本功能的迁移；先在 dev 验过同一份迁移能干净应用 |
 | 6 | 重启 | gunicorn **与** django-q worker 都要重启（生产模式不热加载） |
 | 7 | 冒烟 | 只读核对：批次列表/看板可打开、详情页区块正常、卡点话术可触发（用测试批次，**不碰真实业务工单**） |
+
+**进度（2026-12-31）**：步 1（只读预检）**已完成** —— prod 侧 `release_batch` 全新部署、
+8 个上游文件的差异已逐行核对（**全部可整体覆盖**）、`sql` app 的历史漂移在 prod 侧自动消解
+（prod 库无 `sqlexportworkflow` 表）。发布采用**两段式**：段 1 只上代码（总开关保持默认 off ⇒
+现网行为与发布前完全一致），段 2 才开功能开关并冒烟。逐项授权点 A~G 与 10 项 prod 冒烟清单
+见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`。
+**步 2~7 尚未执行**（等逐项授权）。
 
 **发布时必须确认的两件事**：
 
