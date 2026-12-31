@@ -219,6 +219,13 @@ class ReleaseBatchItem(models.Model):
         on_delete=models.CASCADE,
         related_name="release_batch_item",
         verbose_name="工单",
+        ## CUSTOM-MODIFIED: 2026-12-31 不建数据库级外键约束 @ mavis
+        ## 110 prod 是 **MySQL 5.7**（dev 是 8.0）⇒ 5.7 不允许 bigint 外键指向 int 列，
+        ## 而 Django 给外键列建的是 bigint、``sql_workflow.id`` 在 prod 上是 int(11)
+        ## ⇒ 建表时直接报 MySQL 1215 "Cannot add foreign key constraint"。
+        ## ⇒ 只去掉**数据库级**约束，ORM 关系（item.workflow / 级联删除）完全不变。
+        ## 关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-mysql57-fk.md
+        db_constraint=False,
     )
     seq = models.IntegerField("顺序号（1..N）", default=0)
     bypass = models.BooleanField("插队豁免", default=False)

@@ -282,3 +282,16 @@ def test_policy_choices(env):
     assert batch.policy == "strict"
     policies = {c[0] for c in ReleaseBatch._meta.get_field("policy").choices}
     assert policies == {"strict", "permissive", "warn"}
+
+
+def test_workflow_fk_has_no_db_constraint(env):
+    """★ 指向工单的外键**不建数据库级约束**（MySQL 5.7 的 bigint→int 不兼容）。
+
+    关联: docs/changelogs/2026-12-31_workflow-exec-order-phase4-mysql57-fk.md
+    """
+    field = ReleaseBatchItem._meta.get_field("workflow")
+    assert field.db_constraint is False
+    # ORM 关系本身必须还在（只是不要数据库级约束）
+    assert field.remote_field is not None
+    assert field.remote_field.model.__name__ == "SqlWorkflow"
+    assert field.remote_field.on_delete is models.CASCADE

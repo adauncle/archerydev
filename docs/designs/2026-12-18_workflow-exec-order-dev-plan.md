@@ -1,6 +1,6 @@
 # 上线工单顺序（上线批次）· 开发规划
 
-> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **列表页勾选批量加入** / **成员资格放宽到「审批中」** / **删除批次**）—— **Phase 4 只读预检已完成 2026-12-31（发布待逐项授权）**
+> **状态**：Phase 0 + Phase 1 + Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 已落地（数据模型 / strict 卡点 / 只读看板 / **加成员·移除成员·调序·插队豁免·留痕·通知** / **工单列表页两列 + 批次筛选** / **列表页勾选批量加入** / **成员资格放宽到「审批中」** / **删除批次**）—— **Phase 4 段 1 已完成 2026-12-31（代码在位、功能未开；段 2 待授权）**
 > **置顶位置**：本文是「开发规划」的**唯一权威来源**；设计稿（§0）、速览页、架构图页都只链接它
 > 关联设计：`docs/designs/2026-12-18_workflow-exec-order-design.md`
 > 架构图：`docs/designs/2026-12-18_workflow-exec-order-diagram.html`
@@ -12,7 +12,10 @@
 > `docs/changelogs/2026-12-28_workflow-exec-order-phase3.md`、
 > `docs/changelogs/2026-12-28_workflow-exec-order-phase5.md`、
 > `docs/changelogs/2026-12-29_workflow-exec-order-phase6.md`、
-> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`、
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-notify-compat.md`、
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-mysql57-fk.md`、
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-deploy-110prod.md`
 
 ---
 
@@ -35,7 +38,7 @@
 | Phase 5 | 工单列表页**勾选批量加入**（部分成功 + 逐条原因） | `services/reorder.py` + `views.py` + `sqlworkflow.html` | dev 端到端 + pytest | Phase 2 | ✅ **已完成 2026-12-28** |
 | Phase 6 | **成员资格放宽到「审批中」**（先把上线顺序排好，等过审再执行） | `services/reorder.py` + `services/gate.py` + 看板/列表页 | dev 端到端 + pytest | Phase 5 | ✅ **已完成 2026-12-29** |
 | Phase 7 | **删除批次**（列表页 + 看板入口；原因必填；独立权限码；留痕存活） | `services/reorder.py` + `views.py` + 2 个模板 + 2 个 migration | dev 端到端 + pytest | Phase 6 | ✅ **已完成 2026-12-29** |
-| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 | **只读预检已完成 2026-12-31**（发布待逐项授权） |
+| Phase 4 | 110 prod 发布 | 生产目录 | prod 只读预检 → 授权 → 发布 → 冒烟 | Phase 2 + Phase 3 + Phase 5 + Phase 6 + Phase 7 | **段 1 已完成 2026-12-31**（只上代码、功能关闭；段 2 待授权） |
 
 > **状态只在本文件维护**（本文件是开发规划的唯一权威来源），设计稿 §0 与速览页不重复记进度。
 
@@ -276,7 +279,12 @@ check_gate(workflow) -> PASS | PASS_NOTE | BLOCK(reason)
 （prod 库无 `sqlexportworkflow` 表）。发布采用**两段式**：段 1 只上代码（总开关保持默认 off ⇒
 现网行为与发布前完全一致），段 2 才开功能开关并冒烟。逐项授权点 A~G 与 10 项 prod 冒烟清单
 见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-precheck.md`。
-**步 2~7 尚未执行**（等逐项授权）。
+
+**段 1 已于 2026-12-31 执行完毕**（备份 / 落位 29 个文件 / migrate 0001~0005 / 重启两单元），
+**功能总开关仍为 off** ⇒ 现网行为与发布前完全一致；段 2（开开关 + admin 勾权限 + 冒烟）
+**尚未执行，等授权**。发布中被两件事拦下并已修完：`sql/notify.py` 的既有通道行为改变
+（发布前改）、MySQL 5.7 的外键类型不兼容（发布中改）。
+详见 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-deploy-110prod.md`。
 
 **发布时必须确认的两件事**：
 

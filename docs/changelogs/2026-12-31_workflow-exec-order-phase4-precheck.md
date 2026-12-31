@@ -31,6 +31,7 @@ prod 侧**全新部署**（`release_batch` 的目录、表、权限码、路由�
 |---|---|
 | Python | **3.9.10** |
 | Django / DRF / paramiko | 4.2.30 / 3.16.1 / 5.0.0 |
+| **MySQL** | **5.7.44**（134 dev 是 **8.0.22**）—— ★ 见 §8 与 `docs/changelogs/2026-12-31_workflow-exec-order-phase4-mysql57-fk.md` |
 | gunicorn | `-w 4 --worker-class gthread --threads 8 -b 0.0.0.0:9123 --timeout 120` |
 | qcluster | `venv/bin/python manage.py qcluster` |
 | 单元 | `archery-v114-gunicorn` / `archery-v114-qcluster`，均 `User=archery`、`WorkingDirectory=/dbdata/archery_v114_c9236a0`、`EnvironmentFile=.env` |
@@ -196,6 +197,12 @@ prod 现网：
 ---
 
 ## 5. 发布方案（两段式，每段独立可回滚）
+
+> **执行状态（2026-12-31）**：**段 1 已执行完毕**（备份 / 落位 / migrate / 重启），
+> 功能总开关仍为 off ⇒ 现网行为与发布前完全一致；段 2 未执行（待授权）。
+> 实际执行记录、备份位置、回滚路径、与本方案的偏差，见
+> `docs/changelogs/2026-12-31_workflow-exec-order-phase4-deploy-110prod.md`。
+> 下表保留为**方案原文**。
 
 ### 段 1 · 只上代码（功能保持关闭 ⇒ 行为与现在完全一致）
 
